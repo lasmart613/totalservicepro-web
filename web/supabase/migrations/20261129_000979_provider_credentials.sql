@@ -5,22 +5,29 @@
 -- when both are set. show_on_public_profile defaults to true.
 --
 -- Writes: an owner / company_admin / admin membership of that org, or the
--- tech named by user_id when they are a member. created_by is the signed-in
--- user and does not change. Platform admin (user_profiles.role = admin, the
--- same check as is_admin()) may read and may not write. God routes that use
--- the service role bypass RLS, the same as other tables. The God email
+-- tech named by user_id when they are a member. user_id, when set, must be
+-- an active member of that org (a row in organization_memberships). created_by
+-- is the signed-in user and does not change. Platform admin (user_profiles.role
+-- = admin, the same check as is_admin()) may read and may not write. God routes
+-- that use the service role bypass RLS, the same as other tables. The God email
 -- allowlist is not copied into SQL.
 --
 -- Anon has no table privilege. Public reads go through
 -- provider_credentials_public (empty search_path), which returns only rows
--- with show_on_public_profile for a listed, active org, and only name,
+-- with show_on_public_profile for a listed, active service company
+-- (organizations.type service_company or service), and only id, name,
 -- issuer, type, expires_on, and a derived expired flag. The number and the
 -- image are not in that function.
 --
 -- Images live in the private bucket provider-credentials. Signed URLs only.
 -- Path is {orgId}/org/{uuid}.{ext} or {orgId}/{userUuid}/{uuid}.{ext}.
--- PNG, JPEG, WebP, and PDF. 5 MB. Deleting a row, or clearing its image_path,
--- deletes that object.
+-- PNG, JPEG, WebP, and PDF. 5 MB.
+-- A row delete, an image_path clear, or a file replace does not delete the
+-- object in SQL. The app removes that file with the Storage API after the
+-- row write succeeds. An organization delete cascades these rows and leaves
+-- the files. Remove those leftovers with
+-- web/scripts/purge-orphaned-provider-credentials.mjs (dry-run unless --apply).
+-- Do not delete rows in storage.objects from SQL. Production raises 42501.
 --
 -- Not applied by this pull request. Apply as one transaction:
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 \
@@ -55,6 +62,9 @@ BEGIN
     RAISE EXCEPTION '000979 drift: anon, authenticated, or service_role is missing';
   END IF;
   IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute
+    WHERE attrelid = 'public.organizations'::regclass AND attname = 'type' AND NOT attisdropped
+  ) OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_attribute
     WHERE attrelid = 'public.organizations'::regclass AND attname = 'list_in_directory' AND NOT attisdropped
   ) OR NOT EXISTS (
@@ -215,6 +225,31 @@ COMMENT ON FUNCTION public.provider_credential_is_platform_admin() IS
 REVOKE ALL ON FUNCTION public.provider_credential_is_platform_admin() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.provider_credential_is_platform_admin() TO authenticated, service_role;
 
+CREATE OR REPLACE FUNCTION public.provider_credential_subject_is_member(p_org bigint, p_user uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT p_user IS NULL
+    OR (
+      p_org IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM public.organization_memberships m
+        WHERE m.user_id = p_user
+          AND m.organization_id = p_org
+      )
+    );
+$$;
+
+COMMENT ON FUNCTION public.provider_credential_subject_is_member(bigint, uuid) IS
+  '000979: a null user_id is the organization row. A set user_id must have an organization_memberships row for that org.';
+
+REVOKE ALL ON FUNCTION public.provider_credential_subject_is_member(bigint, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.provider_credential_subject_is_member(bigint, uuid) TO authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.provider_credentials_before_write()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -251,13 +286,16 @@ BEGIN
       RAISE EXCEPTION 'organization_id and user_id cannot change' USING ERRCODE = '42501';
     END IF;
   END IF;
+  IF NOT public.provider_credential_subject_is_member(NEW.organization_id, NEW.user_id) THEN
+    RAISE EXCEPTION 'user_id must be an active member of the organization' USING ERRCODE = '42501';
+  END IF;
   NEW.updated_at := CURRENT_TIMESTAMP;
   RETURN NEW;
 END;
 $$;
 
 COMMENT ON FUNCTION public.provider_credentials_before_write() IS
-  '000979: trim text, keep created_by equal to the signer on insert, and freeze created_by, organization_id, and user_id.';
+  '000979: trim text, keep created_by equal to the signer on insert, freeze created_by, organization_id, and user_id, and reject a user_id that is not an active member.';
 
 REVOKE ALL ON FUNCTION public.provider_credentials_before_write() FROM PUBLIC, anon, authenticated;
 
@@ -267,42 +305,9 @@ CREATE TRIGGER provider_credentials_before_write
   FOR EACH ROW
   EXECUTE FUNCTION public.provider_credentials_before_write();
 
-CREATE OR REPLACE FUNCTION public.provider_credentials_purge_image()
-RETURNS trigger
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = ''
-AS $$
-DECLARE
-  old_path text;
-BEGIN
-  IF TG_OP = 'DELETE' THEN
-    old_path := OLD.image_path;
-  ELSIF OLD.image_path IS DISTINCT FROM NEW.image_path THEN
-    old_path := OLD.image_path;
-  END IF;
-  IF old_path IS NOT NULL AND old_path !~ '\.\.' AND substring(old_path from 1 for 1) <> '/' THEN
-    DELETE FROM storage.objects
-    WHERE bucket_id = 'provider-credentials'
-      AND name = old_path;
-  END IF;
-  IF TG_OP = 'DELETE' THEN
-    RETURN OLD;
-  END IF;
-  RETURN NEW;
-END;
-$$;
-
-COMMENT ON FUNCTION public.provider_credentials_purge_image() IS
-  '000979: deleting a credential, or replacing its image_path, deletes that one private object.';
-
-REVOKE ALL ON FUNCTION public.provider_credentials_purge_image() FROM PUBLIC, anon, authenticated;
-
-DROP TRIGGER IF EXISTS provider_credentials_purge_image ON public.provider_credentials;
-CREATE TRIGGER provider_credentials_purge_image
-  AFTER UPDATE OR DELETE ON public.provider_credentials
-  FOR EACH ROW
-  EXECUTE FUNCTION public.provider_credentials_purge_image();
+-- Files are not deleted from SQL. Production rejects DELETE on storage.objects
+-- (42501). The app and web/scripts/purge-orphaned-provider-credentials.mjs
+-- remove objects through the Storage API.
 
 ALTER TABLE public.provider_credentials ENABLE ROW LEVEL SECURITY;
 
@@ -319,6 +324,7 @@ CREATE POLICY provider_credentials_insert ON public.provider_credentials
   FOR INSERT TO authenticated
   WITH CHECK (
     created_by = auth.uid()
+    AND public.provider_credential_subject_is_member(organization_id, user_id)
     AND (
       public.provider_credential_is_org_admin(organization_id)
       OR (
@@ -341,11 +347,14 @@ CREATE POLICY provider_credentials_update ON public.provider_credentials
     )
   )
   WITH CHECK (
-    public.provider_credential_is_org_admin(organization_id)
-    OR (
-      user_id IS NOT NULL
-      AND user_id = auth.uid()
-      AND public.auth_member_of_org(organization_id)
+    public.provider_credential_subject_is_member(organization_id, user_id)
+    AND (
+      public.provider_credential_is_org_admin(organization_id)
+      OR (
+        user_id IS NOT NULL
+        AND user_id = auth.uid()
+        AND public.auth_member_of_org(organization_id)
+      )
     )
   );
 
@@ -367,6 +376,7 @@ GRANT ALL ON TABLE public.provider_credentials TO service_role;
 
 CREATE OR REPLACE FUNCTION public.provider_credentials_public(p_org bigint)
 RETURNS TABLE (
+  id uuid,
   name text,
   issuer text,
   type text,
@@ -379,6 +389,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
   SELECT
+    c.id,
     c.name,
     c.issuer,
     c.type::text,
@@ -393,12 +404,14 @@ AS $$
       WHERE o.id = p_org
         AND o.list_in_directory IS TRUE
         AND o.is_active IS DISTINCT FROM false
+        AND pg_catalog.lower(pg_catalog.btrim(CASE WHEN o.type IS NULL THEN '' ELSE o.type END))
+            IN ('service_company', 'service')
     )
   ORDER BY c.type::text, c.name, c.expires_on;
 $$;
 
 COMMENT ON FUNCTION public.provider_credentials_public(bigint) IS
-  '000979: public directory fields for one listed org. Name, issuer, type, expires_on, and whether it is past. Hidden rows are omitted.';
+  '000979: public directory fields for one listed service company. Id, name, issuer, type, expires_on, and whether it is past. Hidden rows and other org types are omitted.';
 
 REVOKE ALL ON FUNCTION public.provider_credentials_public(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.provider_credentials_public(bigint) TO anon, authenticated, service_role;
@@ -425,12 +438,14 @@ AS $$
       WHERE o.id = c.organization_id
         AND o.list_in_directory IS TRUE
         AND o.is_active IS DISTINCT FROM false
+        AND pg_catalog.lower(pg_catalog.btrim(CASE WHEN o.type IS NULL THEN '' ELSE o.type END))
+            IN ('service_company', 'service')
     )
   GROUP BY c.organization_id;
 $$;
 
 COMMENT ON FUNCTION public.provider_credential_public_counts(bigint[]) IS
-  '000979: how many public credentials a listed org has. At most 200 ids. No names and no numbers.';
+  '000979: how many public credentials a listed service company has. At most 200 ids. No names and no numbers.';
 
 REVOKE ALL ON FUNCTION public.provider_credential_public_counts(bigint[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.provider_credential_public_counts(bigint[]) TO anon, authenticated, service_role;
@@ -544,7 +559,9 @@ SET public = false,
     name = EXCLUDED.name
 WHERE storage.buckets.id = 'provider-credentials';
 
-ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+-- storage.objects already has row level security. Do not ALTER TABLE
+-- storage.objects: on production the owner is supabase_storage_admin, and
+-- postgres is not allowed to.
 
 DROP POLICY IF EXISTS provider_credentials_object_select ON storage.objects;
 CREATE POLICY provider_credentials_object_select ON storage.objects

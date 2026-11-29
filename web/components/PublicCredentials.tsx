@@ -34,7 +34,7 @@ export function PublicCredentials({ items }: { items: PublicCredential[] }) {
         {items.map((item) => {
           const when = credentialExpiryWhen(item.expires_on);
           return (
-            <li key={`${item.type}-${item.name}-${item.issuer ?? ''}-${item.expires_on ?? ''}`} className="card p-3">
+            <li key={item.id} className="card p-3">
               <p className="text-[11px] font-bold text-[var(--gold)]">{t(credentialTypeLabel(item.type))}</p>
               <p className="font-bold">{item.name}</p>
               {item.issuer ? <p className="text-sm text-[var(--text3)]">{item.issuer}</p> : null}

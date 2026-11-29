@@ -14,6 +14,7 @@ import {
   isServiceCompany,
   canAccessCompanyProfile,
 } from '@/lib/roles';
+import { isServiceOrgType } from '@/lib/org-types';
 import { ownerDetailsLabel, ownerProfileLabel, roleLabel } from '@/lib/labels';
 import { invitationIsOpen, INVITABLE_TEAM_ROLES, isPendingTeamInvite, teamMemberRoleChoices } from '@/lib/org-membership';
 import { teamInviteSentMessage } from '@/lib/team-invite';
@@ -1071,7 +1072,7 @@ function CompanyProfile() {
           ) : null}
         </div>
 
-        {isServiceCompany(userRole, org?.type) && (isAdmin(userRole) || userRole === 'owner') && org?.id ? (
+        {(isAdmin(userRole) || userRole === 'owner') && isServiceOrgType(org?.type) && org?.id ? (
           <ProviderCredentialsPanel organizationId={Number(org.id)} userId={null} />
         ) : null}
 

@@ -7,6 +7,7 @@ import { Header } from '@/components/Header';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { toast } from 'sonner';
 import { useT } from '@/lib/fa/locale';
+import { isServiceOrgType } from '@/lib/org-types';
 import { canvasHasInk } from '@/lib/signature-ink';
 import {
   addressLine2FieldError,
@@ -21,6 +22,7 @@ export default function Profile() {
   const t = useT();
   const [profile, setProfile] = useState<any>({});
   const [userId, setUserId] = useState<string | null>(null);
+  const [serviceOrg, setServiceOrg] = useState(false);
   const [saving, setSaving] = useState(false);
   const [sigData, setSigData] = useState<string | null>(null);
   const [drawing, setDrawing] = useState(false);
@@ -57,7 +59,15 @@ export default function Profile() {
       if (data) {
         setProfile(data);
         if (data.signature_data) setSigData(data.signature_data);
+        const orgId = Number(data.organization_id);
+        if (Number.isInteger(orgId) && orgId > 0) {
+          const orgRes = await supabase.from('organizations').select('type').eq('id', orgId).maybeSingle();
+          setServiceOrg(!orgRes.error && isServiceOrgType(orgRes.data?.type));
+        } else {
+          setServiceOrg(false);
+        }
       } else {
+        setServiceOrg(false);
         setProfile({
           first_name: user.user_metadata?.first_name || '',
           last_name: user.user_metadata?.last_name || '',
@@ -339,7 +349,7 @@ export default function Profile() {
         <button onClick={save} disabled={saving} className="btn btn-primary mt-5 w-full">
           {saving ? t('Loading…') : t('Save')}
         </button>
-        {userId ? (
+        {userId && serviceOrg ? (
           <ProviderCredentialsPanel
             organizationId={Number(profile.organization_id) > 0 ? Number(profile.organization_id) : null}
             userId={userId}

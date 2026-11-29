@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { orphanedCredentialPaths } from '../scripts/purge-orphaned-provider-credentials.mjs';
 import { AR_COPY } from './ar/copy.ts';
 import { DE_COPY } from './de/copy.ts';
 import { ES_COPY } from './es/copy.ts';
@@ -15,9 +16,12 @@ import {
   CREDENTIAL_COPY_KEYS,
   CREDENTIAL_FILE_MAX_BYTES,
   attachCredentialCounts,
+  CREDENTIAL_SIGNED_URL_SECONDS,
   credentialExpiryWhen,
+  credentialFileUploadAllowed,
   credentialIsExpired,
   credentialObjectPath,
+  credentialStorageCleanup,
   detectCredentialFile,
   inspectCredentialBytes,
   projectPublicCredential,
@@ -32,6 +36,7 @@ const copies = [AR_COPY, DE_COPY, ES_COPY, FA_COPY, FR_COPY, HE_COPY, IT_COPY, P
 
 const SECRET = 'SECRET-NUM-99';
 const IMAGE = '88031/org/11111111-1111-1111-1111-111111111111.png';
+const PUBLIC_ID = '11111111-1111-1111-1111-111111111111';
 
 test('validation requires a name and keeps expires on or after issued', () => {
   assert.equal(validateCredential({ type: 'license', name: '  ' }).ok, false);
@@ -72,6 +77,7 @@ test('public projection never includes the number or the image', () => {
   const now = new Date('2026-11-29T12:00:00Z');
   const projected = projectPublicCredential(
     {
+      id: PUBLIC_ID.toUpperCase(),
       name: ' Laser safety ',
       issuer: 'Board',
       type: 'certificate',
@@ -85,6 +91,7 @@ test('public projection never includes the number or the image', () => {
     now
   );
   assert.deepEqual(projected, {
+    id: PUBLIC_ID,
     name: 'Laser safety',
     issuer: 'Board',
     type: 'certificate',
@@ -96,20 +103,24 @@ test('public projection never includes the number or the image', () => {
   assert.equal(json.includes(IMAGE), false);
   assert.equal(json.includes('credential_number'), false);
   assert.equal(json.includes('image'), false);
-  assert.deepEqual(Object.keys(projected ?? {}).sort(), ['expired', 'expires_on', 'issuer', 'name', 'type']);
+  assert.deepEqual(Object.keys(projected ?? {}).sort(), ['expired', 'expires_on', 'id', 'issuer', 'name', 'type']);
+  assert.equal(projectPublicCredential({ name: 'Laser safety', type: 'certificate' }, now), null);
 
   const list = projectPublicCredentials(
     [
-      { name: 'Old', type: 'license', expires_on: '2020-01-15', credential_number: SECRET, image_path: IMAGE },
+      { id: PUBLIC_ID, name: 'Old', type: 'license', expires_on: '2020-01-15', credential_number: SECRET, image_path: IMAGE },
+      { id: '22222222-2222-2222-2222-222222222222', name: 'Old', type: 'license', expires_on: '2020-01-15' },
       { name: '', type: 'license' },
-      { type: 'certificate', name: 'Missing date' },
+      { id: '33333333-3333-3333-3333-333333333333', type: 'certificate', name: 'Missing date' },
       'nope',
     ],
     now
   );
-  assert.equal(list.length, 2);
+  assert.equal(list.length, 3);
   assert.equal(list[0].expired, true);
-  assert.equal(list[1].expires_on, null);
+  assert.equal(list[0].id, PUBLIC_ID);
+  assert.notEqual(list[0].id, list[1].id);
+  assert.equal(list[2].expires_on, null);
   assert.equal(JSON.stringify(list).includes(SECRET), false);
   assert.equal(projectPublicCredentials({ credential_number: SECRET }).length, 0);
 });
@@ -192,6 +203,132 @@ test('000979 migration is one psql -1 script and the public function omits the n
   assert.doesNotMatch(counts, /image/);
   assert.match(rollback, /DROP TABLE IF EXISTS public\.provider_credentials/);
   assert.match(rollback, /DELETE FROM storage\.buckets WHERE id = 'provider-credentials'/);
+  assert.doesNotMatch(migration, /DELETE FROM storage\.objects/);
+  assert.doesNotMatch(rollback, /DELETE FROM storage\.objects/);
+  assert.doesNotMatch(migration, /ALTER TABLE storage\.objects/);
+  assert.doesNotMatch(migration, /provider_credentials_purge_image/);
+  assert.match(migration, /user_id must be an active member of the organization/);
+  assert.match(migration, /service_company/);
+  assert.match(migration, /purge-orphaned-provider-credentials\.mjs/);
+  assert.match(rollback, /purge-orphaned-provider-credentials\.mjs/);
+  assert.equal(CREDENTIAL_SIGNED_URL_SECONDS, 300);
+});
+
+test('orphan cleanup keeps paths a credential row still references', () => {
+  const live = '88031/org/11111111-1111-1111-1111-111111111111.png';
+  const gone = '88031/aaaaaaaa-0000-0000-0000-000000000032/22222222-2222-2222-2222-222222222222.pdf';
+  assert.deepEqual(orphanedCredentialPaths([live, gone, gone, ''], [live, null]), [gone]);
+});
+
+test('a replace keeps the old file until the row write succeeds', () => {
+  const previous = '88031/org/11111111-1111-1111-1111-111111111111.png';
+  const uploaded = '88031/org/22222222-2222-2222-2222-222222222222.png';
+  assert.deepEqual(
+    credentialStorageCleanup({ previousPath: previous, nextPath: uploaded, uploadedPath: uploaded, saved: false }),
+    [uploaded]
+  );
+  assert.deepEqual(
+    credentialStorageCleanup({ previousPath: previous, nextPath: uploaded, uploadedPath: uploaded, saved: true }),
+    [previous]
+  );
+  assert.deepEqual(
+    credentialStorageCleanup({ previousPath: previous, nextPath: null, uploadedPath: null, saved: true }),
+    [previous]
+  );
+  assert.deepEqual(
+    credentialStorageCleanup({ previousPath: previous, nextPath: previous, uploadedPath: null, saved: true }),
+    []
+  );
+});
+
+test('upload permission requires an active member and a writer', () => {
+  const owner = 'aaaaaaaa-0000-0000-0000-000000000031';
+  const tech = 'aaaaaaaa-0000-0000-0000-000000000032';
+  const stranger = 'dddddddd-0000-0000-0000-000000000099';
+  assert.equal(
+    credentialFileUploadAllowed({
+      callerId: owner,
+      callerIsMember: true,
+      callerRole: 'owner',
+      subjectUserId: null,
+      subjectIsMember: false,
+    }),
+    true
+  );
+  assert.equal(
+    credentialFileUploadAllowed({
+      callerId: tech,
+      callerIsMember: true,
+      callerRole: 'fse',
+      subjectUserId: tech,
+      subjectIsMember: true,
+    }),
+    true
+  );
+  assert.equal(
+    credentialFileUploadAllowed({
+      callerId: tech,
+      callerIsMember: true,
+      callerRole: 'fse',
+      subjectUserId: null,
+      subjectIsMember: false,
+    }),
+    false
+  );
+  assert.equal(
+    credentialFileUploadAllowed({
+      callerId: owner,
+      callerIsMember: true,
+      callerRole: 'owner',
+      subjectUserId: stranger,
+      subjectIsMember: false,
+    }),
+    false
+  );
+  assert.equal(
+    credentialFileUploadAllowed({
+      callerId: stranger,
+      callerIsMember: false,
+      callerRole: 'admin',
+      subjectUserId: null,
+      subjectIsMember: false,
+    }),
+    false
+  );
+});
+
+test('the panel uploads on the server, signs for 5 minutes, and does not toast raw database errors', () => {
+  const panel = readFileSync(join(here, '../components/ProviderCredentialsPanel.tsx'), 'utf8');
+  const route = readFileSync(join(here, '../app/api/provider-credentials/upload/route.ts'), 'utf8');
+  const script = readFileSync(join(here, '../scripts/purge-orphaned-provider-credentials.mjs'), 'utf8');
+  const sqlTest = readFileSync(join(here, '../supabase/tests/20261129_provider_credentials.sql'), 'utf8');
+  const company = readFileSync(join(here, '../app/company/page.tsx'), 'utf8');
+  const profile = readFileSync(join(here, '../app/profile/page.tsx'), 'utf8');
+  const list = readFileSync(join(here, '../components/PublicCredentials.tsx'), 'utf8');
+  assert.match(panel, /\/api\/provider-credentials\/upload/);
+  assert.doesNotMatch(panel, /\.upload\(/);
+  assert.match(panel, /createSignedUrl\(row\.imagePath, CREDENTIAL_SIGNED_URL_SECONDS\)/);
+  assert.match(panel, /CREDENTIAL_COPY\.viewFile/);
+  assert.doesNotMatch(panel, /toast\.error\([^)\n]*\.message/);
+  assert.match(panel, /credentialStorageCleanup/);
+  assert.match(panel, /\.remove\(/);
+  assert.match(route, /inspectCredentialBytes/);
+  assert.match(route, /hasServiceRole/);
+  assert.match(route, /getSupabaseAdmin/);
+  assert.match(route, /credentialFileUploadAllowed/);
+  assert.match(route, /upsert: false/);
+  assert.match(script, /--apply/);
+  assert.match(script, /Dry run/);
+  assert.match(script, /\.remove\(/);
+  assert.match(sqlTest, /supabase_storage_admin/);
+  assert.match(sqlTest, /protect_objects_delete/);
+  assert.match(sqlTest, /Direct deletion from storage tables is not allowed/);
+  assert.match(sqlTest, /42501/);
+  assert.match(company, /isServiceOrgType\(org\?\.type\)/);
+  assert.doesNotMatch(company, /isServiceCompany\(userRole, org\?\.type\) && \(isAdmin\(userRole\) \|\| userRole === 'owner'\)/);
+  assert.match(profile, /isServiceOrgType/);
+  assert.match(profile, /userId && serviceOrg/);
+  assert.match(list, /key=\{item\.id\}/);
 });
 
 test('locale copy files have every new credential string', () => {

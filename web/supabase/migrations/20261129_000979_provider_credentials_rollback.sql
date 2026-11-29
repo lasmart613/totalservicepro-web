@@ -1,6 +1,9 @@
 -- Roll back 000979. Drops provider_credentials, its type, the public
--- functions, and the private provider-credentials bucket (including objects).
--- Does not touch other buckets. Safe to re-run.
+-- functions, and the provider-credentials bucket row.
+-- Does not delete storage.objects rows. Production rejects a direct delete
+-- from storage tables (42501). Leftover objects are removed through the
+-- Storage API by web/scripts/purge-orphaned-provider-credentials.mjs --apply
+-- before this rollback. Does not touch other buckets. Safe to re-run.
 --
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 \
 --     -f web/supabase/migrations/20261129_000979_provider_credentials_rollback.sql
@@ -30,11 +33,13 @@ DROP FUNCTION IF EXISTS public.provider_credential_storage_readable(text);
 DROP FUNCTION IF EXISTS public.provider_credential_storage_writable(text);
 DROP FUNCTION IF EXISTS public.provider_credential_is_platform_admin();
 DROP FUNCTION IF EXISTS public.provider_credential_is_org_admin(bigint);
+DROP FUNCTION IF EXISTS public.provider_credential_subject_is_member(bigint, uuid);
 DROP FUNCTION IF EXISTS public.provider_credential_image_path_ok(text, bigint, uuid);
 
 DROP TYPE IF EXISTS public.provider_credential_type;
 
-DELETE FROM storage.objects WHERE bucket_id = 'provider-credentials';
+-- Leftover provider-credentials objects are removed with the Storage API
+-- script above. This rollback does not delete rows in storage.objects.
 DELETE FROM storage.buckets WHERE id = 'provider-credentials';
 
 SELECT '000979 rollback ok' AS status;

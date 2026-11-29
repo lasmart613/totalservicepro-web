@@ -87,6 +87,56 @@ CREATE TABLE storage.objects (
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO authenticated, service_role;
 
+-- Production: storage.objects is owned by supabase_storage_admin, not postgres,
+-- and protect_objects_delete raises 42501 on a direct delete. ALTER TABLE is
+-- refused. CREATE POLICY is still allowed.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_storage_admin') THEN
+    CREATE ROLE supabase_storage_admin NOLOGIN;
+  END IF;
+END $$;
+
+ALTER TABLE storage.objects OWNER TO supabase_storage_admin;
+
+CREATE OR REPLACE FUNCTION storage.protect_objects_delete()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'Direct deletion from storage tables is not allowed. Use the Storage API'
+    USING ERRCODE = '42501';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS protect_objects_delete ON storage.objects;
+CREATE TRIGGER protect_objects_delete
+  BEFORE DELETE ON storage.objects
+  FOR EACH ROW
+  EXECUTE FUNCTION storage.protect_objects_delete();
+
+CREATE OR REPLACE FUNCTION storage.forbid_objects_alter()
+RETURNS event_trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  obj record;
+BEGIN
+  FOR obj IN SELECT * FROM pg_event_trigger_ddl_commands()
+  LOOP
+    IF obj.command_tag = 'ALTER TABLE' AND obj.object_identity = 'storage.objects' THEN
+      RAISE EXCEPTION 'ALTER TABLE storage.objects is not allowed'
+        USING ERRCODE = '42501';
+    END IF;
+  END LOOP;
+END;
+$$;
+
+DROP EVENT TRIGGER IF EXISTS forbid_storage_objects_alter;
+CREATE EVENT TRIGGER forbid_storage_objects_alter
+  ON ddl_command_end
+  WHEN TAG IN ('ALTER TABLE')
+  EXECUTE FUNCTION storage.forbid_objects_alter();
+
 CREATE OR REPLACE FUNCTION storage.foldername(name text)
 RETURNS text[]
 LANGUAGE plpgsql
@@ -109,7 +159,9 @@ INSERT INTO storage.buckets (id, name, public) VALUES ('logos', 'logos', true);
 INSERT INTO public.organizations (id, name, type, list_in_directory, is_active) VALUES
   (88031, 'North Laser', 'service_company', true, true),
   (88032, 'Other Shop', 'service_company', true, true),
-  (88033, 'Hidden Shop', 'service_company', false, true);
+  (88033, 'Hidden Shop', 'service_company', false, true),
+  (88034, 'Clinic', 'customer', true, true),
+  (88035, 'Legacy Service', 'service', true, true);
 
 -- owner of 88031, tech of 88031, other-org owner, platform admin, second tech
 INSERT INTO public.user_profiles (id, role, organization_id) VALUES
@@ -189,7 +241,7 @@ INSERT INTO proof (label, ok) VALUES
   ('logos bucket untouched', (SELECT public = true AND file_size_limit IS NULL FROM storage.buckets WHERE id = 'logos')),
   ('anon has no table grant', NOT has_table_privilege('anon', 'public.provider_credentials', 'SELECT')),
   ('public function columns', (
-    SELECT array_agg(p.proargnames[i] ORDER BY i) = ARRAY['name','issuer','type','expires_on','expired']::text[]
+    SELECT array_agg(p.proargnames[i] ORDER BY i) = ARRAY['id','name','issuer','type','expires_on','expired']::text[]
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
     CROSS JOIN generate_subscripts(p.proargmodes, 1) AS i
@@ -245,6 +297,21 @@ SELECT 'tech cannot insert for another user',
     $q$INSERT INTO public.provider_credentials
       (organization_id, user_id, type, name, created_by)
       VALUES (88031, 'aaaaaaaa-0000-0000-0000-000000000033', 'credential', 'Nope', 'aaaaaaaa-0000-0000-0000-000000000032')$q$
+  ) LIKE '42501%';
+
+INSERT INTO proof (label, ok)
+SELECT 'owner cannot attach a user who is not a member',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$INSERT INTO public.provider_credentials
+      (organization_id, user_id, type, name, created_by)
+      VALUES (
+        88031,
+        'dddddddd-0000-0000-0000-000000000099',
+        'credential',
+        'Stranger',
+        'aaaaaaaa-0000-0000-0000-000000000031'
+      )$q$
   ) LIKE '42501%';
 
 INSERT INTO proof (label, ok)
@@ -314,12 +381,16 @@ INSERT INTO public.provider_credentials
   (id, organization_id, type, name, credential_number, show_on_public_profile, created_by)
 VALUES
   ('44444444-4444-4444-4444-444444444444', 88033, 'certificate', 'Unlisted cert', 'SECRET-UNLISTED', true,
+   'aaaaaaaa-0000-0000-0000-000000000031'),
+  ('55555555-5555-5555-5555-555555555555', 88034, 'certificate', 'Clinic cert', 'SECRET-CLINIC', true,
+   'aaaaaaaa-0000-0000-0000-000000000031'),
+  ('66666666-6666-6666-6666-666666666666', 88035, 'certificate', 'Legacy service cert', 'SECRET-LEGACY', true,
    'aaaaaaaa-0000-0000-0000-000000000031');
 
 INSERT INTO proof (label, ok) VALUES
   ('member sees both private rows', pg_temp.count_as('aaaaaaaa-0000-0000-0000-000000000032') = 3),
   ('other org sees none of these', pg_temp.count_as('bbbbbbbb-0000-0000-0000-000000000031') = 0),
-  ('platform admin sees the rows', pg_temp.count_as('cccccccc-0000-0000-0000-000000000031') = 4),
+  ('platform admin sees the rows', pg_temp.count_as('cccccccc-0000-0000-0000-000000000031') = 6),
   ('stranger with no profile sees none', pg_temp.count_as('dddddddd-0000-0000-0000-000000000099') = 0);
 
 INSERT INTO proof (label, ok)
@@ -355,6 +426,13 @@ BEGIN
   IF pg_temp.public_blob(88033) <> '' THEN
     RAISE EXCEPTION 'unlisted org leaked: %', pg_temp.public_blob(88033);
   END IF;
+  IF pg_temp.public_blob(88034) <> '' THEN
+    RAISE EXCEPTION 'clinic leaked: %', pg_temp.public_blob(88034);
+  END IF;
+  IF position('Legacy service cert' in pg_temp.public_blob(88035)) = 0
+     OR position('SECRET' in pg_temp.public_blob(88035)) > 0 THEN
+    RAISE EXCEPTION 'legacy service org projection: %', pg_temp.public_blob(88035);
+  END IF;
 END $$;
 
 INSERT INTO proof (label, ok) VALUES
@@ -364,11 +442,34 @@ INSERT INTO proof (label, ok) VALUES
   ('unlisted org has no public count', (
     SELECT count(*) = 0 FROM public.provider_credential_public_counts(ARRAY[88033]::bigint[])
   )),
+  ('clinic has no public count', (
+    SELECT count(*) = 0 FROM public.provider_credential_public_counts(ARRAY[88034]::bigint[])
+  )),
+  ('legacy service org is counted', (
+    SELECT public_count = 1 FROM public.provider_credential_public_counts(ARRAY[88035]::bigint[])
+  )),
   ('more than 200 ids returns nothing', (
     SELECT count(*) = 0 FROM public.provider_credential_public_counts(
       (SELECT array_agg(g) FROM generate_series(1, 201) g)
     )
   ));
+
+INSERT INTO proof (label, ok)
+SELECT 'owner can attach a member tech',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$INSERT INTO public.provider_credentials
+      (id, organization_id, user_id, type, name, show_on_public_profile, created_by)
+      VALUES (
+        '77777777-7777-7777-7777-777777777777',
+        88031,
+        'aaaaaaaa-0000-0000-0000-000000000032',
+        'credential',
+        'Member tech',
+        false,
+        'aaaaaaaa-0000-0000-0000-000000000031'
+      )$q$
+  ) = 'ok:1';
 
 -- Storage.
 INSERT INTO proof (label, ok)
@@ -452,11 +553,11 @@ SELECT 'tech deletes their credential',
     $q$DELETE FROM public.provider_credentials WHERE id = '22222222-2222-2222-2222-222222222222'$q$
   ) = 'ok:1';
 
--- A later statement, so it sees the trigger's storage delete. The same
--- statement as the delete still has the pre-delete snapshot.
+-- SQL does not delete the file. The Storage API does that after the row
+-- delete succeeds. A direct delete from storage.objects raises 42501.
 INSERT INTO proof (label, ok) VALUES
-  ('delete removed only that image',
-    NOT EXISTS (
+  ('delete leaves the file for the Storage API',
+    EXISTS (
       SELECT 1 FROM storage.objects
       WHERE bucket_id = 'provider-credentials'
         AND name = '88031/aaaaaaaa-0000-0000-0000-000000000032/22222222-2222-2222-2222-222222222222.pdf'
@@ -465,7 +566,34 @@ INSERT INTO proof (label, ok) VALUES
     AND EXISTS (
       SELECT 1 FROM storage.objects
       WHERE name = '88031/org/11111111-1111-1111-1111-111111111111.png'
-    ));
+    )),
+  ('storage.objects is not owned by postgres', (
+    SELECT r.rolname = 'supabase_storage_admin'
+    FROM pg_class c
+    JOIN pg_roles r ON r.oid = c.relowner
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'storage' AND c.relname = 'objects'
+  ));
+
+DO $$
+BEGIN
+  DELETE FROM storage.objects
+  WHERE bucket_id = 'provider-credentials'
+    AND name = '88031/org/11111111-1111-1111-1111-111111111111.png';
+  RAISE EXCEPTION 'direct storage delete should have failed';
+EXCEPTION
+  WHEN insufficient_privilege THEN
+    NULL;
+END $$;
+
+DO $$
+BEGIN
+  ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+  RAISE EXCEPTION 'ALTER TABLE storage.objects should have failed';
+EXCEPTION
+  WHEN insufficient_privilege THEN
+    NULL;
+END $$;
 
 DO $$
 DECLARE

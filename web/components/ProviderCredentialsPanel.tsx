@@ -8,9 +8,10 @@ import {
   CREDENTIAL_BUCKET,
   CREDENTIAL_COPY,
   CREDENTIAL_FILE_ACCEPT,
+  CREDENTIAL_SIGNED_URL_SECONDS,
   credentialExpiryWhen,
   credentialIsExpired,
-  credentialObjectPath,
+  credentialStorageCleanup,
   credentialTypeLabel,
   inspectCredentialFile,
   validateCredential,
@@ -112,6 +113,38 @@ function PdfMark() {
   );
 }
 
+async function uploadCredentialFile(
+  organizationId: number,
+  userId: string | null,
+  file: File
+): Promise<string | null> {
+  const supabase = getSupabaseClient();
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) return null;
+  const body = new FormData();
+  body.set('file', file);
+  body.set('organizationId', String(organizationId));
+  if (userId) body.set('userId', userId);
+  const res = await fetch('/api/provider-credentials/upload', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body,
+  });
+  const json = (await res.json().catch(() => null)) as { path?: unknown; error?: unknown } | null;
+  if (!res.ok || !json || typeof json.path !== 'string' || !json.path) {
+    console.error('[provider-credentials] upload', res.status, json?.error ?? '');
+    return null;
+  }
+  return json.path;
+}
+
+async function removeStored(paths: string[]) {
+  if (!paths.length) return;
+  const removed = await getSupabaseClient().storage.from(CREDENTIAL_BUCKET).remove(paths);
+  if (removed.error) console.error('[provider-credentials] storage remove', removed.error);
+}
+
 export function ProviderCredentialsPanel({
   organizationId,
   userId,
@@ -141,7 +174,8 @@ export function ProviderCredentialsPanel({
         setUnavailable(true);
         return;
       }
-      toast.error(error.message || t(CREDENTIAL_COPY.saveFailed));
+      console.error('[provider-credentials] load', error);
+      toast.error(t(CREDENTIAL_COPY.loadFailed));
       return;
     }
     setUnavailable(false);
@@ -149,8 +183,8 @@ export function ProviderCredentialsPanel({
     setRows(next);
     const urls: Record<string, string> = {};
     for (const row of next) {
-      if (!row.imagePath || row.imagePath.endsWith('.pdf')) continue;
-      const signed = await supabase.storage.from(CREDENTIAL_BUCKET).createSignedUrl(row.imagePath, 60 * 30);
+      if (!row.imagePath) continue;
+      const signed = await supabase.storage.from(CREDENTIAL_BUCKET).createSignedUrl(row.imagePath, CREDENTIAL_SIGNED_URL_SECONDS);
       if (signed.data?.signedUrl) urls[row.id] = signed.data.signedUrl;
     }
     setThumbs(urls);
@@ -178,8 +212,10 @@ export function ProviderCredentialsPanel({
     setBusy(true);
     const supabase = getSupabaseClient();
     const id = draft.id ?? crypto.randomUUID();
-    let imagePath = draft.clearFile ? null : draft.imagePath;
-    let uploaded: string | null = null;
+    const previousPath = draft.imagePath;
+    let nextPath = draft.clearFile ? null : draft.imagePath;
+    let uploadedPath: string | null = null;
+    let wrote = false;
     try {
       if (draft.file) {
         const inspected = await inspectCredentialFile(draft.file);
@@ -187,26 +223,13 @@ export function ProviderCredentialsPanel({
           toast.error(t(inspected.error));
           return;
         }
-        const path = credentialObjectPath({
-          organizationId,
-          userId,
-          credentialId: id,
-          extension: inspected.extension,
-        });
-        if (!path) {
+        const uploaded = await uploadCredentialFile(organizationId, userId, draft.file);
+        if (!uploaded) {
           toast.error(t(CREDENTIAL_COPY.uploadFailed));
           return;
         }
-        const up = await supabase.storage.from(CREDENTIAL_BUCKET).upload(path, draft.file, {
-          contentType: inspected.contentType,
-          upsert: true,
-        });
-        if (up.error) {
-          toast.error(t(CREDENTIAL_COPY.uploadFailed));
-          return;
-        }
-        uploaded = path;
-        imagePath = path;
+        uploadedPath = uploaded;
+        nextPath = uploaded;
       }
       const fields = {
         type: checked.value.type,
@@ -215,7 +238,7 @@ export function ProviderCredentialsPanel({
         credential_number: checked.value.credentialNumber,
         issued_on: checked.value.issuedOn,
         expires_on: checked.value.expiresOn,
-        image_path: imagePath,
+        image_path: nextPath,
         show_on_public_profile: checked.value.showOnPublicProfile,
       };
       const result = draft.id
@@ -228,13 +251,28 @@ export function ProviderCredentialsPanel({
             created_by: (await supabase.auth.getUser()).data.user?.id,
           });
       if (result.error) {
-        if (uploaded) await supabase.storage.from(CREDENTIAL_BUCKET).remove([uploaded]);
-        toast.error(result.error.message || t(CREDENTIAL_COPY.saveFailed));
+        console.error('[provider-credentials] save', result.error);
+        await removeStored(
+          credentialStorageCleanup({ previousPath, nextPath, uploadedPath, saved: false })
+        );
+        toast.error(t(CREDENTIAL_COPY.saveFailed));
         return;
       }
+      wrote = true;
+      await removeStored(
+        credentialStorageCleanup({ previousPath, nextPath, uploadedPath, saved: true })
+      );
       toast.success(t(CREDENTIAL_COPY.saved));
       setDraft(null);
       await load();
+    } catch (err) {
+      console.error('[provider-credentials] save', err);
+      if (!wrote) {
+        await removeStored(
+          credentialStorageCleanup({ previousPath, nextPath, uploadedPath, saved: false })
+        );
+        toast.error(t(CREDENTIAL_COPY.saveFailed));
+      }
     } finally {
       setBusy(false);
     }
@@ -245,11 +283,14 @@ export function ProviderCredentialsPanel({
     if (!window.confirm(t(CREDENTIAL_COPY.confirmRemove))) return;
     setBusy(true);
     try {
-      const { error } = await getSupabaseClient().from('provider_credentials').delete().eq('id', row.id);
+      const supabase = getSupabaseClient();
+      const { error } = await supabase.from('provider_credentials').delete().eq('id', row.id);
       if (error) {
-        toast.error(error.message || t(CREDENTIAL_COPY.removeFailed));
+        console.error('[provider-credentials] delete', error);
+        toast.error(t(CREDENTIAL_COPY.removeFailed));
         return;
       }
+      if (row.imagePath) await removeStored([row.imagePath]);
       toast.success(t(CREDENTIAL_COPY.removed));
       if (draft?.id === row.id) setDraft(null);
       await load();
@@ -286,7 +327,19 @@ export function ProviderCredentialsPanel({
                 <li key={row.id} className="border border-[var(--border)] rounded p-3">
                   <div className="flex gap-3">
                     {row.imagePath?.endsWith('.pdf') ? (
-                      <PdfMark />
+                      thumbs[row.id] ? (
+                        <a
+                          href={thumbs[row.id]}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex flex-col items-center gap-1 text-[var(--gold)]"
+                        >
+                          <PdfMark />
+                          <span className="text-[10px] font-bold">{t(CREDENTIAL_COPY.viewFile)}</span>
+                        </a>
+                      ) : (
+                        <PdfMark />
+                      )
                     ) : thumbs[row.id] ? (
                       // Signed URL for the private bucket. The public page never receives this path.
                       // eslint-disable-next-line @next/next/no-img-element

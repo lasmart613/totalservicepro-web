@@ -3,12 +3,14 @@
  *
  * The private row (number, image path, user id) stays on
  * public.provider_credentials. Anon and the public directory read
- * provider_credentials_public, which returns name, issuer, type, expires_on,
- * and a derived expired flag. This module repeats that projection so an API
- * response cannot carry the number or the image even if a row is passed in.
+ * provider_credentials_public, which returns id, name, issuer, type,
+ * expires_on, and a derived expired flag for a listed service company. This
+ * module repeats that projection so an API response cannot carry the number
+ * or the image even if a row is passed in.
  *
  * Files are PNG, JPEG, WebP, or PDF, 5 MB, checked from the header. The
- * private bucket provider-credentials is the Storage backstop (000979).
+ * browser pre-check is for the form. The upload route checks the bytes again
+ * and writes the private bucket with the service role (000979).
  */
 
 export const PROVIDER_CREDENTIALS_PUBLIC_RPC = 'provider_credentials_public';
@@ -16,6 +18,7 @@ export const PROVIDER_CREDENTIAL_COUNTS_RPC = 'provider_credential_public_counts
 
 export const CREDENTIAL_BUCKET = 'provider-credentials';
 export const CREDENTIAL_FILE_MAX_BYTES = 5 * 1024 * 1024;
+export const CREDENTIAL_SIGNED_URL_SECONDS = 300;
 
 export const CREDENTIAL_TYPES = ['certificate', 'license', 'credential'] as const;
 export type CredentialType = (typeof CREDENTIAL_TYPES)[number];
@@ -59,6 +62,7 @@ export const CREDENTIAL_COPY = {
   removed: 'Credential removed.',
   saveFailed: 'Could not save this credential.',
   removeFailed: 'Could not remove this credential.',
+  loadFailed: 'Could not load credentials.',
   fileHint: 'PNG, JPEG, WebP, or PDF. Max 5 MB.',
   fileRejected: CREDENTIAL_FILE_REJECTED,
   fileTooLarge: CREDENTIAL_FILE_TOO_LARGE,
@@ -76,11 +80,12 @@ export const CREDENTIAL_COPY = {
   unavailable: 'Certificates are not available yet.',
   edit: 'Edit',
   delete: 'Delete',
+  viewFile: 'View file',
 } as const;
 
 export const CREDENTIAL_COPY_KEYS = Object.values(CREDENTIAL_COPY);
 
-const PUBLIC_KEYS = ['name', 'issuer', 'type', 'expires_on', 'expired'] as const;
+const PUBLIC_KEYS = ['id', 'name', 'issuer', 'type', 'expires_on', 'expired'] as const;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -89,6 +94,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 export type PublicCredential = {
+  id: string;
   name: string;
   issuer: string | null;
   type: CredentialType;
@@ -206,11 +212,13 @@ export function validateCredential(input: {
 export function projectPublicCredential(row: unknown, now = new Date()): PublicCredential | null {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
   const rec = row as Record<string, unknown>;
+  const id = typeof rec.id === 'string' ? rec.id.trim().toLowerCase() : '';
   const name = typeof rec.name === 'string' ? rec.name.trim() : '';
-  if (!name || !isCredentialType(rec.type)) return null;
+  if (!UUID_RE.test(id) || !name || !isCredentialType(rec.type)) return null;
   const expires = typeof rec.expires_on === 'string' ? rec.expires_on.slice(0, 10) : null;
   const expiresOn = expires && isIsoDate(expires) ? expires : null;
   const projected: PublicCredential = {
+    id,
     name,
     issuer: typeof rec.issuer === 'string' && rec.issuer.trim() ? rec.issuer.trim() : null,
     type: rec.type,
@@ -342,4 +350,47 @@ export function credentialObjectPath(input: {
   const path = `${input.organizationId}/${scope}/${credentialId}.${extension}`;
   if (path.includes('..') || path.startsWith('/') || path.includes('\\')) return null;
   return path;
+}
+
+const CREDENTIAL_ORG_WRITER_ROLES = new Set(['owner', 'company_admin', 'admin']);
+
+/**
+ * Who may upload into this credential folder.
+ * Org folder (subject null): an owner, company_admin, or admin member.
+ * Tech folder: that user is an active member, and the caller is that user or an org writer.
+ */
+export function credentialFileUploadAllowed(input: {
+  callerId: string;
+  callerIsMember: boolean;
+  callerRole: string | null | undefined;
+  subjectUserId: string | null;
+  subjectIsMember: boolean;
+}): boolean {
+  const callerId = input.callerId.trim().toLowerCase();
+  if (!UUID_RE.test(callerId) || !input.callerIsMember) return false;
+  const writer = CREDENTIAL_ORG_WRITER_ROLES.has((input.callerRole || '').trim().toLowerCase());
+  if (input.subjectUserId == null) return writer;
+  const subjectId = input.subjectUserId.trim().toLowerCase();
+  if (!UUID_RE.test(subjectId) || !input.subjectIsMember) return false;
+  if (subjectId === callerId) return true;
+  return writer;
+}
+
+/**
+ * Which private objects to remove through the Storage API.
+ * A failed save removes only the file uploaded for this attempt.
+ * A successful replace or clear removes the previous file after the row write.
+ */
+export function credentialStorageCleanup(input: {
+  previousPath: string | null;
+  nextPath: string | null;
+  uploadedPath: string | null;
+  saved: boolean;
+}): string[] {
+  if (!input.saved) {
+    if (input.uploadedPath && input.uploadedPath !== input.previousPath) return [input.uploadedPath];
+    return [];
+  }
+  if (input.previousPath && input.previousPath !== input.nextPath) return [input.previousPath];
+  return [];
 }
