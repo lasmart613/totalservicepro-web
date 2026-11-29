@@ -270,16 +270,21 @@ test('route preflight and error responses follow the allowlist and ignore cross-
   assert.doesNotMatch(route, /const retry = await admin\.from\('product_issue_reports'\)/);
 
   const up = readFileSync(
-    join(here, '../supabase/migrations/20261129_000977_product_issue_report_source.sql'),
+    join(here, '../supabase/migrations/20261129_000978_product_issue_report_source.sql'),
     'utf8'
   );
   const down = readFileSync(
-    join(here, '../supabase/migrations/20261129_000977_product_issue_report_source_rollback.sql'),
+    join(here, '../supabase/migrations/20261129_000978_product_issue_report_source_rollback.sql'),
     'utf8'
   );
   assert.match(up, /ADD COLUMN IF NOT EXISTS source text/);
   assert.match(up, /source IN \('repairplanet', 'medicalrepairnetwork'\)/);
+  assert.match(up, /000978/);
+  assert.match(up, /psql "\$DATABASE_URL" -v ON_ERROR_STOP=1 -1/);
+  assert.match(up, /20261129_000978_product_issue_report_source\.sql/);
   assert.match(down, /DROP COLUMN IF EXISTS source/);
+  assert.match(down, /psql "\$DATABASE_URL" -v ON_ERROR_STOP=1 -1/);
+  assert.match(down, /20261129_000978_product_issue_report_source_rollback\.sql/);
 
   const allowed = await OPTIONS(
     new NextRequest('https://repairplanet.net/api/product-issues', {
