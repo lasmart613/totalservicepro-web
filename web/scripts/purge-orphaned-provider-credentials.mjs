@@ -11,14 +11,22 @@
  * Do not pass --apply against production unless you intend to delete orphaned
  * credential files.
  *
+ * Objects created in the last hour are left alone, so an upload that has not
+ * been written onto a row yet is not removed. References are read after the
+ * object list, and each path is checked again immediately before it is removed.
+ *
  * Usage (from web/):
  *   node scripts/purge-orphaned-provider-credentials.mjs
  *   node scripts/purge-orphaned-provider-credentials.mjs --apply
  *
+ * After 000979 is rolled back, the bucket row is still there. This empties
+ * it and deletes it through the Storage API. It refuses to run while
+ * public.provider_credentials still exists:
+ *   node scripts/purge-orphaned-provider-credentials.mjs --empty-bucket --confirm
+ *
  * Requires SUPABASE_URL (or NEXT_PUBLIC_SUPABASE_URL) and
- * SUPABASE_SERVICE_ROLE_KEY. The rollback for 000979 does not delete these
- * objects. Run this script with --apply before that rollback when the bucket
- * still has files.
+ * SUPABASE_SERVICE_ROLE_KEY. The SQL rollback does not delete the bucket
+ * or the objects.
  */
 
 import { createClient } from '@supabase/supabase-js';
@@ -26,16 +34,21 @@ import { pathToFileURL } from 'node:url';
 
 const BUCKET = 'provider-credentials';
 const PAGE = 100;
+export const ORPHAN_GRACE_MS = 60 * 60 * 1000;
 
-export function orphanedCredentialPaths(objects, referenced) {
+export function orphanedCredentialPaths(objects, referenced, now = Date.now()) {
   const keep = new Set();
   for (const path of referenced || []) {
     if (typeof path === 'string' && path) keep.add(path);
   }
   const orphans = [];
   const seen = new Set();
-  for (const path of objects || []) {
+  for (const item of objects || []) {
+    const path = typeof item === 'string' ? item : item && item.path;
+    const createdAt = typeof item === 'string' ? null : item && item.createdAt;
     if (typeof path !== 'string' || !path || keep.has(path) || seen.has(path)) continue;
+    const created = createdAt ? Date.parse(String(createdAt)) : NaN;
+    if (Number.isFinite(created) && now - created < ORPHAN_GRACE_MS) continue;
     seen.add(path);
     orphans.push(path);
   }
@@ -70,7 +83,7 @@ async function listObjects(storage) {
         if (entry?.id == null && entry?.metadata == null) {
           await walk(path);
         } else {
-          files.push(path);
+          files.push({ path, createdAt: entry?.created_at || entry?.createdAt || null });
         }
       }
       if (rows.length < PAGE) break;
@@ -87,8 +100,9 @@ async function referencedPaths(admin) {
   for (;;) {
     const { data, error } = await admin
       .from('provider_credentials')
-      .select('image_path')
+      .select('id, image_path')
       .not('image_path', 'is', null)
+      .order('id', { ascending: true })
       .range(from, from + PAGE - 1);
     if (error) throw new Error(error.message);
     const rows = data || [];
@@ -99,6 +113,24 @@ async function referencedPaths(admin) {
     from += PAGE;
   }
   return paths;
+}
+
+async function pathIsReferenced(admin, path) {
+  const { data, error } = await admin
+    .from('provider_credentials')
+    .select('id')
+    .eq('image_path', path)
+    .order('id', { ascending: true })
+    .limit(1);
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) && data.length > 0;
+}
+
+async function credentialsTableExists(admin) {
+  const { error } = await admin.from('provider_credentials').select('id').limit(1);
+  if (!error) return true;
+  if (/does not exist|schema cache|could not find the table|PGRST/i.test(error.message || '')) return false;
+  throw new Error(error.message);
 }
 
 async function removePaths(storage, paths) {
@@ -114,16 +146,37 @@ async function removePaths(storage, paths) {
 
 async function main() {
   const apply = process.argv.includes('--apply');
+  const emptyBucket = process.argv.includes('--empty-bucket');
+  const confirm = process.argv.includes('--confirm');
   const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
   if (!url || !key) {
     console.error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.');
     process.exit(1);
   }
+  if (emptyBucket && !confirm) {
+    console.error('Refusing to empty the bucket without --confirm.');
+    process.exit(1);
+  }
   const admin = createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const objects = await listObjects(admin.storage.from(BUCKET));
+  const storage = admin.storage.from(BUCKET);
+  if (emptyBucket) {
+    if (await credentialsTableExists(admin)) {
+      console.error('provider_credentials still exists. Roll it back before --empty-bucket --confirm.');
+      process.exit(1);
+    }
+    const listed = await listObjects(storage);
+    console.log(`provider-credentials objects to empty: ${listed.length}`);
+    for (const item of listed) console.log(item.path);
+    const removed = await removePaths(storage, listed.map((item) => item.path));
+    const { error } = await admin.storage.deleteBucket(BUCKET);
+    if (error) throw new Error(error.message);
+    console.log(`Removed ${removed} objects and deleted the provider-credentials bucket.`);
+    return;
+  }
+  const objects = await listObjects(storage);
   const referenced = await referencedPaths(admin);
   const orphans = orphanedCredentialPaths(objects, referenced);
   console.log(`provider-credentials orphans: ${orphans.length}`);
@@ -132,7 +185,14 @@ async function main() {
     console.log('Dry run. Pass --apply to remove these objects through the Storage API.');
     return;
   }
-  const removed = await removePaths(admin.storage.from(BUCKET), orphans);
+  let removed = 0;
+  for (const path of orphans) {
+    if (await pathIsReferenced(admin, path)) {
+      console.log(`still referenced, skipped: ${path}`);
+      continue;
+    }
+    removed += await removePaths(storage, [path]);
+  }
   console.log(`Removed ${removed} orphaned provider-credentials objects.`);
 }
 

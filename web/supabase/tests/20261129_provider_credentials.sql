@@ -82,21 +82,44 @@ CREATE TABLE storage.objects (
   bucket_id text,
   name text,
   owner uuid,
+  created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (bucket_id, name)
 );
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO authenticated, service_role;
 
--- Production: storage.objects is owned by supabase_storage_admin, not postgres,
--- and protect_objects_delete raises 42501 on a direct delete. ALTER TABLE is
--- refused. CREATE POLICY is still allowed.
+-- Production storage is owned by supabase_storage_admin. postgres is not a
+-- superuser there: CREATE POLICY is allowed, ALTER TABLE and direct deletes
+-- are not. migrator is that non-superuser stand-in. It owns these tables so
+-- it can CREATE POLICY, and the protect triggers still refuse deletes.
 DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_storage_admin') THEN
-    CREATE ROLE supabase_storage_admin NOLOGIN;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'migrator') THEN
+    CREATE ROLE migrator NOLOGIN NOSUPERUSER NOBYPASSRLS;
   END IF;
 END $$;
 
-ALTER TABLE storage.objects OWNER TO supabase_storage_admin;
+ALTER TABLE storage.objects
+  ADD CONSTRAINT storage_objects_bucket_fkey
+  FOREIGN KEY (bucket_id) REFERENCES storage.buckets (id);
+
+ALTER TABLE storage.objects OWNER TO migrator;
+ALTER TABLE storage.buckets OWNER TO migrator;
+
+CREATE OR REPLACE FUNCTION storage.protect_buckets_delete()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'Direct deletion from storage tables is not allowed. Use the Storage API'
+    USING ERRCODE = '42501';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS protect_buckets_delete ON storage.buckets;
+CREATE TRIGGER protect_buckets_delete
+  BEFORE DELETE ON storage.buckets
+  FOR EACH ROW
+  EXECUTE FUNCTION storage.protect_buckets_delete();
 
 CREATE OR REPLACE FUNCTION storage.protect_objects_delete()
 RETURNS trigger
@@ -117,6 +140,8 @@ CREATE TRIGGER protect_objects_delete
 CREATE OR REPLACE FUNCTION storage.forbid_objects_alter()
 RETURNS event_trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
 AS $$
 DECLARE
   obj record;
@@ -177,8 +202,17 @@ INSERT INTO public.organization_memberships (user_id, organization_id, role) VAL
   ('aaaaaaaa-0000-0000-0000-000000000033', 88031, 'fse'),
   ('bbbbbbbb-0000-0000-0000-000000000031', 88032, 'owner');
 
+GRANT USAGE ON SCHEMA public, auth, storage TO migrator;
+GRANT CREATE ON SCHEMA public TO migrator;
+GRANT SELECT, REFERENCES ON public.organizations TO migrator;
+GRANT SELECT ON public.organization_memberships, public.user_profiles TO migrator;
+GRANT EXECUTE ON FUNCTION auth.uid() TO migrator;
+GRANT EXECUTE ON FUNCTION storage.foldername(text) TO migrator;
+
+SET ROLE migrator;
 \ir ../migrations/20261129_000979_provider_credentials.sql
 \ir ../migrations/20261129_000979_provider_credentials.sql
+RESET ROLE;
 
 CREATE TEMP TABLE proof (n serial, label text, ok boolean);
 
@@ -471,76 +505,71 @@ SELECT 'owner can attach a member tech',
       )$q$
   ) = 'ok:1';
 
--- Storage.
-INSERT INTO proof (label, ok)
-SELECT 'tech uploads under their user id',
-  pg_temp.do_as(
-    'aaaaaaaa-0000-0000-0000-000000000032',
-    $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
-      'provider-credentials',
-      '88031/aaaaaaaa-0000-0000-0000-000000000032/22222222-2222-2222-2222-222222222222.pdf',
-      'aaaaaaaa-0000-0000-0000-000000000032'
-    )$q$
-  ) = 'ok:1';
+-- Storage. Objects are seeded as the superuser. Authenticated members have
+-- no INSERT or UPDATE policy, so a direct write is refused.
+INSERT INTO storage.objects (bucket_id, name, owner) VALUES
+  (
+    'provider-credentials',
+    '88031/aaaaaaaa-0000-0000-0000-000000000032/22222222-2222-2222-2222-222222222222.pdf',
+    'aaaaaaaa-0000-0000-0000-000000000032'
+  ),
+  (
+    'provider-credentials',
+    '88031/org/11111111-1111-1111-1111-111111111111.png',
+    'aaaaaaaa-0000-0000-0000-000000000031'
+  ),
+  ('logos', '88031/logo.png', NULL);
 
 INSERT INTO proof (label, ok)
-SELECT 'tech cannot upload into the org folder',
+SELECT 'member cannot insert a credential object',
   pg_temp.do_as(
-    'aaaaaaaa-0000-0000-0000-000000000032',
+    'aaaaaaaa-0000-0000-0000-000000000031',
     $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
       'provider-credentials',
       '88031/org/99999999-9999-9999-9999-999999999999.png',
-      'aaaaaaaa-0000-0000-0000-000000000032'
+      'aaaaaaaa-0000-0000-0000-000000000031'
     )$q$
   ) LIKE '42501%';
 
 INSERT INTO proof (label, ok)
-SELECT 'tech cannot upload into another org',
+SELECT 'tech cannot insert a credential object',
   pg_temp.do_as(
     'aaaaaaaa-0000-0000-0000-000000000032',
     $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
       'provider-credentials',
-      '88032/aaaaaaaa-0000-0000-0000-000000000032/99999999-9999-9999-9999-999999999999.png',
+      '88031/aaaaaaaa-0000-0000-0000-000000000032/99999999-9999-9999-9999-999999999999.pdf',
       'aaaaaaaa-0000-0000-0000-000000000032'
     )$q$
   ) LIKE '42501%';
 
 INSERT INTO proof (label, ok)
-SELECT 'dotdot path is refused',
+SELECT 'member cannot update a credential object',
   pg_temp.do_as(
     'aaaaaaaa-0000-0000-0000-000000000031',
-    $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
-      'provider-credentials',
-      '88031/../88032/x.png',
-      'aaaaaaaa-0000-0000-0000-000000000031'
-    )$q$
-  ) LIKE '42501%';
+    $q$UPDATE storage.objects SET owner = auth.uid()
+      WHERE bucket_id = 'provider-credentials'
+        AND name = '88031/org/11111111-1111-1111-1111-111111111111.png'$q$
+  ) = 'ok:0'
+  AND EXISTS (
+    SELECT 1 FROM storage.objects
+    WHERE bucket_id = 'provider-credentials'
+      AND name = '88031/org/11111111-1111-1111-1111-111111111111.png'
+      AND owner = 'aaaaaaaa-0000-0000-0000-000000000031'
+  );
 
-INSERT INTO proof (label, ok)
-SELECT 'owner upload requires owner = auth.uid()',
-  pg_temp.do_as(
-    'aaaaaaaa-0000-0000-0000-000000000031',
-    $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
-      'provider-credentials',
-      '88031/org/11111111-1111-1111-1111-111111111111.png',
-      'bbbbbbbb-0000-0000-0000-000000000031'
-    )$q$
-  ) LIKE '42501%';
-
-INSERT INTO proof (label, ok)
-SELECT 'owner uploads the org image',
-  pg_temp.do_as(
-    'aaaaaaaa-0000-0000-0000-000000000031',
-    $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
-      'provider-credentials',
-      '88031/org/11111111-1111-1111-1111-111111111111.png',
-      'aaaaaaaa-0000-0000-0000-000000000031'
-    )$q$
-  ) = 'ok:1';
-
--- Sibling object that must survive a credential delete.
-INSERT INTO storage.objects (bucket_id, name, owner) VALUES
-  ('logos', '88031/logo.png', NULL);
+INSERT INTO proof (label, ok) VALUES
+  ('no credential object insert policy', NOT EXISTS (
+    SELECT 1 FROM pg_policy WHERE polname = 'provider_credentials_object_insert'
+  )),
+  ('no credential object update policy', NOT EXISTS (
+    SELECT 1 FROM pg_policy WHERE polname = 'provider_credentials_object_update'
+  )),
+  ('credential object select policy remains', EXISTS (
+    SELECT 1 FROM pg_policy WHERE polname = 'provider_credentials_object_select'
+  )),
+  ('credential object delete policy remains', EXISTS (
+    SELECT 1 FROM pg_policy WHERE polname = 'provider_credentials_object_delete'
+  ));
 
 UPDATE public.provider_credentials
 SET image_path = '88031/aaaaaaaa-0000-0000-0000-000000000032/22222222-2222-2222-2222-222222222222.pdf'
@@ -567,12 +596,19 @@ INSERT INTO proof (label, ok) VALUES
       SELECT 1 FROM storage.objects
       WHERE name = '88031/org/11111111-1111-1111-1111-111111111111.png'
     )),
-  ('storage.objects is not owned by postgres', (
-    SELECT r.rolname = 'supabase_storage_admin'
+  ('storage.objects is owned by the non-superuser migrator', (
+    SELECT r.rolname = 'migrator' AND r.rolsuper IS FALSE
     FROM pg_class c
     JOIN pg_roles r ON r.oid = c.relowner
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'storage' AND c.relname = 'objects'
+  )),
+  ('storage.buckets is owned by the non-superuser migrator', (
+    SELECT r.rolname = 'migrator' AND r.rolsuper IS FALSE
+    FROM pg_class c
+    JOIN pg_roles r ON r.oid = c.relowner
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'storage' AND c.relname = 'buckets'
   ));
 
 DO $$
@@ -596,6 +632,15 @@ EXCEPTION
 END $$;
 
 DO $$
+BEGIN
+  DELETE FROM storage.buckets WHERE id = 'provider-credentials';
+  RAISE EXCEPTION 'direct bucket delete should have failed';
+EXCEPTION
+  WHEN insufficient_privilege THEN
+    NULL;
+END $$;
+
+DO $$
 DECLARE
   bad text;
 BEGIN
@@ -605,8 +650,10 @@ BEGIN
   END IF;
 END $$;
 
+SET ROLE migrator;
 \ir ../migrations/20261129_000979_provider_credentials_rollback.sql
 \ir ../migrations/20261129_000979_provider_credentials_rollback.sql
+RESET ROLE;
 
 DO $$ BEGIN
   IF to_regclass('public.provider_credentials') IS NOT NULL THEN
@@ -616,8 +663,8 @@ DO $$ BEGIN
              WHERE t.typname = 'provider_credential_type' AND n.nspname = 'public') THEN
     RAISE EXCEPTION 'rollback left the enum';
   END IF;
-  IF EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'provider-credentials') THEN
-    RAISE EXCEPTION 'rollback left the bucket';
+  IF NOT EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'provider-credentials' AND public = false) THEN
+    RAISE EXCEPTION 'rollback removed the provider-credentials bucket';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'logos' AND public = true) THEN
     RAISE EXCEPTION 'rollback touched the logos bucket';

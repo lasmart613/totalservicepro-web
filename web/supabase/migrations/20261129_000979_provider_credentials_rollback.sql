@@ -1,9 +1,14 @@
--- Roll back 000979. Drops provider_credentials, its type, the public
--- functions, and the provider-credentials bucket row.
--- Does not delete storage.objects rows. Production rejects a direct delete
--- from storage tables (42501). Leftover objects are removed through the
--- Storage API by web/scripts/purge-orphaned-provider-credentials.mjs --apply
--- before this rollback. Does not touch other buckets. Safe to re-run.
+-- Roll back 000979. Drops provider_credentials, its type, and the public
+-- functions. The provider-credentials bucket stays. Production rejects a
+-- direct delete from storage.buckets (42501), and storage.objects references
+-- that bucket, so a SQL delete would fail while any file remains.
+-- Does not delete storage.objects rows. Leftover objects are removed through
+-- the Storage API by web/scripts/purge-orphaned-provider-credentials.mjs
+-- (dry-run unless --apply). After this rollback, the bucket itself can be
+-- emptied and deleted only through that script:
+--   node scripts/purge-orphaned-provider-credentials.mjs --empty-bucket --confirm
+-- That mode refuses to run while public.provider_credentials still exists.
+-- Does not touch other buckets. Safe to re-run.
 --
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 \
 --     -f web/supabase/migrations/20261129_000979_provider_credentials_rollback.sql
@@ -38,8 +43,7 @@ DROP FUNCTION IF EXISTS public.provider_credential_image_path_ok(text, bigint, u
 
 DROP TYPE IF EXISTS public.provider_credential_type;
 
--- Leftover provider-credentials objects are removed with the Storage API
--- script above. This rollback does not delete rows in storage.objects.
-DELETE FROM storage.buckets WHERE id = 'provider-credentials';
+-- The provider-credentials bucket stays. Do not delete storage.buckets or
+-- storage.objects here. Use the Storage API script documented above.
 
 SELECT '000979 rollback ok' AS status;

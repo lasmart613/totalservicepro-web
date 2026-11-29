@@ -3,12 +3,14 @@ import { createClient } from '@supabase/supabase-js';
 import { isServiceOrgType } from '@/lib/org-types';
 import {
   CREDENTIAL_BUCKET,
+  CREDENTIAL_COPY,
   CREDENTIAL_FILE_MAX_BYTES,
   CREDENTIAL_FILE_REJECTED,
   CREDENTIAL_FILE_TOO_LARGE,
   CREDENTIAL_UPLOAD_FAILED,
   credentialFileUploadAllowed,
   credentialObjectPath,
+  credentialUploadLimited,
   inspectCredentialBytes,
 } from '@/lib/provider-credentials';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
@@ -17,6 +19,47 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
+const recentUploads = new Map<string, number[]>();
+
+function uploadRateLimited(userId: string): boolean {
+  const decision = credentialUploadLimited(recentUploads.get(userId) || [], Date.now());
+  recentUploads.set(userId, decision.stamps);
+  return decision.limited;
+}
+
+function contentLengthTooLarge(req: NextRequest): boolean {
+  const raw = req.headers.get('content-length');
+  if (!raw) return false;
+  const length = Number(raw);
+  return Number.isFinite(length) && length > CREDENTIAL_FILE_MAX_BYTES + MULTIPART_OVERHEAD_BYTES;
+}
+
+/** Stop reading once the body passes the file cap plus multipart overhead. */
+async function readBodyLimited(req: NextRequest, maxBytes: number): Promise<Uint8Array | null> {
+  const reader = req.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value?.byteLength) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
 
 async function callerId(req: NextRequest): Promise<string | null> {
   const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
@@ -58,8 +101,18 @@ export async function POST(req: NextRequest) {
     console.error('[provider-credentials] service role unavailable');
     return NextResponse.json({ error: CREDENTIAL_UPLOAD_FAILED }, { status: 503 });
   }
-
-  const form = await req.formData().catch(() => null);
+  if (uploadRateLimited(caller)) {
+    return NextResponse.json({ error: CREDENTIAL_COPY.uploadLimited }, { status: 429 });
+  }
+  if (contentLengthTooLarge(req)) {
+    return NextResponse.json({ error: CREDENTIAL_FILE_TOO_LARGE }, { status: 413 });
+  }
+  const rawBody = await readBodyLimited(req, CREDENTIAL_FILE_MAX_BYTES + MULTIPART_OVERHEAD_BYTES);
+  if (!rawBody) return NextResponse.json({ error: CREDENTIAL_FILE_TOO_LARGE }, { status: 413 });
+  const body = new ArrayBuffer(rawBody.byteLength);
+  new Uint8Array(body).set(rawBody);
+  const replay = new Request(req.url, { method: 'POST', headers: req.headers, body });
+  const form = await replay.formData().catch(() => null);
   const file = form?.get('file');
   const organizationId = organizationIdFrom(form?.get('organizationId') ?? null);
   const subjectUserId = subjectFrom(form?.get('userId') ?? null);
@@ -80,7 +133,7 @@ export async function POST(req: NextRequest) {
   const memberIds = subjectUserId && subjectUserId !== caller.toLowerCase() ? [caller, subjectUserId] : [caller];
   const members = await admin
     .from('organization_memberships')
-    .select('user_id, role')
+    .select('user_id, role, organization_id')
     .eq('organization_id', organizationId)
     .in('user_id', memberIds);
   if (members.error) {
@@ -88,11 +141,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: CREDENTIAL_UPLOAD_FAILED }, { status: 503 });
   }
   const rows = Array.isArray(members.data) ? members.data : [];
-  const callerRow = rows.find((row) => String(row.user_id || '').toLowerCase() === caller.toLowerCase());
-  const subjectRow =
-    subjectUserId == null
-      ? null
-      : rows.find((row) => String(row.user_id || '').toLowerCase() === subjectUserId);
+  const forThisOrg = (userId: string) =>
+    rows.find(
+      (row) =>
+        String(row.user_id || '').toLowerCase() === userId.toLowerCase() &&
+        Number(row.organization_id) === organizationId
+    );
+  const callerRow = forThisOrg(caller);
+  const subjectRow = subjectUserId == null ? null : forThisOrg(subjectUserId);
   const allowed = credentialFileUploadAllowed({
     callerId: caller,
     callerIsMember: Boolean(callerRow),

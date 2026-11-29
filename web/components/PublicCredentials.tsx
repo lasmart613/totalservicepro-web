@@ -21,7 +21,10 @@ export function CredentialCountBadge({ count }: { count?: number | null }) {
   );
 }
 
-/** Public directory list. The type only has name, issuer, type, and expiry. */
+/**
+ * Public directory list. id is the credential row id so two rows with the
+ * same name do not share a React key. It is not the credential number.
+ */
 export function PublicCredentials({ items }: { items: PublicCredential[] }) {
   const t = useT();
   if (items.length === 0) return null;

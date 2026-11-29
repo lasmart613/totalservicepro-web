@@ -16,8 +16,9 @@
 -- provider_credentials_public (empty search_path), which returns only rows
 -- with show_on_public_profile for a listed, active service company
 -- (organizations.type service_company or service), and only id, name,
--- issuer, type, expires_on, and a derived expired flag. The number and the
--- image are not in that function.
+-- issuer, type, expires_on, and a derived expired flag. The id is in that
+-- list only so a directory page can key two rows that share a name. The
+-- number and the image are not in that function.
 --
 -- Images live in the private bucket provider-credentials. Signed URLs only.
 -- Path is {orgId}/org/{uuid}.{ext} or {orgId}/{userUuid}/{uuid}.{ext}.
@@ -27,7 +28,10 @@
 -- row write succeeds. An organization delete cascades these rows and leaves
 -- the files. Remove those leftovers with
 -- web/scripts/purge-orphaned-provider-credentials.mjs (dry-run unless --apply).
--- Do not delete rows in storage.objects from SQL. Production raises 42501.
+-- Do not delete rows in storage.objects or storage.buckets from SQL.
+-- Production raises 42501. Authenticated users may read and delete objects
+-- in this bucket. They may not insert or update them. Uploads go through
+-- the server route, which writes with the service role.
 --
 -- Not applied by this pull request. Apply as one transaction:
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 \
@@ -411,7 +415,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION public.provider_credentials_public(bigint) IS
-  '000979: public directory fields for one listed service company. Id, name, issuer, type, expires_on, and whether it is past. Hidden rows and other org types are omitted.';
+  '000979: public directory fields for one listed service company. The id is only for a stable list key. Name, issuer, type, expires_on, and whether it is past. Hidden rows and other org types are omitted. The number and the image are not returned.';
 
 REVOKE ALL ON FUNCTION public.provider_credentials_public(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.provider_credentials_public(bigint) TO anon, authenticated, service_role;
@@ -571,26 +575,12 @@ CREATE POLICY provider_credentials_object_select ON storage.objects
     AND public.provider_credential_storage_readable(name)
   );
 
+-- No INSERT or UPDATE policy. A member must not upload or replace an object
+-- directly; that bypasses the server magic-byte check. DROP removes a policy
+-- left by an earlier copy of this migration. DELETE stays, for Storage API
+-- remove() after a row change.
 DROP POLICY IF EXISTS provider_credentials_object_insert ON storage.objects;
-CREATE POLICY provider_credentials_object_insert ON storage.objects
-  FOR INSERT TO authenticated
-  WITH CHECK (
-    bucket_id = 'provider-credentials'
-    AND owner = auth.uid()
-    AND public.provider_credential_storage_writable(name)
-  );
-
 DROP POLICY IF EXISTS provider_credentials_object_update ON storage.objects;
-CREATE POLICY provider_credentials_object_update ON storage.objects
-  FOR UPDATE TO authenticated
-  USING (
-    bucket_id = 'provider-credentials'
-    AND public.provider_credential_storage_writable(name)
-  )
-  WITH CHECK (
-    bucket_id = 'provider-credentials'
-    AND public.provider_credential_storage_writable(name)
-  );
 
 DROP POLICY IF EXISTS provider_credentials_object_delete ON storage.objects;
 CREATE POLICY provider_credentials_object_delete ON storage.objects

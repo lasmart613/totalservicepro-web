@@ -19,6 +19,8 @@ export const PROVIDER_CREDENTIAL_COUNTS_RPC = 'provider_credential_public_counts
 export const CREDENTIAL_BUCKET = 'provider-credentials';
 export const CREDENTIAL_FILE_MAX_BYTES = 5 * 1024 * 1024;
 export const CREDENTIAL_SIGNED_URL_SECONDS = 300;
+export const CREDENTIAL_UPLOAD_LIMIT = 20;
+export const CREDENTIAL_UPLOAD_WINDOW_MS = 10 * 60 * 1000;
 
 export const CREDENTIAL_TYPES = ['certificate', 'license', 'credential'] as const;
 export type CredentialType = (typeof CREDENTIAL_TYPES)[number];
@@ -67,6 +69,9 @@ export const CREDENTIAL_COPY = {
   fileRejected: CREDENTIAL_FILE_REJECTED,
   fileTooLarge: CREDENTIAL_FILE_TOO_LARGE,
   uploadFailed: CREDENTIAL_UPLOAD_FAILED,
+  uploadLimited: 'Too many uploads. Try again in a few minutes.',
+  fileRemoveFailed: 'The file could not be removed yet.',
+  viewFailed: 'Could not open this file.',
   nameRequired: 'Name is required.',
   dateOrder: 'The expiration date must be on or after the issued date.',
   expired: 'Expired',
@@ -381,6 +386,16 @@ export function credentialFileUploadAllowed(input: {
  * A failed save removes only the file uploaded for this attempt.
  * A successful replace or clear removes the previous file after the row write.
  */
+/** Sliding window. A full window stays limited and does not record this attempt. */
+export function credentialUploadLimited(
+  stamps: readonly number[],
+  now: number
+): { limited: boolean; stamps: number[] } {
+  const fresh = stamps.filter((t) => now - t < CREDENTIAL_UPLOAD_WINDOW_MS);
+  if (fresh.length >= CREDENTIAL_UPLOAD_LIMIT) return { limited: true, stamps: fresh };
+  return { limited: false, stamps: [...fresh, now] };
+}
+
 export function credentialStorageCleanup(input: {
   previousPath: string | null;
   nextPath: string | null;

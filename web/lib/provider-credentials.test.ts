@@ -22,6 +22,7 @@ import {
   credentialIsExpired,
   credentialObjectPath,
   credentialStorageCleanup,
+  credentialUploadLimited,
   detectCredentialFile,
   inspectCredentialBytes,
   projectPublicCredential,
@@ -186,7 +187,10 @@ test('000979 migration is one psql -1 script and the public function omits the n
   assert.match(migration, /public = false/);
   assert.match(migration, /5242880/);
   assert.match(migration, /application\/pdf/);
-  assert.match(migration, /owner = auth\.uid\(\)/);
+  assert.doesNotMatch(migration, /CREATE POLICY provider_credentials_object_insert/);
+  assert.doesNotMatch(migration, /CREATE POLICY provider_credentials_object_update/);
+  assert.match(migration, /CREATE POLICY provider_credentials_object_select/);
+  assert.match(migration, /CREATE POLICY provider_credentials_object_delete/);
   const pub = migration.slice(
     migration.indexOf('FUNCTION public.provider_credentials_public'),
     migration.indexOf('COMMENT ON FUNCTION public.provider_credentials_public')
@@ -202,7 +206,8 @@ test('000979 migration is one psql -1 script and the public function omits the n
   assert.doesNotMatch(counts, /credential_number/);
   assert.doesNotMatch(counts, /image/);
   assert.match(rollback, /DROP TABLE IF EXISTS public\.provider_credentials/);
-  assert.match(rollback, /DELETE FROM storage\.buckets WHERE id = 'provider-credentials'/);
+  assert.match(rollback, /provider-credentials bucket stays/);
+  assert.doesNotMatch(rollback, /DELETE FROM storage\.buckets/);
   assert.doesNotMatch(migration, /DELETE FROM storage\.objects/);
   assert.doesNotMatch(rollback, /DELETE FROM storage\.objects/);
   assert.doesNotMatch(migration, /ALTER TABLE storage\.objects/);
@@ -218,6 +223,32 @@ test('orphan cleanup keeps paths a credential row still references', () => {
   const live = '88031/org/11111111-1111-1111-1111-111111111111.png';
   const gone = '88031/aaaaaaaa-0000-0000-0000-000000000032/22222222-2222-2222-2222-222222222222.pdf';
   assert.deepEqual(orphanedCredentialPaths([live, gone, gone, ''], [live, null]), [gone]);
+  const now = Date.parse('2026-11-29T12:00:00Z');
+  const young = new Date(now - 30 * 60 * 1000).toISOString();
+  const old = new Date(now - 2 * 60 * 60 * 1000).toISOString();
+  assert.deepEqual(
+    orphanedCredentialPaths(
+      [
+        { path: gone, createdAt: young },
+        { path: live, createdAt: old },
+      ],
+      [],
+      now
+    ),
+    [live]
+  );
+});
+
+test('uploads are limited to 20 in 10 minutes', () => {
+  const now = 1_000_000;
+  let stamps: number[] = [];
+  for (let i = 0; i < 20; i += 1) {
+    const next = credentialUploadLimited(stamps, now);
+    assert.equal(next.limited, false);
+    stamps = next.stamps;
+  }
+  assert.equal(credentialUploadLimited(stamps, now).limited, true);
+  assert.equal(credentialUploadLimited(stamps, now + 10 * 60 * 1000).limited, false);
 });
 
 test('a replace keeps the old file until the row write succeeds', () => {
@@ -308,20 +339,39 @@ test('the panel uploads on the server, signs for 5 minutes, and does not toast r
   assert.match(panel, /\/api\/provider-credentials\/upload/);
   assert.doesNotMatch(panel, /\.upload\(/);
   assert.match(panel, /createSignedUrl\(row\.imagePath, CREDENTIAL_SIGNED_URL_SECONDS\)/);
+  assert.match(panel, /imagePath\.endsWith\('\.pdf'\)\) continue/);
+  assert.match(panel, /openPdf/);
+  assert.match(panel, /\.select\('id'\)/);
+  assert.match(panel, /toast\.warning/);
   assert.match(panel, /CREDENTIAL_COPY\.viewFile/);
   assert.doesNotMatch(panel, /toast\.error\([^)\n]*\.message/);
   assert.match(panel, /credentialStorageCleanup/);
   assert.match(panel, /\.remove\(/);
+  assert.doesNotMatch(panel, /\.storage[\s\S]{0,80}\.upload\(/);
   assert.match(route, /inspectCredentialBytes/);
   assert.match(route, /hasServiceRole/);
   assert.match(route, /getSupabaseAdmin/);
   assert.match(route, /credentialFileUploadAllowed/);
+  assert.match(route, /credentialUploadLimited/);
+  assert.match(route, /content-length/i);
+  assert.match(route, /readBodyLimited/);
+  assert.match(route, /organization_id/);
   assert.match(route, /upsert: false/);
+  assert.doesNotMatch(route, /req\.formData\(/);
   assert.match(script, /--apply/);
+  assert.match(script, /--empty-bucket/);
+  assert.match(script, /--confirm/);
   assert.match(script, /Dry run/);
+  assert.match(script, /\.order\('id'/);
+  assert.match(script, /pathIsReferenced/);
   assert.match(script, /\.remove\(/);
   assert.match(sqlTest, /supabase_storage_admin/);
   assert.match(sqlTest, /protect_objects_delete/);
+  assert.match(sqlTest, /protect_buckets_delete/);
+  assert.match(sqlTest, /REFERENCES storage\.buckets/);
+  assert.match(sqlTest, /SET ROLE migrator/);
+  assert.match(sqlTest, /member cannot insert a credential object/);
+  assert.match(sqlTest, /member cannot update a credential object/);
   assert.match(sqlTest, /Direct deletion from storage tables is not allowed/);
   assert.match(sqlTest, /42501/);
   assert.match(company, /isServiceOrgType\(org\?\.type\)/);
