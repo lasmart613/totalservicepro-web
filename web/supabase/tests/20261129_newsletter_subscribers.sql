@@ -85,16 +85,26 @@ BEGIN
   IF (SELECT status FROM public.newsletter_subscribers WHERE email = 'ada@example.com') IS DISTINCT FROM 'confirmed' THEN
     RAISE EXCEPTION 'FAIL status should be confirmed';
   END IF;
+  IF v->>'audience_synced' IS DISTINCT FROM 'false' OR v->>'welcome_sent_at' IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL fresh confirm should still need welcome and audience, got %', v;
+  END IF;
+  IF (public.newsletter_mark_welcome_sent((v->>'id')::uuid)->>'ok') IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'FAIL mark welcome';
+  END IF;
+  IF (public.newsletter_set_resend_contact((v->>'id')::uuid, 'contact_test_1')->>'ok') IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'FAIL mark audience';
+  END IF;
 
   v := public.newsletter_confirm(v_hash, v_unsub);
-  IF v->>'ok' IS DISTINCT FROM 'true' OR v->>'already' IS DISTINCT FROM 'true' THEN
-    RAISE EXCEPTION 'FAIL second confirm should be idempotent, got %', v;
+  IF v->>'ok' IS DISTINCT FROM 'true' OR v->>'already' IS DISTINCT FROM 'true'
+     OR v->>'audience_synced' IS DISTINCT FROM 'true' OR v->>'welcome_sent_at' IS NULL THEN
+    RAISE EXCEPTION 'FAIL second confirm should be idempotent and keep the markers, got %', v;
   END IF;
   IF (SELECT count(*) FROM public.newsletter_subscribers WHERE email = 'ada@example.com' AND status = 'confirmed') <> 1 THEN
     RAISE EXCEPTION 'FAIL confirm wrote a second row or left the status';
   END IF;
 
-  v := public.newsletter_subscribe('ada@example.com', NULL, NULL, 'repairplanet', v_hash2, v_unsub2, v_exp, NULL, NULL, NULL);
+  v := public.newsletter_subscribe('ada@example.com', NULL, NULL, 'repairplanet', v_hash2, v_unsub2, v_exp, repeat('77', 32), NULL, NULL);
   IF v->>'action' IS DISTINCT FROM 'noop' THEN
     RAISE EXCEPTION 'FAIL confirmed re-subscribe should be noop, got %', v;
   END IF;
@@ -119,12 +129,15 @@ BEGIN
     RAISE EXCEPTION 'FAIL confirm after unsubscribe, got %', v;
   END IF;
 
-  v := public.newsletter_subscribe('ada@example.com', 'Ada Lovelace', 'biomed', 'medicalrepairnetwork', v_hash2, v_unsub2, v_exp, NULL, NULL, NULL);
+  v := public.newsletter_subscribe('ada@example.com', 'Ada Lovelace', 'biomed', 'medicalrepairnetwork', v_hash2, v_unsub2, v_exp, repeat('77', 32), NULL, NULL);
   IF v->>'action' IS DISTINCT FROM 'confirm' THEN
     RAISE EXCEPTION 'FAIL unsubscribed re-subscribe should resend, got %', v;
   END IF;
   IF (SELECT status FROM public.newsletter_subscribers WHERE email = 'ada@example.com') IS DISTINCT FROM 'pending' THEN
     RAISE EXCEPTION 'FAIL resubscribe should be pending';
+  END IF;
+  IF (SELECT welcome_sent_at IS NULL AND audience_synced = false FROM public.newsletter_subscribers WHERE email = 'ada@example.com') IS NOT TRUE THEN
+    RAISE EXCEPTION 'FAIL resubscribe should clear welcome and audience markers';
   END IF;
 
   UPDATE public.newsletter_subscribers
@@ -169,6 +182,21 @@ BEGIN
     END IF;
     IF i = 6 AND v->>'reason' IS DISTINCT FROM 'rate_limited' THEN
       RAISE EXCEPTION 'FAIL 6th ip signup in 10 minutes should be limited, got %', v;
+    END IF;
+  END LOOP;
+
+  -- No client IP: every call shares the 64-zero bucket, so the 6th is limited.
+  FOR i IN 1..6 LOOP
+    v := public.newsletter_subscribe(
+      'unk' || i || '@example.com', NULL, NULL, 'repairplanet',
+      rpad(i::text, 64, 'a'), rpad(i::text, 64, 'b'),
+      pg_catalog.clock_timestamp() + interval '1 day', NULL, NULL, NULL
+    );
+    IF i < 6 AND v->>'ok' IS DISTINCT FROM 'true' THEN
+      RAISE EXCEPTION 'FAIL unknown-ip signup % got %', i, v;
+    END IF;
+    IF i = 6 AND v->>'reason' IS DISTINCT FROM 'rate_limited' THEN
+      RAISE EXCEPTION 'FAIL 6th unknown-ip signup should be limited, got %', v;
     END IF;
   END LOOP;
 

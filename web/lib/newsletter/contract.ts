@@ -4,6 +4,21 @@
  */
 
 export const CONFIRM_TTL_MS = 48 * 60 * 60 * 1000;
+/**
+ * Every generic subscribe answer waits at least this long, so a new signup
+ * (which calls Resend) and an already-confirmed signup (which does not) take
+ * about the same time.
+ */
+export const SUBSCRIBE_PAD_MS = 450;
+/**
+ * Shared rate-limit key when the request has no client IP.
+ * Supabase Edge Functions run on Deno. The gateway sets x-forwarded-for, and
+ * the rightmost address is the hop the platform appended (a value the client
+ * put in front of that is not trusted). cf-connecting-ip is used when
+ * Cloudflare is in front of the function. If neither header has an IP
+ * literal, every such request shares this bucket so the per-IP cap still applies.
+ */
+export const UNKNOWN_IP_HASH = '0'.repeat(64);
 export const MAX_BODY_CHARS = 8_000;
 export const HONEYPOT_FIELD = 'company_url';
 export const SUBSCRIBE_OK_MESSAGE = 'Check your inbox to confirm your subscription.';
@@ -69,6 +84,12 @@ export function corsHeaders(origin: string): Record<string, string> {
   };
 }
 
+/**
+ * Client IP for the rate-limit bucket.
+ * Prefer cf-connecting-ip. Otherwise the rightmost x-forwarded-for address,
+ * which is what the Supabase Edge gateway appends. Null when neither is an
+ * IP literal; the caller then uses UNKNOWN_IP_HASH.
+ */
 export function clientIp(headers: Headers): string | null {
   const cf = (headers.get('cf-connecting-ip') || '').trim().toLowerCase();
   if (IPV4_RE.test(cf) || (IPV6_RE.test(cf) && cf.includes(':'))) return cf;

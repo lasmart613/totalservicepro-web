@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { sha256Hex } from './contract.ts';
 import { handleConfirm, handleSubscribe, handleUnsubscribe } from './handler.ts';
 import { POSTAL_ADDRESS, RESEND_UNSUBSCRIBE_PLACEHOLDER } from './mail.ts';
+import { SUBSCRIBE_PAD_MS, UNKNOWN_IP_HASH } from './contract.ts';
 import { WELCOME_HTML, WELCOME_TEXT } from './welcome-template.ts';
 
 const ORIGIN = 'https://repairplanet.net';
@@ -204,8 +205,8 @@ test('the first confirm sends one welcome and the second confirm does not', asyn
   const fx = stub((call) => {
     if (rpcName(call.url) === 'newsletter_confirm') {
       return phase === 'first'
-        ? { ok: true, already: false, id: '11111111-1111-1111-1111-111111111111', email: EMAIL, name: 'Ada', resend_contact_id: null }
-        : { ok: true, already: true, id: '11111111-1111-1111-1111-111111111111', email: EMAIL, name: 'Ada', resend_contact_id: 'contact_1' };
+        ? { ok: true, already: false, id: '11111111-1111-1111-1111-111111111111', email: EMAIL, name: 'Ada', resend_contact_id: null, welcome_sent_at: null, audience_synced: false }
+        : { ok: true, already: true, id: '11111111-1111-1111-1111-111111111111', email: EMAIL, name: 'Ada', resend_contact_id: 'contact_1', welcome_sent_at: '2026-11-29T00:00:00Z', audience_synced: true };
     }
     if (rpcName(call.url) === 'newsletter_set_resend_contact') return { ok: true };
     if (call.url === 'https://api.resend.com/contacts') return { id: 'contact_1' };
@@ -295,6 +296,85 @@ test('GET unsubscribe does not change the row; one-click POST does, and a repeat
   );
   assert.equal(again.status, 200);
   assert.equal(calls.filter((call) => rpcName(call.url) === 'newsletter_unsubscribe').length, 2);
+});
+
+test('a failed confirm mail and an already-confirmed signup return the same 200', async () => {
+  const sleeps: number[] = [];
+  const deps = {
+    now: () => 5_000,
+    sleep: async (ms: number) => { sleeps.push(ms); },
+  };
+  async function run(action: 'confirm' | 'noop', mailStatus: number) {
+    const response = await handleSubscribe(
+      post(FORM),
+      env(),
+      stub((call) => {
+        if (call.url.includes('turnstile')) return { success: true };
+        if (call.url.includes('/emails')) return { status: mailStatus, json: {} };
+        if (rpcName(call.url) === 'newsletter_subscribe') return { ok: true, action };
+        return { id: 'em' };
+      }),
+      deps,
+    );
+    return { status: response.status, body: await response.json() };
+  }
+  const failed = await run('confirm', 500);
+  const existing = await run('noop', 200);
+  assert.equal(failed.status, 200);
+  assert.equal(existing.status, 200);
+  assert.deepEqual(failed.body, existing.body);
+  assert.deepEqual(failed.body, { ok: true, message: 'Check your inbox to confirm your subscription.' });
+  assert.deepEqual(sleeps, [SUBSCRIBE_PAD_MS, SUBSCRIBE_PAD_MS]);
+});
+
+test('a request with no client IP uses the shared unknown bucket', async () => {
+  const calls: Call[] = [];
+  const response = await handleSubscribe(
+    post(FORM, ORIGIN, { 'cf-connecting-ip': '', 'x-forwarded-for': 'not-an-ip' }),
+    env(),
+    stub((call) => {
+      if (call.url.includes('turnstile')) return { success: true };
+      if (rpcName(call.url) === 'newsletter_subscribe') return { ok: true, action: 'noop' };
+      return { id: 'em' };
+    }, calls),
+    { now: () => 0, sleep: async () => {} },
+  );
+  assert.equal(response.status, 200);
+  const args = calls.find((call) => rpcName(call.url) === 'newsletter_subscribe')?.body as { p_ip_hash: string; p_consent_ip: string | null };
+  assert.equal(args.p_ip_hash, UNKNOWN_IP_HASH);
+  assert.equal(args.p_consent_ip, null);
+});
+
+test('a confirm whose welcome mail failed sends the welcome again on the next click', async () => {
+  const tokenC = 'f'.repeat(43);
+  const tokenU = 'g'.repeat(43);
+  const request = () => new Request(`https://fn.test/newsletter-confirm?c=${tokenC}&u=${tokenU}`);
+  let mailAttempts = 0;
+  const calls: Call[] = [];
+  const fx = stub((call) => {
+    if (rpcName(call.url) === 'newsletter_confirm') {
+      return {
+        ok: true,
+        already: mailAttempts > 0,
+        id: '33333333-3333-3333-3333-333333333333',
+        email: EMAIL,
+        name: 'Ada',
+        welcome_sent_at: null,
+        audience_synced: true,
+      };
+    }
+    if (call.url.includes('/emails')) {
+      mailAttempts += 1;
+      return mailAttempts === 1 ? { status: 500, json: {} } : { id: 'em_ok' };
+    }
+    return { ok: true };
+  }, calls);
+  await handleConfirm(request(), env(), fx);
+  await handleConfirm(request(), env(), fx);
+  const welcomes = calls.filter((call) => call.url.includes('/emails'));
+  assert.equal(welcomes.length, 2);
+  assert.equal(welcomes[0].headers['idempotency-key'], 'newsletter-welcome/33333333-3333-3333-3333-333333333333');
+  assert.equal(calls.filter((call) => rpcName(call.url) === 'newsletter_mark_welcome_sent').length, 1);
 });
 
 test('welcome copy matches the docs and issue 1 stays a preview with the Resend variable', () => {

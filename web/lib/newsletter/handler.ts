@@ -7,12 +7,14 @@
  * was already on the list.
  */
 
-import { withOpsBcc } from '../mail/outgoing-mail.ts';
+import { addResendContactToSegment, postResendEmail, unsubscribeResendContact } from '../mail/outgoing-mail.ts';
 import {
   CONFIRM_TTL_MS,
   HONEYPOT_FIELD,
   MAX_BODY_CHARS,
   SUBSCRIBE_OK_MESSAGE,
+  SUBSCRIBE_PAD_MS,
+  UNKNOWN_IP_HASH,
   clientIp,
   confirmPair,
   corsHeaders,
@@ -141,95 +143,41 @@ function fromAddress(env: Env): string {
   return env('NEWSLETTER_FROM') || env('NOTIFY_FROM_EMAIL') || env('RESEND_FROM') || DEFAULT_NEWSLETTER_FROM;
 }
 
-async function sendMail(
+export type SubscribeDeps = {
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+};
+
+async function padSubscribe(started: number, deps: SubscribeDeps): Promise<void> {
+  const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const wait = SUBSCRIBE_PAD_MS - (now() - started);
+  if (wait > 0) await sleep(wait);
+}
+
+async function sendNewsletterMail(
   env: Env,
   fx: Fetch,
   message: Record<string, unknown>,
   idempotencyKey: string,
 ): Promise<boolean> {
   const apiKey = env('RESEND_API_KEY') || '';
-  if (!apiKey) return false;
-  const response = await fx('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      'Idempotency-Key': idempotencyKey,
-    },
-    body: JSON.stringify(withOpsBcc(message, { APP_MAIL_BCC: env('APP_MAIL_BCC') })),
+  if (!apiKey) {
+    console.error('newsletter mail missing RESEND_API_KEY');
+    return false;
+  }
+  const response = await postResendEmail({
+    apiKey,
+    message,
+    fetchImpl: fx,
+    env: { APP_MAIL_BCC: env('APP_MAIL_BCC') },
+    idempotencyKey,
   });
   if (!response.ok) console.error('newsletter mail', response.status);
   return response.ok;
 }
 
-function authHeaders(apiKey: string): Record<string, string> {
-  return { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' };
-}
-
-/** Resend calls audiences "segments" now. RESEND_NEWSLETTER_AUDIENCE_ID is that segment id. */
-async function addToAudience(env: Env, fx: Fetch, email: string, name: string | null): Promise<string | null> {
-  const apiKey = env('RESEND_API_KEY') || '';
-  const segment = env('RESEND_NEWSLETTER_AUDIENCE_ID') || '';
-  if (!apiKey || !segment) return null;
-  const headers = authHeaders(apiKey);
-  const first = name ? name.split(/\s+/)[0].slice(0, 80) : undefined;
-  let contactId: string | null = null;
-  try {
-    const created = await fx('https://api.resend.com/contacts', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ email, first_name: first, unsubscribed: false }),
-    });
-    if (created.ok) {
-      const payload = (await created.json()) as { id?: unknown };
-      if (typeof payload.id === 'string' && payload.id.length >= 8) contactId = payload.id;
-    } else if (created.status !== 409) {
-      console.error('newsletter contact', created.status);
-    }
-    const who = encodeURIComponent(email);
-    const segmentUrl = `https://api.resend.com/contacts/${who}/segments/${encodeURIComponent(segment)}`;
-    const added = await fx(segmentUrl, { method: 'POST', headers });
-    if (!added.ok && added.status !== 409) {
-      console.error('newsletter segment', added.status);
-      return null;
-    }
-    await fx(`https://api.resend.com/contacts/${who}`, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ unsubscribed: false, first_name: first }),
-    });
-  } catch (err) {
-    console.error('newsletter audience', err instanceof Error ? err.message : 'error');
-  }
-  return contactId;
-}
-
-async function removeFromAudience(env: Env, fx: Fetch, email: string): Promise<void> {
-  const apiKey = env('RESEND_API_KEY') || '';
-  const segment = env('RESEND_NEWSLETTER_AUDIENCE_ID') || '';
-  if (!apiKey) return;
-  const headers = authHeaders(apiKey);
-  const who = encodeURIComponent(email);
-  try {
-    const updated = await fx(`https://api.resend.com/contacts/${who}`, {
-      method: 'PATCH',
-      headers,
-      body: JSON.stringify({ unsubscribed: true }),
-    });
-    if (!updated.ok) console.error('newsletter unsubscribe contact', updated.status);
-    if (segment) {
-      const removed = await fx(`https://api.resend.com/contacts/${who}/segments/${encodeURIComponent(segment)}`, {
-        method: 'DELETE',
-        headers,
-      });
-      if (!removed.ok && removed.status !== 404) console.error('newsletter unsubscribe segment', removed.status);
-    }
-  } catch (err) {
-    console.error('newsletter unsubscribe', err instanceof Error ? err.message : 'error');
-  }
-}
-
-export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch): Promise<Response> {
+export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch, deps: SubscribeDeps = {}): Promise<Response> {
   const origin = req.headers.get('origin');
   const allowed = originAllowed(origin, extraOrigins(env('NEWSLETTER_ALLOWED_ORIGINS')));
   const cors = allowed && origin ? corsHeaders(origin) : null;
@@ -260,6 +208,8 @@ export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch)
     return json(400, { ok: false, error: 'Please complete the verification check.', turnstile: true }, cors);
   }
   if (input.value.honeypot || body[HONEYPOT_FIELD]) {
+    const started = (deps.now ?? Date.now)();
+    await padSubscribe(started, deps);
     return json(200, { ok: true, message: SUBSCRIBE_OK_MESSAGE }, cors);
   }
 
@@ -267,7 +217,7 @@ export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch)
   const unsub = randomToken();
   const confirmHash = await sha256Hex(confirm);
   const unsubHash = await sha256Hex(unsub);
-  const ipHash = ip ? await sha256Hex(ip) : null;
+  const ipHash = ip ? await sha256Hex(ip) : UNKNOWN_IP_HASH;
   const ua = (req.headers.get('user-agent') || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 400);
 
   let result: Record<string, unknown>;
@@ -296,12 +246,13 @@ export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch)
     return json(400, { ok: false, error: 'Please check the form and try again.' }, cors);
   }
 
+  const started = (deps.now ?? Date.now)();
   if (result.action === 'confirm') {
     const base = linkBase(env);
     const confirmUrl = `${base}/newsletter-confirm?c=${encodeURIComponent(confirm)}&u=${encodeURIComponent(unsub)}`;
     const unsubscribeUrl = `${base}/newsletter-unsubscribe?token=${encodeURIComponent(unsub)}`;
     const mail = buildConfirmMail({ confirmUrl, unsubscribeUrl, name: input.value.name });
-    const sent = await sendMail(
+    const sent = await sendNewsletterMail(
       env,
       fx,
       {
@@ -312,9 +263,9 @@ export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch)
       },
       `newsletter-confirm/${confirmHash}`,
     );
-    if (!sent) return json(503, { ok: false, error: 'Could not send the confirmation email. Try again.' }, cors);
+    if (!sent) console.error('newsletter confirm mail was not sent');
   }
-
+  await padSubscribe(started, deps);
   return json(200, { ok: true, message: SUBSCRIBE_OK_MESSAGE }, cors);
 }
 
@@ -347,25 +298,36 @@ export async function handleConfirm(req: Request, env: Env, fx: Fetch = fetch): 
   const email = typeof result.email === 'string' ? result.email : '';
   const name = typeof result.name === 'string' ? result.name : null;
   const id = typeof result.id === 'string' ? result.id : '';
-  const already = result.already === true;
-  let contactId = typeof result.resend_contact_id === 'string' ? result.resend_contact_id : '';
+  const welcomeSent = typeof result.welcome_sent_at === 'string' && result.welcome_sent_at.length > 0;
+  const audienceSynced = result.audience_synced === true;
 
-  if (email && !contactId) {
-    const created = await addToAudience(env, fx, email, name);
-    if (created && id) {
-      contactId = created;
-      try {
-        await rpc(env, fx, 'newsletter_set_resend_contact', { p_id: id, p_contact_id: created });
-      } catch (err) {
-        console.error('newsletter contact id', err instanceof Error ? err.message : 'error');
+  if (email && !audienceSynced) {
+    const apiKey = env('RESEND_API_KEY') || '';
+    const segment = env('RESEND_NEWSLETTER_AUDIENCE_ID') || '';
+    if (apiKey && segment) {
+      const synced = await addResendContactToSegment({
+        apiKey,
+        email,
+        segmentId: segment,
+        firstName: name,
+        fetchImpl: fx,
+      });
+      if (synced.ok && id) {
+        try {
+          await rpc(env, fx, 'newsletter_set_resend_contact', { p_id: id, p_contact_id: synced.contactId });
+        } catch (err) {
+          console.error('newsletter contact id', err instanceof Error ? err.message : 'error');
+        }
       }
+    } else {
+      console.error('newsletter audience missing RESEND_API_KEY or RESEND_NEWSLETTER_AUDIENCE_ID');
     }
   }
 
-  if (!already && email) {
+  if (email && !welcomeSent) {
     const unsubscribeUrl = `${linkBase(env)}/newsletter-unsubscribe?token=${encodeURIComponent(pair.unsub)}`;
     const mail = buildWelcomeMail({ unsubscribeUrl, name });
-    await sendMail(
+    const sent = await sendNewsletterMail(
       env,
       fx,
       {
@@ -376,6 +338,13 @@ export async function handleConfirm(req: Request, env: Env, fx: Fetch = fetch): 
       },
       `newsletter-welcome/${id || (await sha256Hex(pair.confirm))}`,
     );
+    if (sent && id) {
+      try {
+        await rpc(env, fx, 'newsletter_mark_welcome_sent', { p_id: id });
+      } catch (err) {
+        console.error('newsletter welcome stamp', err instanceof Error ? err.message : 'error');
+      }
+    }
   }
 
   return page(200, 'You are confirmed', 'The weekly Laser Service Insider email will go to the address you confirmed.');
@@ -416,7 +385,17 @@ export async function handleUnsubscribe(req: Request, env: Env, fx: Fetch = fetc
   if (result.ok !== true) {
     return oneClick ? new Response(null, { status: 400 }) : page(400, 'Link not valid', 'This unsubscribe link is not valid.');
   }
-  if (typeof result.email === 'string') await removeFromAudience(env, fx, result.email);
+  if (typeof result.email === 'string') {
+    const apiKey = env('RESEND_API_KEY') || '';
+    if (apiKey) {
+      await unsubscribeResendContact({
+        apiKey,
+        email: result.email,
+        segmentId: env('RESEND_NEWSLETTER_AUDIENCE_ID'),
+        fetchImpl: fx,
+      });
+    }
+  }
   if (oneClick) return new Response(null, { status: 200 });
   return page(200, 'You are unsubscribed', 'You will not get further Laser Service Insider emails at that address.');
 }

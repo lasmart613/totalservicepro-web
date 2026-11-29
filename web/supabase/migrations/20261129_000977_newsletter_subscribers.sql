@@ -12,16 +12,22 @@
 --
 --   newsletter_subscribe(...)
 --     Validates the normalized email, role, and site, then rate-limits
---     per IP hash (5 / 10 minutes, 30 / day; skipped when the function has
---     no IP) and per email (3 / hour, 8 / day). Pending and unsubscribed
+--     per IP hash (5 / 10 minutes, 30 / day) and per email (3 / hour,
+--     8 / day). A missing IP uses one shared unknown bucket (64 zero hex
+--     digits), the same key the edge function sends when neither
+--     cf-connecting-ip nor a valid rightmost x-forwarded-for address is
+--     present. Supabase Edge sets x-forwarded-for; the rightmost hop is the
+--     one the gateway appended. Pending and unsubscribed
 --     addresses are set back to pending with new token hashes so the
 --     function can resend the confirm mail. An address that is already
 --     confirmed is left unchanged (action 'noop') so the HTTP handler can
 --     answer with the same generic body either way.
 --   newsletter_confirm(confirm_hash, unsubscribe_hash)
 --     Pending, unexpired, both hashes match -> confirmed. Same hashes on an
---     already confirmed row -> already=true (idempotent). Expired, mismatched,
---     or unsubscribed -> no status change.
+--     already confirmed row -> already=true (idempotent) and reports
+--     welcome_sent_at / audience_synced so a failed welcome or audience
+--     write can be retried. Expired, mismatched, or unsubscribed -> no
+--     status change.
 --   newsletter_unsubscribe(unsubscribe_hash)
 --     Marks unsubscribed. A second call with the same hash is already=true.
 --   newsletter_set_resend_contact(id, contact_id)
@@ -43,6 +49,11 @@
 -- coalesce() is SQL syntax and stays unqualified on purpose.
 -- APPLY ON LIVE SUPABASE only after review. Idempotent for a re-run.
 -- Do not apply from this pull request.
+--
+-- Apply as one transaction so a failure rolls the whole file back and
+-- SET LOCAL lock_timeout actually applies:
+--   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 \
+--     -f web/supabase/migrations/20261129_000977_newsletter_subscribers.sql
 
 SET LOCAL lock_timeout = '5s';
 
@@ -73,6 +84,8 @@ CREATE TABLE IF NOT EXISTS public.newsletter_subscribers (
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   confirmed_at timestamptz,
   unsubscribed_at timestamptz,
+  welcome_sent_at timestamptz,
+  audience_synced boolean NOT NULL DEFAULT false,
   consent_ip text,
   consent_user_agent text,
   resend_contact_id text,
@@ -105,6 +118,10 @@ CREATE TABLE IF NOT EXISTS public.newsletter_subscribers (
   )
 );
 
+ALTER TABLE public.newsletter_subscribers
+  ADD COLUMN IF NOT EXISTS welcome_sent_at timestamptz,
+  ADD COLUMN IF NOT EXISTS audience_synced boolean NOT NULL DEFAULT false;
+
 COMMENT ON TABLE public.newsletter_subscribers IS
   '000977: Laser Service Insider opt-in list. Service role and its RPCs only. No org or user backfill.';
 
@@ -116,6 +133,12 @@ COMMENT ON COLUMN public.newsletter_subscribers.confirm_token IS
 
 COMMENT ON COLUMN public.newsletter_subscribers.unsubscribe_token IS
   '000977: SHA-256 hex of the unsubscribe token. Not the raw token.';
+
+COMMENT ON COLUMN public.newsletter_subscribers.welcome_sent_at IS
+  '000977: set after the welcome email is accepted by Resend. Null means confirm should send it again.';
+
+COMMENT ON COLUMN public.newsletter_subscribers.audience_synced IS
+  '000977: true after the address is in the Resend segment. False means confirm should try again.';
 
 CREATE INDEX IF NOT EXISTS newsletter_subscribers_status_idx
   ON public.newsletter_subscribers (status, created_at);
@@ -209,17 +232,18 @@ BEGIN
     LIMIT 500
   );
 
-  IF v_ip IS NOT NULL THEN
-    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('tsp.news.ip:' || v_ip, 0));
+  -- 64 zeros: the shared bucket for requests with no client IP.
+  IF v_ip IS NULL THEN
+    v_ip := repeat('0', 64);
   END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('tsp.news.ip:' || v_ip, 0));
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('tsp.news.email:' || v_email, 0));
 
-  IF v_ip IS NOT NULL AND (
-       (SELECT count(*) FROM public.newsletter_subscribe_attempts
-        WHERE key_kind = 'ip' AND key_value = v_ip AND taken_at > v_now - interval '10 minutes') >= 5
-    OR (SELECT count(*) FROM public.newsletter_subscribe_attempts
-        WHERE key_kind = 'ip' AND key_value = v_ip AND taken_at > v_now - interval '1 day') >= 30
-  ) THEN
+  IF (SELECT count(*) FROM public.newsletter_subscribe_attempts
+      WHERE key_kind = 'ip' AND key_value = v_ip AND taken_at > v_now - interval '10 minutes') >= 5
+     OR (SELECT count(*) FROM public.newsletter_subscribe_attempts
+      WHERE key_kind = 'ip' AND key_value = v_ip AND taken_at > v_now - interval '1 day') >= 30 THEN
     RETURN pg_catalog.jsonb_build_object('ok', false, 'reason', 'rate_limited');
   END IF;
 
@@ -230,9 +254,7 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('ok', false, 'reason', 'rate_limited');
   END IF;
 
-  IF v_ip IS NOT NULL THEN
-    INSERT INTO public.newsletter_subscribe_attempts (key_kind, key_value, taken_at) VALUES ('ip', v_ip, v_now);
-  END IF;
+  INSERT INTO public.newsletter_subscribe_attempts (key_kind, key_value, taken_at) VALUES ('ip', v_ip, v_now);
   INSERT INTO public.newsletter_subscribe_attempts (key_kind, key_value, taken_at) VALUES ('email', v_email, v_now);
 
   SELECT * INTO v_row FROM public.newsletter_subscribers WHERE email = v_email FOR UPDATE;
@@ -261,6 +283,8 @@ BEGIN
       confirm_token_expires_at = p_confirm_expires_at,
       confirmed_at = NULL,
       unsubscribed_at = NULL,
+      welcome_sent_at = NULL,
+      audience_synced = false,
       consent_ip = v_consent_ip,
       consent_user_agent = v_ua,
       resend_contact_id = NULL
@@ -301,7 +325,8 @@ BEGIN
   IF v_row.status = 'confirmed' THEN
     RETURN pg_catalog.jsonb_build_object(
       'ok', true, 'already', true, 'id', v_row.id, 'email', v_row.email,
-      'name', v_row.name, 'resend_contact_id', v_row.resend_contact_id
+      'name', v_row.name, 'resend_contact_id', v_row.resend_contact_id,
+      'welcome_sent_at', v_row.welcome_sent_at, 'audience_synced', v_row.audience_synced
     );
   END IF;
 
@@ -319,7 +344,8 @@ BEGIN
 
   RETURN pg_catalog.jsonb_build_object(
     'ok', true, 'already', false, 'id', v_row.id, 'email', v_row.email,
-    'name', v_row.name, 'resend_contact_id', NULL
+    'name', v_row.name, 'resend_contact_id', NULL,
+    'welcome_sent_at', NULL, 'audience_synced', false
   );
 END;
 $$;
@@ -376,11 +402,36 @@ DECLARE
   v_n integer;
 BEGIN
   PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
-  IF p_id IS NULL OR v_contact IS NULL OR char_length(v_contact) NOT BETWEEN 8 AND 80 THEN
+  IF p_id IS NULL OR (v_contact IS NOT NULL AND char_length(v_contact) NOT BETWEEN 8 AND 80) THEN
     RETURN pg_catalog.jsonb_build_object('ok', false, 'reason', 'invalid');
   END IF;
   UPDATE public.newsletter_subscribers
-  SET resend_contact_id = v_contact
+  SET audience_synced = true,
+      resend_contact_id = coalesce(v_contact, resend_contact_id)
+  WHERE id = p_id AND status = 'confirmed';
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  IF v_n = 0 THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'reason', 'invalid');
+  END IF;
+  RETURN pg_catalog.jsonb_build_object('ok', true);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.newsletter_mark_welcome_sent(p_id uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_n integer;
+BEGIN
+  PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
+  IF p_id IS NULL THEN
+    RETURN pg_catalog.jsonb_build_object('ok', false, 'reason', 'invalid');
+  END IF;
+  UPDATE public.newsletter_subscribers
+  SET welcome_sent_at = coalesce(welcome_sent_at, pg_catalog.clock_timestamp())
   WHERE id = p_id AND status = 'confirmed';
   GET DIAGNOSTICS v_n = ROW_COUNT;
   IF v_n = 0 THEN
@@ -397,7 +448,8 @@ BEGIN
     'public.newsletter_subscribe(text, text, text, text, text, text, timestamp with time zone, text, text, text)',
     'public.newsletter_confirm(text, text)',
     'public.newsletter_unsubscribe(text)',
-    'public.newsletter_set_resend_contact(uuid, text)'
+    'public.newsletter_set_resend_contact(uuid, text)',
+    'public.newsletter_mark_welcome_sent(uuid)'
   ] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', fn);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', fn);
@@ -414,6 +466,9 @@ COMMENT ON FUNCTION public.newsletter_unsubscribe(text) IS
   '000977: mark a subscriber unsubscribed. Idempotent. service_role only.';
 
 COMMENT ON FUNCTION public.newsletter_set_resend_contact(uuid, text) IS
-  '000977: store the Resend contact id on a confirmed row. service_role only.';
+  '000977: mark audience_synced and store the Resend contact id when one was returned. service_role only.';
+
+COMMENT ON FUNCTION public.newsletter_mark_welcome_sent(uuid) IS
+  '000977: stamp welcome_sent_at after Resend accepts the welcome email. service_role only.';
 
 NOTIFY pgrst, 'reload schema';

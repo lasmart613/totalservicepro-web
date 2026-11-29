@@ -103,6 +103,30 @@ function walk(dir: string, out: string[]) {
   }
 }
 
+test('postResendEmail sends an idempotency key only when one is given', async () => {
+  const seen: Array<{ key?: string }> = [];
+  await postResendEmail({
+    apiKey: 'resend-test-key',
+    env: { APP_MAIL_BCC: 'off' },
+    idempotencyKey: 'newsletter-confirm/abc',
+    fetchImpl: async (_url, init) => {
+      seen.push({ key: init?.headers?.['Idempotency-Key'] });
+      return new Response(JSON.stringify({ id: 'msg-2' }), { status: 200 });
+    },
+    message: { from: 'Laser Service Insider <contact@medicalrepairnetwork.com>', to: ['ada@example.com'], subject: 'Hi', html: '<p>Hi</p>' },
+  });
+  await postResendEmail({
+    apiKey: 'resend-test-key',
+    env: { APP_MAIL_BCC: 'off' },
+    fetchImpl: async (_url, init) => {
+      seen.push({ key: init?.headers?.['Idempotency-Key'] });
+      return new Response(JSON.stringify({ id: 'msg-3' }), { status: 200 });
+    },
+    message: { from: 'Laser Service Insider <contact@medicalrepairnetwork.com>', to: ['ada@example.com'], subject: 'Hi', html: '<p>Hi</p>' },
+  });
+  assert.deepEqual(seen, [{ key: 'newsletter-confirm/abc' }, { key: undefined }]);
+});
+
 test('the Resend URL and ops address live only in the central mailer', () => {
   const files: string[] = [];
   walk(webRoot, files);

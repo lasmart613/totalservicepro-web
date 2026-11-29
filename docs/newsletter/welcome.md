@@ -1,5 +1,3 @@
-<!-- DRAFT ONLY. Not sent. Welcome email, sent after double opt-in confirmation. -->
-
 # Welcome to Laser Service Insider
 
 Thanks for confirming. You're on the list.
