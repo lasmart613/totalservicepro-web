@@ -29,7 +29,7 @@
 
   var form = el('form', 'mrn-news');
   form.appendChild(el('h2', 'mrn-news-title', 'Laser Service Insider'));
-  form.appendChild(el('p', 'mrn-news-note', 'PLACEHOLDER: free weekly notes for laser and biomedical repair.'));
+  form.appendChild(el('p', 'mrn-news-note', 'Every week you will get one short email, written tech-to-tech.'));
 
   var emailLabel = el('label', 'mrn-news-label', 'Email');
   emailLabel.setAttribute('for', 'mrn-news-email');

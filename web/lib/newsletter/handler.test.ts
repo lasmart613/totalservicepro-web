@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { handleConfirm, handleSubscribe, handleUnsubscribe } from './handler.ts';
+import { fileURLToPath } from 'node:url';
 import { sha256Hex } from './contract.ts';
-import { PLACEHOLDER_MARK, POSTAL_ADDRESS } from './mail.ts';
+import { handleConfirm, handleSubscribe, handleUnsubscribe } from './handler.ts';
+import { POSTAL_ADDRESS, RESEND_UNSUBSCRIBE_PLACEHOLDER } from './mail.ts';
+import { WELCOME_HTML, WELCOME_TEXT } from './welcome-template.ts';
 
 const ORIGIN = 'https://repairplanet.net';
 const EMAIL = 'ada@example.com';
@@ -147,11 +151,19 @@ test('a new signup and an already-confirmed signup return the same body', async 
   assert.equal(seen[0].mailed, true);
   assert.equal(seen[1].mailed, false);
   const mail = created.find((call) => call.url.includes('/emails'));
-  const message = mail?.body as { subject: string; html: string; text: string; headers: Record<string, string>; to: string[] };
+  const message = mail?.body as {
+    subject: string;
+    html: string;
+    text: string;
+    headers: Record<string, string>;
+    to: string[];
+    reply_to: string;
+  };
   assert.equal(message.to[0], EMAIL);
-  assert.match(message.subject, /PLACEHOLDER/);
-  assert.match(message.html, new RegExp(PLACEHOLDER_MARK));
-  assert.match(message.html, /PO Box 218/);
+  assert.equal(message.reply_to, 'contact@medicalrepairnetwork.com');
+  assert.equal(message.subject, 'Confirm your Laser Service Insider email');
+  assert.doesNotMatch(message.html, /PLACEHOLDER|{{{RESEND_UNSUBSCRIBE_URL}}}/);
+  assert.match(message.html, new RegExp(POSTAL_ADDRESS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(message.text, new RegExp(POSTAL_ADDRESS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(message.headers['List-Unsubscribe'], /^<https:\/\/.+\/newsletter-unsubscribe\?token=/);
   assert.equal(message.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
@@ -207,10 +219,23 @@ test('the first confirm sends one welcome and the second confirm does not', asyn
   assert.equal(firstHtml.includes(EMAIL), false);
   const welcome = calls.filter((call) => call.url.includes('/emails'));
   assert.equal(welcome.length, 1);
-  const message = welcome[0].body as { html: string; text: string; headers: Record<string, string>; subject: string };
-  assert.match(message.subject, /PLACEHOLDER/);
-  assert.match(message.html, /PO Box 218/);
-  assert.match(message.text, /Somis, CA 93066/);
+  const message = welcome[0].body as {
+    html: string;
+    text: string;
+    headers: Record<string, string>;
+    subject: string;
+    reply_to: string;
+  };
+  assert.equal(message.subject, 'Welcome to Laser Service Insider');
+  assert.equal(message.reply_to, 'contact@medicalrepairnetwork.com');
+  assert.match(message.html, /Thanks for confirming/);
+  assert.match(message.html, /Fault fix of the week/);
+  assert.match(message.html, new RegExp(POSTAL_ADDRESS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.equal(message.html.includes(RESEND_UNSUBSCRIBE_PLACEHOLDER), false);
+  assert.match(message.text, /Larry Smart, Medical Repair Network/);
+  assert.match(message.text, new RegExp(POSTAL_ADDRESS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  const unsub = message.headers['List-Unsubscribe'].slice(1, -1);
+  assert.match(message.html, new RegExp(unsub.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(message.headers['List-Unsubscribe'], /newsletter-unsubscribe\?token=/);
   assert.equal(message.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
   assert.equal(calls.some((call) => call.url.includes('/segments/aud_test_segment') && call.method === 'POST'), true);
@@ -270,4 +295,21 @@ test('GET unsubscribe does not change the row; one-click POST does, and a repeat
   );
   assert.equal(again.status, 200);
   assert.equal(calls.filter((call) => rpcName(call.url) === 'newsletter_unsubscribe').length, 2);
+});
+
+test('welcome copy matches the docs and issue 1 stays a preview with the Resend variable', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+  const docs = join(root, 'docs/newsletter');
+  assert.equal(readFileSync(join(docs, 'welcome.html'), 'utf8'), WELCOME_HTML);
+  assert.equal(readFileSync(join(docs, 'welcome.md'), 'utf8'), WELCOME_TEXT);
+  assert.equal(readFileSync(join(root, 'web/lib/newsletter/templates/welcome.html'), 'utf8'), WELCOME_HTML);
+  const issueHtml = readFileSync(join(docs, 'issue-001.html'), 'utf8');
+  const issueMd = readFileSync(join(docs, 'issue-001.md'), 'utf8');
+  assert.match(issueHtml, /{{{RESEND_UNSUBSCRIBE_URL}}}/);
+  assert.match(issueMd, /{{{RESEND_UNSUBSCRIBE_URL}}}/);
+  assert.match(issueHtml, new RegExp(POSTAL_ADDRESS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(issueMd, new RegExp(POSTAL_ADDRESS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  const handler = readFileSync(join(root, 'web/lib/newsletter/handler.ts'), 'utf8');
+  assert.equal(handler.includes('issue-001'), false);
+  assert.equal(handler.includes('buildWelcomeMail'), true);
 });

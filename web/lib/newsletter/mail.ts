@@ -1,11 +1,13 @@
 /**
- * PLACEHOLDER copy for the confirm and welcome messages.
- * Replace the subject and body before the first real send. The postal
- * address and the unsubscribe link stay.
+ * Laser Service Insider mail.
+ * The welcome body is the confirmed copy in welcome-template.ts.
+ * Issue 1 lives in docs/newsletter/ and is not sent from here.
  */
 
+import { WELCOME_HTML, WELCOME_TEXT } from './welcome-template.ts';
+
 export const POSTAL_ADDRESS = 'Medical Repair Network, PO Box 218, Somis, CA 93066';
-export const PLACEHOLDER_MARK = 'PLACEHOLDER COPY';
+export const RESEND_UNSUBSCRIBE_PLACEHOLDER = '{{{RESEND_UNSUBSCRIBE_URL}}}';
 
 export const DEFAULT_NEWSLETTER_FROM = 'Laser Service Insider <contact@medicalrepairnetwork.com>';
 export const DEFAULT_NEWSLETTER_REPLY_TO = 'contact@medicalrepairnetwork.com';
@@ -32,42 +34,41 @@ export function listHeaders(unsubscribeUrl: string): Record<string, string> {
   };
 }
 
-function footerHtml(unsubscribeUrl: string): string {
-  const href = esc(unsubscribeUrl);
-  return (
-    `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:28px;">` +
-    `<tr><td style="padding-top:16px;border-top:1px solid #d9d3c7;font-size:12px;line-height:1.5;color:#5c564c;">` +
-    `<div>${esc(POSTAL_ADDRESS)}</div>` +
-    `<div style="margin-top:8px;"><a href="${href}" style="color:#5c564c;">Unsubscribe</a></div>` +
-    `</td></tr></table>`
-  );
-}
-
-function footerText(unsubscribeUrl: string): string {
-  return `${POSTAL_ADDRESS}\nUnsubscribe: ${unsubscribeUrl}`;
+/** Transactional sends use our one-click URL. Broadcast issues keep the Resend variable. */
+export function applyUnsubscribeUrl(source: string, unsubscribeUrl: string, html: boolean): string {
+  const href = html ? esc(unsubscribeUrl) : unsubscribeUrl;
+  return source.split(RESEND_UNSUBSCRIBE_PLACEHOLDER).join(href);
 }
 
 export function buildConfirmMail(opts: { confirmUrl: string; unsubscribeUrl: string; name: string | null }): NewsletterMail {
   const hello = opts.name ? `Hello ${opts.name},` : 'Hello,';
+  const confirmHref = esc(opts.confirmUrl);
+  const unsubHref = esc(opts.unsubscribeUrl);
   const text =
-    `${PLACEHOLDER_MARK} — replace this confirm email before the first real send.\n\n` +
     `${hello}\n\n` +
-    `PLACEHOLDER: Confirm you want the free weekly Laser Service Insider email.\n\n` +
+    `Confirm you want Laser Service Insider, the free weekly email for clinic owners and field techs.\n\n` +
     `${opts.confirmUrl}\n\n` +
     `This link expires in 48 hours. If you did not ask for this, you can ignore it.\n\n` +
-    footerText(opts.unsubscribeUrl);
+    `You're getting this because you asked to join Laser Service Insider.\n` +
+    `Unsubscribe: ${opts.unsubscribeUrl}\n` +
+    POSTAL_ADDRESS;
   const html =
-    `<!doctype html><html lang="en"><body style="margin:0;padding:24px;background:#f6f3ee;color:#1f1b16;font-family:Georgia,serif;">` +
-    `<div style="max-width:560px;margin:0 auto;background:#fff;padding:28px;border:1px solid #e4ddd2;">` +
-    `<p style="margin:0 0 12px;font-size:12px;letter-spacing:0.04em;color:#8a5a12;">${PLACEHOLDER_MARK}</p>` +
-    `<p>${esc(hello)}</p>` +
-    `<p>PLACEHOLDER: Confirm you want the free weekly Laser Service Insider email.</p>` +
-    `<p><a href="${esc(opts.confirmUrl)}">Confirm subscription</a></p>` +
-    `<p>This link expires in 48 hours. If you did not ask for this, you can ignore it.</p>` +
-    footerHtml(opts.unsubscribeUrl) +
-    `</div></body></html>`;
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Confirm your Laser Service Insider email</title></head>` +
+    `<body style="margin:0;padding:0;background:#f4f4f4;">` +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f4f4f4;"><tr><td align="center" style="padding:20px 10px;">` +
+    `<table role="presentation" width="640" cellpadding="0" cellspacing="0" border="0" style="max-width:640px;width:100%;background:#ffffff;"><tr><td style="padding:24px;">` +
+    `<h1 style="font-family:Arial,Helvetica,sans-serif;font-size:24px;color:#111111;margin:0 0 8px 0;">Confirm your Laser Service Insider email</h1>` +
+    `<p style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222222;margin:0 0 12px 0;">${esc(hello)}</p>` +
+    `<p style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222222;margin:0 0 12px 0;">Confirm you want Laser Service Insider, the free weekly email for clinic owners and field techs.</p>` +
+    `<p style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222222;margin:0 0 12px 0;"><a style="color:#0b4f8a;text-decoration:underline;" href="${confirmHref}">Confirm subscription</a></p>` +
+    `<p style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222222;margin:0 0 12px 0;">This link expires in 48 hours. If you did not ask for this, you can ignore it.</p>` +
+    `<hr style="border:0;border-top:1px solid #dddddd;margin:20px 0;" />` +
+    `<p style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#222222;margin:0 0 12px 0;"><em>You're getting this because you asked to join Laser Service Insider.</em> ` +
+    `<a style="color:#0b4f8a;text-decoration:underline;" href="${unsubHref}">Unsubscribe</a><br>` +
+    `${esc(POSTAL_ADDRESS)}</p>` +
+    `</td></tr></table></td></tr></table></body></html>`;
   return {
-    subject: 'PLACEHOLDER: Confirm your Laser Service Insider email',
+    subject: 'Confirm your Laser Service Insider email',
     html,
     text,
     headers: listHeaders(opts.unsubscribeUrl),
@@ -75,22 +76,11 @@ export function buildConfirmMail(opts: { confirmUrl: string; unsubscribeUrl: str
 }
 
 export function buildWelcomeMail(opts: { unsubscribeUrl: string; name: string | null }): NewsletterMail {
-  const hello = opts.name ? `Hello ${opts.name},` : 'Hello,';
-  const text =
-    `${PLACEHOLDER_MARK} — replace this welcome email before the first real send.\n\n` +
-    `${hello}\n\n` +
-    `PLACEHOLDER: You are on the list for Laser Service Insider, a free weekly note for laser and biomedical repair.\n\n` +
-    footerText(opts.unsubscribeUrl);
-  const html =
-    `<!doctype html><html lang="en"><body style="margin:0;padding:24px;background:#f6f3ee;color:#1f1b16;font-family:Georgia,serif;">` +
-    `<div style="max-width:560px;margin:0 auto;background:#fff;padding:28px;border:1px solid #e4ddd2;">` +
-    `<p style="margin:0 0 12px;font-size:12px;letter-spacing:0.04em;color:#8a5a12;">${PLACEHOLDER_MARK}</p>` +
-    `<p>${esc(hello)}</p>` +
-    `<p>PLACEHOLDER: You are on the list for Laser Service Insider, a free weekly note for laser and biomedical repair.</p>` +
-    footerHtml(opts.unsubscribeUrl) +
-    `</div></body></html>`;
+  void opts.name;
+  const html = applyUnsubscribeUrl(WELCOME_HTML, opts.unsubscribeUrl, true);
+  const text = applyUnsubscribeUrl(WELCOME_TEXT, opts.unsubscribeUrl, false);
   return {
-    subject: 'PLACEHOLDER: Welcome to Laser Service Insider',
+    subject: 'Welcome to Laser Service Insider',
     html,
     text,
     headers: listHeaders(opts.unsubscribeUrl),

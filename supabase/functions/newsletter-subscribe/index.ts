@@ -10,7 +10,7 @@
  *   RESEND_API_KEY
  *   RESEND_NEWSLETTER_AUDIENCE_ID   Resend segment id (audiences were renamed)
  *   NEWSLETTER_FROM                 optional, else NOTIFY_FROM_EMAIL / RESEND_FROM
- *   NEWSLETTER_REPLY_TO             optional
+ *   Reply-To is always contact@medicalrepairnetwork.com
  *   NEWSLETTER_PUBLIC_BASE          optional, default this project's /functions/v1
  *   NEWSLETTER_ALLOWED_ORIGINS      optional extra https origins, comma-separated
  *   APP_MAIL_BCC                    optional, same switch as the rest of the app

@@ -307,7 +307,7 @@ export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch)
       {
         from: fromAddress(env),
         to: [input.value.email],
-        reply_to: env('NEWSLETTER_REPLY_TO') || DEFAULT_NEWSLETTER_REPLY_TO,
+        reply_to: DEFAULT_NEWSLETTER_REPLY_TO,
         ...mail,
       },
       `newsletter-confirm/${confirmHash}`,
@@ -371,7 +371,7 @@ export async function handleConfirm(req: Request, env: Env, fx: Fetch = fetch): 
       {
         from: fromAddress(env),
         to: [email],
-        reply_to: env('NEWSLETTER_REPLY_TO') || DEFAULT_NEWSLETTER_REPLY_TO,
+        reply_to: DEFAULT_NEWSLETTER_REPLY_TO,
         ...mail,
       },
       `newsletter-welcome/${id || (await sha256Hex(pair.confirm))}`,
