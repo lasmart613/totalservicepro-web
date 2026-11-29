@@ -639,4 +639,26 @@ export const IT_COPY: Record<string, string> = {
   'Sign-in code re-sent. Check inbox and spam.':
     'Abbiamo rinviato il codice di accesso. Controlla la posta e lo spam.',
   'Sent to': 'Inviato a',
+
+  'Laser Service Insider': 'Laser Service Insider',
+  'Free weekly email for people who repair lasers and biomedical equipment.':
+    'Una e-mail settimanale gratuita per chi ripara laser e apparecchi biomedicali.',
+  'Weekly notes on laser and biomedical repair. No account required.':
+    'Note settimanali sulla riparazione di laser e apparecchi biomedicali. Nessun account richiesto.',
+  'Name (optional)': 'Nome (facoltativo)',
+  'Role (optional)': 'Ruolo (facoltativo)',
+  'Clinic owner': 'Titolare della clinica',
+  'Technician': 'Tecnico',
+  'Biomed': 'Biomedico',
+  'I agree to receive the weekly Laser Service Insider email. I can unsubscribe any time.':
+    'Accetto di ricevere l’e-mail settimanale Laser Service Insider. Posso annullare quando voglio.',
+  'Subscribe': 'Iscriviti',
+  'Subscribing…': 'Iscrizione…',
+  'Check your inbox to confirm your subscription.': 'Controlla la posta per confermare l’iscrizione.',
+  'Please complete the verification check.': 'Completa la verifica.',
+  'Please enter a valid email address.': 'Inserisci un indirizzo e-mail valido.',
+  'Please agree to the weekly email before subscribing.': 'Accetta l’e-mail settimanale prima di iscriverti.',
+  'Newsletter signup is not open yet.': 'L’iscrizione alla newsletter non è ancora aperta.',
+  'Please wait a few minutes and try again.': 'Attendi qualche minuto e riprova.',
+  'Weekly newsletter': 'Bollettino settimanale',
 };

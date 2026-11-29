@@ -640,4 +640,26 @@ export const AR_COPY: Record<string, string> = {
   'Sign-in code re-sent. Check inbox and spam.':
     'أُعيد إرسال رمز الدخول. راجعوا الوارد والبريد غير المرغوب فيه.',
   'Sent to': 'أُرسل إلى',
+
+  'Laser Service Insider': 'Laser Service Insider',
+  'Free weekly email for people who repair lasers and biomedical equipment.':
+    'بريد أسبوعي مجاني لمن يصلحون أجهزة الليزر والمعدات الطبية الحيوية.',
+  'Weekly notes on laser and biomedical repair. No account required.':
+    'ملاحظات أسبوعية عن إصلاح الليزر والمعدات الطبية الحيوية. لا حاجة إلى حساب.',
+  'Name (optional)': 'الاسم (اختياري)',
+  'Role (optional)': 'الدور (اختياري)',
+  'Clinic owner': 'صاحب العيادة',
+  'Technician': 'فنّي',
+  'Biomed': 'طب حيوي',
+  'I agree to receive the weekly Laser Service Insider email. I can unsubscribe any time.':
+    'أوافق على استلام بريد Laser Service Insider الأسبوعي. يمكنني إلغاء الاشتراك في أي وقت.',
+  'Subscribe': 'اشترك',
+  'Subscribing…': 'جارٍ الاشتراك…',
+  'Check your inbox to confirm your subscription.': 'راجعوا الوارد لتأكيد الاشتراك.',
+  'Please complete the verification check.': 'أكملوا التحقق.',
+  'Please enter a valid email address.': 'أدخلوا بريدًا إلكترونيًا صالحًا.',
+  'Please agree to the weekly email before subscribing.': 'وافقوا على البريد الأسبوعي قبل الاشتراك.',
+  'Newsletter signup is not open yet.': 'التسجيل في النشرة ليس مفتوحًا بعد.',
+  'Please wait a few minutes and try again.': 'انتظروا بضع دقائق ثم أعيدوا المحاولة.',
+  'Weekly newsletter': 'نشرة أسبوعية',
 };

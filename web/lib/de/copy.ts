@@ -639,4 +639,26 @@ export const DE_COPY: Record<string, string> = {
   'Sign-in code re-sent. Check inbox and spam.':
     'Der Anmeldecode wurde erneut gesendet. Prüfen Sie Posteingang und Spam.',
   'Sent to': 'Gesendet an',
+
+  'Laser Service Insider': 'Laser Service Insider',
+  'Free weekly email for people who repair lasers and biomedical equipment.':
+    'Eine kostenlose wöchentliche E-Mail für Menschen, die Laser und biomedizinische Geräte reparieren.',
+  'Weekly notes on laser and biomedical repair. No account required.':
+    'Wöchentliche Notizen zu Laser- und Biomedizin-Reparatur. Kein Konto nötig.',
+  'Name (optional)': 'Name (freiwillig)',
+  'Role (optional)': 'Rolle (freiwillig)',
+  'Clinic owner': 'Klinikleitung',
+  'Technician': 'Techniker',
+  'Biomed': 'Biomedizin',
+  'I agree to receive the weekly Laser Service Insider email. I can unsubscribe any time.':
+    'Ich möchte die wöchentliche E-Mail Laser Service Insider erhalten. Ich kann sie jederzeit abbestellen.',
+  'Subscribe': 'Abonnieren',
+  'Subscribing…': 'Wird abonniert…',
+  'Check your inbox to confirm your subscription.': 'Prüfen Sie den Posteingang, um das Abo zu bestätigen.',
+  'Please complete the verification check.': 'Bitte schließen Sie die Prüfung ab.',
+  'Please enter a valid email address.': 'Bitte eine gültige E-Mail-Adresse eingeben.',
+  'Please agree to the weekly email before subscribing.': 'Stimmen Sie der wöchentlichen E-Mail zu, bevor Sie sich anmelden.',
+  'Newsletter signup is not open yet.': 'Die Newsletter-Anmeldung ist noch nicht offen.',
+  'Please wait a few minutes and try again.': 'Warten Sie ein paar Minuten und versuchen Sie es erneut.',
+  'Weekly newsletter': 'Wöchentlicher Brief',
 };

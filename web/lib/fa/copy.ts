@@ -660,4 +660,26 @@ export const FA_COPY: Record<string, string> = {
   'Sign-in code re-sent. Check inbox and spam.':
     'کد ورود دوباره ارسال شد. صندوق و هرزنامه را ببینید.',
   'Sent to': 'ارسال شد به',
+
+  'Laser Service Insider': 'Laser Service Insider',
+  'Free weekly email for people who repair lasers and biomedical equipment.':
+    'ایمیل هفتگی رایگان برای کسانی که لیزر و تجهیزات پزشکی را تعمیر می‌کنند.',
+  'Weekly notes on laser and biomedical repair. No account required.':
+    'یادداشت‌های هفتگی درباره تعمیر لیزر و تجهیزات پزشکی. حساب لازم نیست.',
+  'Name (optional)': 'نام (اختیاری)',
+  'Role (optional)': 'نقش (اختیاری)',
+  'Clinic owner': 'مالک درمانگاه',
+  'Technician': 'تکنسین',
+  'Biomed': 'مهندس پزشکی',
+  'I agree to receive the weekly Laser Service Insider email. I can unsubscribe any time.':
+    'می‌خواهم ایمیل هفتگی Laser Service Insider را دریافت کنم. هر زمان می‌توانم اشتراک را لغو کنم.',
+  'Subscribe': 'اشتراک',
+  'Subscribing…': 'در حال ثبت…',
+  'Check your inbox to confirm your subscription.': 'صندوق ورودی را برای تأیید اشتراک ببینید.',
+  'Please complete the verification check.': 'لطفاً بررسی امنیتی را کامل کنید.',
+  'Please enter a valid email address.': 'یک ایمیل معتبر وارد کنید.',
+  'Please agree to the weekly email before subscribing.': 'پیش از اشتراک، موافقت با ایمیل هفتگی لازم است.',
+  'Newsletter signup is not open yet.': 'ثبت‌نام خبرنامه هنوز باز نشده.',
+  'Please wait a few minutes and try again.': 'چند دقیقه صبر کنید و دوباره تلاش کنید.',
+  'Weekly newsletter': 'خبرنامه هفتگی',
 };

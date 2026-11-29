@@ -72,6 +72,17 @@ export function withOpsBcc<T extends Record<string, unknown>>(message: T, env?: 
   return { ...message, bcc: [...prior, bcc] };
 }
 
+const RESEND_API = 'https://api.resend.com';
+
+function resendHeaders(apiKey: string, idempotencyKey?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+  };
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+  return headers;
+}
+
 /** POST one message to Resend. The ops bcc is applied here. */
 export async function postResendEmail(opts: {
   apiKey: string;
@@ -79,16 +90,92 @@ export async function postResendEmail(opts: {
   fetchImpl?: ResendFetch;
   signal?: AbortSignal;
   env?: EnvLike;
+  /** Same key and payload returns the original Resend response for 24 hours. */
+  idempotencyKey?: string;
 }): Promise<Response> {
   const fetchImpl = opts.fetchImpl ?? (globalThis.fetch as ResendFetch);
   const message = withOpsBcc(opts.message, opts.env);
-  return fetchImpl('https://api.resend.com/emails', {
+  return fetchImpl(`${RESEND_API}/emails`, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${opts.apiKey}`,
-      'Content-Type': 'application/json',
-    },
+    headers: resendHeaders(opts.apiKey, opts.idempotencyKey),
     body: JSON.stringify(message),
     signal: opts.signal,
   });
+}
+
+/**
+ * Create or refresh a contact and add it to a segment (Resend's replacement
+ * for an audience). ok is false when the segment add does not succeed.
+ */
+export async function addResendContactToSegment(opts: {
+  apiKey: string;
+  email: string;
+  segmentId: string;
+  firstName?: string | null;
+  fetchImpl?: ResendFetch;
+}): Promise<{ ok: boolean; contactId: string | null }> {
+  const fetchImpl = opts.fetchImpl ?? (globalThis.fetch as ResendFetch);
+  const headers = resendHeaders(opts.apiKey);
+  const first = opts.firstName ? opts.firstName.split(/\s+/)[0].slice(0, 80) : undefined;
+  const who = encodeURIComponent(opts.email);
+  let contactId: string | null = null;
+  try {
+    const created = await fetchImpl(`${RESEND_API}/contacts`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ email: opts.email, first_name: first, unsubscribed: false }),
+    });
+    if (created.ok) {
+      const payload = (await created.json()) as { id?: unknown };
+      if (typeof payload.id === 'string' && payload.id.length >= 8) contactId = payload.id;
+    } else if (created.status !== 409) {
+      console.error('resend contact', created.status);
+    }
+    const added = await fetchImpl(`${RESEND_API}/contacts/${who}/segments/${encodeURIComponent(opts.segmentId)}`, {
+      method: 'POST',
+      headers,
+    });
+    if (!added.ok && added.status !== 409) {
+      console.error('resend segment', added.status);
+      return { ok: false, contactId };
+    }
+    await fetchImpl(`${RESEND_API}/contacts/${who}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ unsubscribed: false, first_name: first }),
+    });
+    return { ok: true, contactId };
+  } catch (err) {
+    console.error('resend audience', err instanceof Error ? err.message : 'error');
+    return { ok: false, contactId };
+  }
+}
+
+/** Mark a contact unsubscribed and remove it from the newsletter segment. */
+export async function unsubscribeResendContact(opts: {
+  apiKey: string;
+  email: string;
+  segmentId?: string | null;
+  fetchImpl?: ResendFetch;
+}): Promise<void> {
+  const fetchImpl = opts.fetchImpl ?? (globalThis.fetch as ResendFetch);
+  const headers = resendHeaders(opts.apiKey);
+  const who = encodeURIComponent(opts.email);
+  try {
+    const updated = await fetchImpl(`${RESEND_API}/contacts/${who}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ unsubscribed: true }),
+    });
+    if (!updated.ok) console.error('resend unsubscribe contact', updated.status);
+    if (opts.segmentId) {
+      const removed = await fetchImpl(`${RESEND_API}/contacts/${who}/segments/${encodeURIComponent(opts.segmentId)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (!removed.ok && removed.status !== 404) console.error('resend unsubscribe segment', removed.status);
+    }
+  } catch (err) {
+    console.error('resend unsubscribe', err instanceof Error ? err.message : 'error');
+  }
 }

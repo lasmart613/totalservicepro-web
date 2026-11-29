@@ -43,6 +43,7 @@ const ALLOW_SAME = new Set([
   'Endoscope',
   'Page / URL',
   'Notifications',
+  'Laser Service Insider',
   'Fluence',
   'Irradiance',
 ]);

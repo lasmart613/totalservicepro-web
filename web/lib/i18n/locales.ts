@@ -45,6 +45,7 @@ export const PUBLIC_PATHS = new Set([
   '/signup/fse',
   '/forgot-password',
   '/calculators',
+  '/newsletter',
 ]);
 
 export function localeFromPathname(pathname: string | null | undefined): PublicLocale {
