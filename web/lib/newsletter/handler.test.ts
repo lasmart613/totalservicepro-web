@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { handleConfirm, handleSubscribe, handleUnsubscribe } from './handler.ts';
+import { sha256Hex } from './contract.ts';
+import { PLACEHOLDER_MARK, POSTAL_ADDRESS } from './mail.ts';
+
+const ORIGIN = 'https://repairplanet.net';
+const EMAIL = 'ada@example.com';
+
+type Call = { url: string; method: string; body: unknown; headers: Record<string, string> };
+
+function env(extra: Record<string, string> = {}) {
+  const values: Record<string, string> = {
+    SUPABASE_URL: 'http://supa.test',
+    SUPABASE_SERVICE_ROLE_KEY: 'service',
+    TURNSTILE_SECRET_KEY: 'turnstile-secret',
+    RESEND_API_KEY: 'resend-test',
+    RESEND_NEWSLETTER_AUDIENCE_ID: 'aud_test_segment',
+    APP_MAIL_BCC: 'off',
+    ...extra,
+  };
+  return (key: string) => values[key];
+}
+
+function stub(reply: (call: Call) => unknown, calls: Call[] = []) {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method || 'GET';
+    const headers = Object.fromEntries(
+      Object.entries((init?.headers || {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), String(v)]),
+    );
+    let body: unknown = null;
+    if (typeof init?.body === 'string') {
+      try {
+        body = JSON.parse(init.body);
+      } catch {
+        body = init.body;
+      }
+    } else if (init?.body instanceof URLSearchParams) {
+      body = Object.fromEntries(init.body);
+    }
+    const call = { url, method, body, headers };
+    calls.push(call);
+    const result = reply(call);
+    if (result === 'throw') throw new Error('network down');
+    if (result instanceof Response) return result;
+    const status = typeof result === 'object' && result && 'status' in result ? Number((result as { status: number }).status) : 200;
+    const payload = typeof result === 'object' && result && 'json' in result ? (result as { json: unknown }).json : result;
+    return new Response(payload == null ? '' : JSON.stringify(payload), { status });
+  }) as typeof fetch;
+}
+
+function post(body: unknown, origin: string | null = ORIGIN, headers: Record<string, string> = {}) {
+  const h: Record<string, string> = { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.9', ...headers };
+  if (origin) h.origin = origin;
+  return new Request('https://fn.test/newsletter-subscribe', {
+    method: 'POST',
+    headers: h,
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+const FORM = { email: 'Ada@Example.com', name: 'Ada Lovelace', role: 'tech', source_site: 'repairplanet', turnstileToken: 'tok' };
+
+function rpcName(url: string): string {
+  return url.split('/rpc/')[1] || '';
+}
+
+test('subscribe rejects an origin that is not on the allowlist', async () => {
+  const calls: Call[] = [];
+  const response = await handleSubscribe(post(FORM, 'https://evil.example'), env(), stub(() => ({ success: true }), calls));
+  assert.equal(response.status, 403);
+  assert.equal(response.headers.get('access-control-allow-origin'), null);
+  assert.equal(calls.length, 0);
+});
+
+test('subscribe allows repairplanet, medicalrepairnetwork, and Netlify previews', async () => {
+  for (const origin of [
+    'https://www.repairplanet.net',
+    'https://medicalrepairnetwork.com',
+    'https://www.medicalrepairnetwork.com',
+    'https://deploy-preview-12--totalservicepro.netlify.app',
+  ]) {
+    const response = await handleSubscribe(
+      post({ ...FORM, turnstileToken: '' }, origin),
+      env(),
+      stub((call) => (call.url.includes('turnstile') ? { success: true } : { ok: true, action: 'noop' })),
+    );
+    assert.equal(response.headers.get('access-control-allow-origin'), origin, origin);
+    assert.notEqual(response.status, 403, origin);
+  }
+});
+
+test('Turnstile failure, network error, and a missing secret never touch the database', async () => {
+  const calls: Call[] = [];
+  const failed = await handleSubscribe(post(FORM), env(), stub(() => ({ success: false }), calls));
+  assert.equal(failed.status, 400);
+  assert.equal((await failed.json()).turnstile, true);
+  assert.equal(calls.some((call) => call.url.includes('/rpc/')), false);
+
+  calls.length = 0;
+  const down = await handleSubscribe(post(FORM), env(), stub(() => 'throw', calls));
+  assert.equal(down.status, 400);
+  assert.equal((await down.json()).turnstile, true);
+
+  calls.length = 0;
+  const closed = await handleSubscribe(post(FORM), env({ TURNSTILE_SECRET_KEY: '' }), stub(() => ({ success: true }), calls));
+  assert.equal(closed.status, 503);
+  assert.equal(calls.length, 0);
+});
+
+test('a rate limit is 429 and does not send mail', async () => {
+  const calls: Call[] = [];
+  const response = await handleSubscribe(
+    post(FORM),
+    env(),
+    stub((call) => {
+      if (call.url.includes('turnstile')) return { success: true };
+      if (call.url.includes('/rpc/')) return { ok: false, reason: 'rate_limited' };
+      return { id: 'should-not-send' };
+    }, calls),
+  );
+  assert.equal(response.status, 429);
+  assert.equal(calls.some((call) => call.url.includes('api.resend.com')), false);
+});
+
+test('a new signup and an already-confirmed signup return the same body', async () => {
+  const seen: Record<string, unknown>[] = [];
+  async function run(action: 'confirm' | 'noop') {
+    const calls: Call[] = [];
+    const response = await handleSubscribe(
+      post(FORM),
+      env(),
+      stub((call) => {
+        if (call.url.includes('turnstile')) return { success: true };
+        if (rpcName(call.url) === 'newsletter_subscribe') return { ok: true, action };
+        return { id: 'em_1' };
+      }, calls),
+    );
+    seen.push({ status: response.status, body: await response.json(), mailed: calls.some((call) => call.url.includes('/emails')) });
+    return calls;
+  }
+  const created = await run('confirm');
+  const existing = await run('noop');
+  assert.deepEqual(seen[0].body, seen[1].body);
+  assert.equal(seen[0].status, 200);
+  assert.equal(seen[0].mailed, true);
+  assert.equal(seen[1].mailed, false);
+  const mail = created.find((call) => call.url.includes('/emails'));
+  const message = mail?.body as { subject: string; html: string; text: string; headers: Record<string, string>; to: string[] };
+  assert.equal(message.to[0], EMAIL);
+  assert.match(message.subject, /PLACEHOLDER/);
+  assert.match(message.html, new RegExp(PLACEHOLDER_MARK));
+  assert.match(message.html, /PO Box 218/);
+  assert.match(message.text, new RegExp(POSTAL_ADDRESS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(message.headers['List-Unsubscribe'], /^<https:\/\/.+\/newsletter-unsubscribe\?token=/);
+  assert.equal(message.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
+  assert.equal(mail?.headers['idempotency-key']?.startsWith('newsletter-confirm/'), true);
+  const rpc = created.find((call) => rpcName(call.url) === 'newsletter_subscribe');
+  const args = rpc?.body as { p_email: string; p_confirm_hash: string; p_ip_hash: string; p_consent_ip: string };
+  assert.equal(args.p_email, EMAIL);
+  assert.equal(args.p_consent_ip, '203.0.113.9');
+  assert.equal(args.p_ip_hash, await sha256Hex('203.0.113.9'));
+  const confirmUrl = message.html.match(/https:\/\/[^"]+newsletter-confirm[^"]+/)?.[0];
+  assert.ok(confirmUrl);
+  const parsed = new URL(confirmUrl.replace(/&amp;/g, '&'));
+  assert.equal(args.p_confirm_hash, await sha256Hex(parsed.searchParams.get('c') || ''));
+});
+
+test('confirm rejects an expired token and does not mail or touch Resend contacts', async () => {
+  const calls: Call[] = [];
+  const token = 'a'.repeat(43);
+  const response = await handleConfirm(
+    new Request(`https://fn.test/newsletter-confirm?c=${token}&u=${'b'.repeat(43)}`),
+    env(),
+    stub((call) => {
+      if (rpcName(call.url) === 'newsletter_confirm') return { ok: false, reason: 'expired' };
+      return { id: 'nope' };
+    }, calls),
+  );
+  assert.equal(response.status, 400);
+  assert.match(await response.text(), /expired/i);
+  assert.equal(calls.some((call) => call.url.includes('api.resend.com')), false);
+});
+
+test('the first confirm sends one welcome and the second confirm does not', async () => {
+  const tokenC = 'c'.repeat(43);
+  const tokenU = 'd'.repeat(43);
+  const request = () => new Request(`https://fn.test/newsletter-confirm?c=${tokenC}&u=${tokenU}`);
+  let phase: 'first' | 'second' = 'first';
+  const calls: Call[] = [];
+  const fx = stub((call) => {
+    if (rpcName(call.url) === 'newsletter_confirm') {
+      return phase === 'first'
+        ? { ok: true, already: false, id: '11111111-1111-1111-1111-111111111111', email: EMAIL, name: 'Ada', resend_contact_id: null }
+        : { ok: true, already: true, id: '11111111-1111-1111-1111-111111111111', email: EMAIL, name: 'Ada', resend_contact_id: 'contact_1' };
+    }
+    if (rpcName(call.url) === 'newsletter_set_resend_contact') return { ok: true };
+    if (call.url === 'https://api.resend.com/contacts') return { id: 'contact_1' };
+    return { id: 'ok' };
+  }, calls);
+
+  const first = await handleConfirm(request(), env(), fx);
+  assert.equal(first.status, 200);
+  const firstHtml = await first.text();
+  assert.match(firstHtml, /confirmed/i);
+  assert.equal(firstHtml.includes(EMAIL), false);
+  const welcome = calls.filter((call) => call.url.includes('/emails'));
+  assert.equal(welcome.length, 1);
+  const message = welcome[0].body as { html: string; text: string; headers: Record<string, string>; subject: string };
+  assert.match(message.subject, /PLACEHOLDER/);
+  assert.match(message.html, /PO Box 218/);
+  assert.match(message.text, /Somis, CA 93066/);
+  assert.match(message.headers['List-Unsubscribe'], /newsletter-unsubscribe\?token=/);
+  assert.equal(message.headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click');
+  assert.equal(calls.some((call) => call.url.includes('/segments/aud_test_segment') && call.method === 'POST'), true);
+
+  phase = 'second';
+  const before = calls.filter((call) => call.url.includes('/emails')).length;
+  const second = await handleConfirm(request(), env(), fx);
+  assert.equal(second.status, 200);
+  assert.match(await second.text(), /confirmed/i);
+  assert.equal(calls.filter((call) => call.url.includes('/emails')).length, before);
+});
+
+test('GET unsubscribe does not change the row; one-click POST does, and a repeat stays idempotent', async () => {
+  const token = 'e'.repeat(43);
+  const calls: Call[] = [];
+  let unsubscribed = false;
+  const fx = stub((call) => {
+    if (rpcName(call.url) === 'newsletter_unsubscribe') {
+      const already = unsubscribed;
+      unsubscribed = true;
+      return { ok: true, already, email: EMAIL, id: '22222222-2222-2222-2222-222222222222' };
+    }
+    return { id: 'ok' };
+  }, calls);
+
+  const viewing = await handleUnsubscribe(new Request(`https://fn.test/newsletter-unsubscribe?token=${token}`), env(), fx);
+  assert.equal(viewing.status, 200);
+  assert.match(await viewing.text(), /<form method="POST"/);
+  assert.equal(calls.some((call) => call.url.includes('/rpc/')), false);
+
+  const oneClick = await handleUnsubscribe(
+    new Request(`https://fn.test/newsletter-unsubscribe?token=${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'List-Unsubscribe=One-Click',
+    }),
+    env(),
+    fx,
+  );
+  assert.equal(oneClick.status, 200);
+  assert.equal(await oneClick.text(), '');
+  const patch = calls.find((call) => call.method === 'PATCH' && call.url.includes('/contacts/'));
+  assert.deepEqual(patch?.body, { unsubscribed: true });
+  assert.equal(
+    calls.some((call) => call.method === 'DELETE' && call.url.includes('/segments/aud_test_segment')),
+    true,
+  );
+
+  const again = await handleUnsubscribe(
+    new Request(`https://fn.test/newsletter-unsubscribe?token=${token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'List-Unsubscribe=One-Click',
+    }),
+    env(),
+    fx,
+  );
+  assert.equal(again.status, 200);
+  assert.equal(calls.filter((call) => rpcName(call.url) === 'newsletter_unsubscribe').length, 2);
+});

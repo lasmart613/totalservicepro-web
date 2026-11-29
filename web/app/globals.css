@@ -436,6 +436,14 @@ html {
   color: var(--text2);
 }
 
+.newsletter-honeypot {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
 .input, .select, textarea {
   background: var(--surface3);
   border: 1px solid var(--border2);

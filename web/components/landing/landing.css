@@ -1095,6 +1095,11 @@ html.landing-mode body {
   gap: 16px;
 }
 
+.lp-footer-news {
+  flex: 1 1 100%;
+  max-width: 28rem;
+}
+
 .lp-splash {
   min-height: 100vh;
   display: flex;

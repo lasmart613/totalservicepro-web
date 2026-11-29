@@ -32,6 +32,7 @@ export const PUBLIC_SITEMAP_PATHS = [
   '/directory',
   '/find-a-rep',
   '/calculators',
+  '/newsletter',
   '/signup',
   '/signup/company',
   '/signup/owner',

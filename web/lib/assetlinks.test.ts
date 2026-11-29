@@ -56,6 +56,7 @@ test('middleware does not touch /.well-known/assetlinks.json', () => {
   assert.equal(matcherMatches('/.well-known'), false);
   assert.equal(matcherMatches('/hub'), true);
   assert.equal(matcherMatches('/ads.txt'), false);
+  assert.equal(matcherMatches('/embed/newsletter-form.html'), false);
 
   for (const url of [
     `https://repairplanet.net${path}`,

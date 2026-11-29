@@ -639,4 +639,26 @@ export const HE_COPY: Record<string, string> = {
   'Sign-in code re-sent. Check inbox and spam.':
     'קוד הכניסה נשלח שוב. בדקו את התיבה ואת דואר הזבל.',
   'Sent to': 'נשלח אל',
+
+  'Laser Service Insider': 'Laser Service Insider',
+  'Free weekly email for people who repair lasers and biomedical equipment.':
+    'אימייל שבועי חינם למי שמתקן לייזרים וציוד ביו-רפואי.',
+  'Weekly notes on laser and biomedical repair. No account required.':
+    'הערות שבועיות על תיקון לייזר וציוד ביו-רפואי. אין צורך בחשבון.',
+  'Name (optional)': 'שם (לא חובה)',
+  'Role (optional)': 'תפקיד (לא חובה)',
+  'Clinic owner': 'בעל מרפאה',
+  'Technician': 'טכנאי',
+  'Biomed': 'ביו-רפואי',
+  'I agree to receive the weekly Laser Service Insider email. I can unsubscribe any time.':
+    'אני רוצה לקבל את המייל השבועי Laser Service Insider. אני יכול לבטל בכל עת.',
+  'Subscribe': 'הרשמה',
+  'Subscribing…': 'נרשם…',
+  'Check your inbox to confirm your subscription.': 'בדקו את תיבת הדואר כדי לאשר את ההרשמה.',
+  'Please complete the verification check.': 'השלימו את בדיקת האימות.',
+  'Please enter a valid email address.': 'הזינו כתובת דוא״ל תקינה.',
+  'Please agree to the weekly email before subscribing.': 'אשרו את המייל השבועי לפני ההרשמה.',
+  'Newsletter signup is not open yet.': 'ההרשמה לניוזלטר עדיין לא פתוחה.',
+  'Please wait a few minutes and try again.': 'המתינו כמה דקות ונסו שוב.',
+  'Weekly newsletter': 'ניוזלטר שבועי',
 };

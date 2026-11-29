@@ -4,10 +4,17 @@ import React, { useEffect, useState } from 'react';
 import { ReportIssueControl } from '@/components/ReportIssueControl';
 import { LanguageSelector } from '@/components/i18n/LanguageSelector';
 import { PublicLink, useT } from '@/lib/fa/locale';
+import { NewsletterForm } from '@/components/newsletter/NewsletterForm';
 import { FindRepControl } from './FindRepControl';
 import './landing.css';
 
-export function LandingShell({ children }: { children: React.ReactNode }) {
+export function LandingShell({
+  children,
+  showNewsletter = true,
+}: {
+  children: React.ReactNode;
+  showNewsletter?: boolean;
+}) {
   const t = useT();
   const [scrolled, setScrolled] = useState(false);
 
@@ -51,6 +58,11 @@ export function LandingShell({ children }: { children: React.ReactNode }) {
       </header>
       {children}
       <footer className="lp-footer">
+        {showNewsletter ? (
+          <div className="lp-footer-news">
+            <NewsletterForm variant="compact" sourceSite="repairplanet" />
+          </div>
+        ) : null}
         <div>
           <strong style={{ color: '#FBBF24' }}>RepairPlanet</strong>
           {' · '}
@@ -71,6 +83,7 @@ export function LandingShell({ children }: { children: React.ReactNode }) {
           <PublicLink href="/marketplace/wanted">{t('Wanted')}</PublicLink>
           <PublicLink href="/login">{t('Sign in')}</PublicLink>
           <PublicLink href="/signup">{t('Register for Total Service Pro')}</PublicLink>
+          <PublicLink href="/newsletter">{t('Weekly newsletter')}</PublicLink>
           <PublicLink href="/forgot-password">{t('Forgot password')}</PublicLink>
         </div>
       </footer>

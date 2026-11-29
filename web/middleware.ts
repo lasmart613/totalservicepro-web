@@ -46,8 +46,9 @@ export function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    // Skip CDN/static files so /ads.txt, /robots.txt, /sitemap.xml, and
-    // /.well-known/* (assetlinks.json) are never rewritten.
-    '/((?!_next/static|_next/image|favicon.ico|ads\\.txt|robots\\.txt|sitemap\\.xml|\\.well-known(?:/|$)|.*\\.(?:svg|png|jpg|jpeg|gif|webp|txt|xml)$).*)',
+    // Skip CDN/static files so /ads.txt, /robots.txt, /sitemap.xml,
+    // /.well-known/* (assetlinks.json), and /embed/* (the newsletter snippet)
+    // are never rewritten. Unknown *.html paths are Android asset links.
+    '/((?!_next/static|_next/image|favicon.ico|ads\\.txt|robots\\.txt|sitemap\\.xml|\\.well-known(?:/|$)|embed(?:/|$)|.*\\.(?:svg|png|jpg|jpeg|gif|webp|txt|xml)$).*)',
   ],
 }
