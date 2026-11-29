@@ -4,6 +4,8 @@
  * address, one confirmation is sent after the report is accepted.
  */
 
+import { productIssueSourceDetail } from './product-issue-cors.ts';
+
 export const PRODUCT_ISSUES_INBOX_DEFAULT = 'contact@medicalrepairnetwork.com';
 export const PRODUCT_ISSUES_QA_INBOX = 'FieldserviceTotalService+QA@gmail.com';
 export const PRODUCT_ISSUE_CONFIRM_REPLY_TO = 'FieldserviceTotalService+QA@gmail.com';
@@ -175,6 +177,8 @@ export function productIssueText(opts: {
   reporterEmail?: string | null;
   reporterUserId?: string | null;
   confirmationSent?: boolean;
+  source?: string | null;
+  sourceOrigin?: string | null;
 }): string {
   const { report, reporterEmail, reporterUserId } = opts;
   return [
@@ -184,6 +188,7 @@ export function productIssueText(opts: {
     report.whatHappened,
     '',
     `Page / URL: ${report.pageUrl || '(not provided)'}`,
+    `Source: ${productIssueSourceDetail(opts.source, opts.sourceOrigin)}`,
     `Reporter: ${reporterEmail || '(signed out)'}`,
     reporterUserId ? `User id: ${reporterUserId}` : '',
     `User agent: ${report.userAgent || '(not provided)'}`,
@@ -207,6 +212,8 @@ export function productIssueHtml(opts: {
   reporterEmail?: string | null;
   reporterUserId?: string | null;
   confirmationSent?: boolean;
+  source?: string | null;
+  sourceOrigin?: string | null;
 }): string {
   const { report, reporterEmail, reporterUserId } = opts;
   return `<!DOCTYPE html>
@@ -216,6 +223,7 @@ export function productIssueHtml(opts: {
   <p style="margin:0 0 4px;font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.04em">What happened</p>
   <pre style="white-space:pre-wrap;background:#f9fafb;border:1px solid #e5e7eb;padding:12px;border-radius:8px">${esc(report.whatHappened)}</pre>
   <p><strong>Page / URL:</strong> ${esc(report.pageUrl || '(not provided)')}</p>
+  <p><strong>Source:</strong> ${esc(productIssueSourceDetail(opts.source, opts.sourceOrigin))}</p>
   <p><strong>Reporter:</strong> ${esc(reporterEmail || '(signed out)')}${
     reporterUserId ? `<br><span style="color:#6b7280;font-size:12px">User id: ${esc(reporterUserId)}</span>` : ''
   }</p>

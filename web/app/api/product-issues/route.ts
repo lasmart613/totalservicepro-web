@@ -4,6 +4,13 @@ import { createClient } from '@supabase/supabase-js';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { clinicLeadClientIp } from '@/lib/clinic-lead-confirmation';
 import {
+  classifyProductIssueRequest,
+  isMissingProductIssueSourceColumn,
+  parseProductIssueSource,
+  productIssuePreflight,
+  productIssueRequestOrigin,
+} from '@/lib/product-issue-cors';
+import {
   parseProductIssue,
   planProductIssueMail,
   productIssueConfirmationHtml,
@@ -119,16 +126,44 @@ async function confirmationAlreadySent(opts: {
 }
 
 /**
+ * OPTIONS /api/product-issues
+ * Preflight for medicalrepairnetwork.com and its Netlify previews.
+ * Other origins get 204 with no Access-Control-Allow-Origin.
+ */
+export function OPTIONS(req: NextRequest) {
+  const preflight = productIssuePreflight(req.headers.get('origin'));
+  return new NextResponse(null, { status: preflight.status, headers: preflight.headers });
+}
+
+/**
  * POST /api/product-issues
  * Short tester report. Delivers to the product inbox and QA, then sends one
  * confirmation to the reporter when we have a valid address.
+ * Any cross-origin request ignores Authorization and stays anonymous.
+ * Same-origin requests, and requests with no Origin, still use the session.
+ * An allowlisted Origin is recorded as medicalrepairnetwork. The JSON source
+ * field cannot override that.
  */
 export async function POST(req: NextRequest) {
+  const requestClass = classifyProductIssueRequest({
+    originHeader: req.headers.get('origin'),
+    requestOrigin: productIssueRequestOrigin({
+      forwardedHost: req.headers.get('x-forwarded-host'),
+      host: req.headers.get('host'),
+      forwardedProto: req.headers.get('x-forwarded-proto'),
+      fallbackOrigin: req.nextUrl.origin,
+    }),
+  });
+  const json = (body: unknown, status = 200) => {
+    if (!requestClass.corsHeaders) return NextResponse.json(body, { status });
+    return NextResponse.json(body, { status, headers: requestClass.corsHeaders });
+  };
+
   try {
     if (rateLimited(clientIp(req))) {
-      return NextResponse.json(
+      return json(
         { error: 'Too many reports from this network. Try again in a few minutes.' },
-        { status: 429 }
+        429
       );
     }
 
@@ -139,16 +174,23 @@ export async function POST(req: NextRequest) {
       userAgent: body.userAgent ?? body.user_agent,
     });
     if (!parsed.ok) {
-      return NextResponse.json({ error: parsed.error }, { status: 400 });
+      return json({ error: parsed.error }, 400);
+    }
+    const sourceField = parseProductIssueSource(body.source);
+    if (!sourceField.ok) {
+      return json({ error: sourceField.error }, 400);
     }
 
-    const caller = await optionalCaller(req);
+    // A cross-origin browser must not attach a RepairPlanet session.
+    const caller: { userId?: string; email?: string | null } = requestClass.crossOrigin
+      ? {}
+      : await optionalCaller(req);
     const planned = planProductIssueMail({
       sessionEmail: caller.email,
       submittedEmail: body.email ?? body.reporterEmail ?? body.reporter_email,
     });
     if (!planned.ok) {
-      return NextResponse.json({ error: planned.error }, { status: 400 });
+      return json({ error: planned.error }, 400);
     }
     const alreadySent = planned.plan.reporterEmail
       ? await confirmationAlreadySent({
@@ -167,12 +209,16 @@ export async function POST(req: NextRequest) {
       reporterEmail: plan.reporterEmail,
       reporterUserId: caller.userId,
       confirmationSent: !!plan.confirmationTo,
+      source: requestClass.source,
+      sourceOrigin: requestClass.sourceOrigin,
     });
     const html = productIssueHtml({
       report: parsed.report,
       reporterEmail: plan.reporterEmail,
       reporterUserId: caller.userId,
       confirmationSent: !!plan.confirmationTo,
+      source: requestClass.source,
+      sourceOrigin: requestClass.sourceOrigin,
     });
 
     let stored = false;
@@ -180,18 +226,29 @@ export async function POST(req: NextRequest) {
     if (hasServiceRole()) {
       try {
         const admin = getSupabaseAdmin();
-        const { data, error } = await admin
+        const row: Record<string, unknown> = {
+          what_happened: parsed.report.whatHappened,
+          page_url: parsed.report.pageUrl || null,
+          user_agent: parsed.report.userAgent || null,
+          reporter_user_id: caller.userId || null,
+          reporter_email: plan.reporterEmail || null,
+          confirmation_sent: false,
+          source: requestClass.source,
+        };
+        let { data, error } = await admin
           .from('product_issue_reports')
-          .insert({
-            what_happened: parsed.report.whatHappened,
-            page_url: parsed.report.pageUrl || null,
-            user_agent: parsed.report.userAgent || null,
-            reporter_user_id: caller.userId || null,
-            reporter_email: plan.reporterEmail || null,
-            confirmation_sent: false,
-          })
+          .insert(row)
           .select('id')
           .maybeSingle();
+        if (error && isMissingProductIssueSourceColumn(error)) {
+          console.warn('[product-issues] source column missing; storing without it');
+          delete row.source;
+          ({ data, error } = await admin
+            .from('product_issue_reports')
+            .insert(row)
+            .select('id')
+            .maybeSingle());
+        }
         if (!error) {
           stored = true;
           storedId = data?.id ? String(data.id) : null;
@@ -226,7 +283,7 @@ export async function POST(req: NextRequest) {
         what: parsed.report.whatHappened.slice(0, 200),
         inboxError: delivered.error,
       });
-      return NextResponse.json({ error: PRODUCT_ISSUE_LATER_MESSAGE }, { status: 503 });
+      return json({ error: PRODUCT_ISSUE_LATER_MESSAGE }, 503);
     }
 
     let confirmed = false;
@@ -257,10 +314,11 @@ export async function POST(req: NextRequest) {
       stored,
       emailed: delivered.ok,
       confirmed,
+      source: requestClass.source,
       pageUrl: parsed.report.pageUrl,
     });
 
-    return NextResponse.json({
+    return json({
       ok: true,
       stored,
       emailed: delivered.ok,
@@ -272,6 +330,6 @@ export async function POST(req: NextRequest) {
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : 'Could not send report';
     console.error('[product-issues]', e);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return json({ error: message }, 500);
   }
 }
