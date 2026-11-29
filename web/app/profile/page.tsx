@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { AccountSecurity } from '@/components/AccountSecurity';
+import { ProviderCredentialsPanel } from '@/components/ProviderCredentialsPanel';
 import { Header } from '@/components/Header';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { toast } from 'sonner';
@@ -46,7 +47,7 @@ export default function Profile() {
       ) {
         const bare = await supabase
           .from('user_profiles')
-          .select('id, first_name, last_name, phone, job_title, role, email')
+          .select('id, first_name, last_name, phone, job_title, role, email, organization_id')
           .eq('id', user.id)
           .maybeSingle();
         data = bare.data;
@@ -338,6 +339,12 @@ export default function Profile() {
         <button onClick={save} disabled={saving} className="btn btn-primary mt-5 w-full">
           {saving ? t('Loading…') : t('Save')}
         </button>
+        {userId ? (
+          <ProviderCredentialsPanel
+            organizationId={Number(profile.organization_id) > 0 ? Number(profile.organization_id) : null}
+            userId={userId}
+          />
+        ) : null}
         <p className="text-xs text-center mt-4 text-[var(--text3)]">
           Changes sync across web and Android apps.
         </p>

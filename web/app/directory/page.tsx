@@ -15,6 +15,7 @@ import { PublicLink, useLocalizedPublic, useT } from '@/lib/fa/locale';
 import { Header } from '@/components/Header';
 import { GuestDirectoryCard } from '@/components/directory/GuestDirectoryCard';
 import { OrgRatingBadge } from '@/components/directory/OrgRatingBadge';
+import { CredentialCountBadge } from '@/components/PublicCredentials';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { fetchAllPages } from '@/lib/supabase/paginate';
 import { isServiceOrgType } from '@/lib/org-types';
@@ -42,6 +43,7 @@ type OrgRow = {
   is_active?: boolean | null;
   ratingCount?: number | null;
   ratingAverage?: number | null;
+  credentialCount?: number | null;
 };
 
 type FilterKey = DirectoryFilterKey;
@@ -412,6 +414,7 @@ export default function DirectoryPage() {
                         {typeLabel(o.type)}
                       </div>
                       <OrgRatingBadge count={o.ratingCount} average={o.ratingAverage} />
+                      <CredentialCountBadge count={o.credentialCount} />
                       <div className="text-xs text-[var(--text3)] mt-0.5">📍 {loc}</div>
                     </div>
                   </div>

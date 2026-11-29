@@ -38,6 +38,7 @@ import { canEditOrgCurrency } from '@/lib/org-money';
 import { StripeConnectCard } from '@/components/StripeConnectCard';
 import { ORG_TIME_ZONE_CHOICES } from '@/lib/org-timezone';
 import { RemoveTeamMemberButton } from '@/components/RemoveTeamMemberButton';
+import { ProviderCredentialsPanel } from '@/components/ProviderCredentialsPanel';
 import { showCompanyJustSetupBanner } from '@/lib/customer-invite-client';
 import { ORG_READABLE_COLUMNS, ORG_READABLE_COLUMNS_WITHOUT_FAX, loadOrgPrivateFields, privateFieldsPatch, type OrgPrivateFields } from '@/lib/org-columns';
 import { addressLine2FieldError, faxFieldError, missingFaxOrAddressLine2, normalizeAddressLine2, normalizeFax } from '@/lib/fax-address';
@@ -1069,6 +1070,10 @@ function CompanyProfile() {
             </p>
           ) : null}
         </div>
+
+        {isServiceCompany(userRole, org?.type) && (isAdmin(userRole) || userRole === 'owner') && org?.id ? (
+          <ProviderCredentialsPanel organizationId={Number(org.id)} userId={null} />
+        ) : null}
 
         {/* Team + CRM: service company admins only (hidden for owners / suppliers) */}
         {serviceAdminMode && (

@@ -11,10 +11,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { Header } from '@/components/Header';
 import { OrgRatingBadge } from '@/components/directory/OrgRatingBadge';
+import { PublicCredentials } from '@/components/PublicCredentials';
 import { PublicLink, useT } from '@/lib/fa/locale';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { orgTypeLabel } from '@/lib/labels';
 import type { PublicOrgProfile, PublicReview } from '@/lib/reviews';
+import type { PublicCredential } from '@/lib/provider-credentials';
 import { replyEditOpen, REVIEW_EDIT_WINDOW_DAYS } from '@/lib/reviews';
 
 type EligibleJob = {
@@ -49,6 +51,7 @@ export default function DirectoryOrgProfile() {
   const t = useT();
   const [profile, setProfile] = useState<PublicOrgProfile | null>(null);
   const [reviews, setReviews] = useState<PublicReview[]>([]);
+  const [credentials, setCredentials] = useState<PublicCredential[]>([]);
   const [missing, setMissing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [signedIn, setSignedIn] = useState(false);
@@ -97,6 +100,7 @@ export default function DirectoryOrgProfile() {
         }
         setProfile(json.profile as PublicOrgProfile);
         setReviews(Array.isArray(json.reviews) ? json.reviews : []);
+        setCredentials(Array.isArray(json.credentials) ? json.credentials : []);
         await loadContext();
       } catch {
         if (!cancelled) setMissing(true);
@@ -221,6 +225,8 @@ export default function DirectoryOrgProfile() {
                 </a>
               </p>
             ) : null}
+
+            <PublicCredentials items={credentials} />
 
             <section className="mt-8" aria-labelledby="rate-heading">
               <h2 id="rate-heading" className="text-lg font-extrabold mb-2">{t('Rate this company')}</h2>

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getSupabaseAnonKey, getSupabaseUrl } from '@/lib/supabase/client';
 import { publicProfileFromRpc, publicReviewsFromRpc, UNSHARED_CACHE_HEADERS } from '@/lib/reviews';
+import { PROVIDER_CREDENTIALS_PUBLIC_RPC, projectPublicCredentials } from '@/lib/provider-credentials';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,9 +24,10 @@ export async function GET(req: NextRequest) {
     const anon = createClient(getSupabaseUrl(), getSupabaseAnonKey(), {
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     });
-    const [profileRes, reviewRes] = await Promise.all([
+    const [profileRes, reviewRes, credentialRes] = await Promise.all([
       anon.rpc('public_service_org_profile', { p_org: id }),
       anon.rpc('service_org_reviews_public', { p_org: id, p_limit: 20, p_offset: 0 }),
+      anon.rpc(PROVIDER_CREDENTIALS_PUBLIC_RPC, { p_org: id }),
     ]);
     if (profileRes.error || reviewRes.error) {
       return NextResponse.json({ error: 'Directory unavailable' }, { status: 503, headers: UNSHARED_CACHE_HEADERS });
@@ -38,7 +40,11 @@ export async function GET(req: NextRequest) {
       );
     }
     return NextResponse.json(
-      { profile, reviews: publicReviewsFromRpc(reviewRes.data) },
+      {
+        profile,
+        reviews: publicReviewsFromRpc(reviewRes.data),
+        credentials: credentialRes.error ? [] : projectPublicCredentials(credentialRes.data),
+      },
       { headers: UNSHARED_CACHE_HEADERS }
     );
   } catch (e: unknown) {

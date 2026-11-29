@@ -1,0 +1,502 @@
+-- Local proof for 20261129_000979_provider_credentials.sql and its rollback.
+-- Empty Postgres scratch database only (never production, never the live project).
+-- Synthetic orgs 88031 and 88032. Does not use 4, 153, 154, 1005, 2616, 5509, 5515, 5516, or 5517.
+--
+--   createdb provider_credentials_proof
+--   psql "postgresql:///provider_credentials_proof" -v ON_ERROR_STOP=1 \
+--     -f web/supabase/tests/20261129_provider_credentials.sql
+--   dropdb provider_credentials_proof
+\set ON_ERROR_STOP on
+
+DO $$ BEGIN
+  IF to_regclass('public.organizations') IS NOT NULL THEN
+    RAISE EXCEPTION 'refusing to run: public.organizations already exists';
+  END IF;
+END $$;
+
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+END $$;
+
+CREATE SCHEMA IF NOT EXISTS auth;
+GRANT USAGE ON SCHEMA auth, public TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid
+LANGUAGE sql STABLE AS $$
+  SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+$$;
+GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
+
+CREATE TABLE public.organizations (
+  id bigint PRIMARY KEY,
+  name text,
+  type text,
+  list_in_directory boolean DEFAULT false,
+  is_active boolean DEFAULT true
+);
+
+CREATE TABLE public.organization_memberships (
+  id bigserial PRIMARY KEY,
+  user_id uuid NOT NULL,
+  organization_id bigint NOT NULL REFERENCES public.organizations (id),
+  role text
+);
+
+CREATE TABLE public.user_profiles (
+  id uuid PRIMARY KEY,
+  role text,
+  organization_id bigint
+);
+
+CREATE OR REPLACE FUNCTION public.auth_member_of_org(org_id bigint)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT org_id IS NOT NULL
+    AND auth.uid() IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM public.organization_memberships m
+      WHERE m.user_id = auth.uid() AND m.organization_id = org_id
+    );
+$$;
+GRANT EXECUTE ON FUNCTION public.auth_member_of_org(bigint) TO anon, authenticated, service_role;
+
+CREATE SCHEMA IF NOT EXISTS storage;
+GRANT USAGE ON SCHEMA storage TO anon, authenticated, service_role;
+
+CREATE TABLE storage.buckets (
+  id text PRIMARY KEY,
+  name text,
+  public boolean,
+  file_size_limit bigint,
+  allowed_mime_types text[]
+);
+
+CREATE TABLE storage.objects (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  bucket_id text,
+  name text,
+  owner uuid,
+  UNIQUE (bucket_id, name)
+);
+ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION storage.foldername(name text)
+RETURNS text[]
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+  parts text[];
+BEGIN
+  IF name IS NULL THEN
+    RETURN NULL;
+  END IF;
+  parts := string_to_array(name, '/');
+  RETURN parts[1:array_length(parts, 1) - 1];
+END;
+$$;
+GRANT EXECUTE ON FUNCTION storage.foldername(text) TO anon, authenticated, service_role;
+
+INSERT INTO storage.buckets (id, name, public) VALUES ('logos', 'logos', true);
+
+INSERT INTO public.organizations (id, name, type, list_in_directory, is_active) VALUES
+  (88031, 'North Laser', 'service_company', true, true),
+  (88032, 'Other Shop', 'service_company', true, true),
+  (88033, 'Hidden Shop', 'service_company', false, true);
+
+-- owner of 88031, tech of 88031, other-org owner, platform admin, second tech
+INSERT INTO public.user_profiles (id, role, organization_id) VALUES
+  ('aaaaaaaa-0000-0000-0000-000000000031', 'owner', 88031),
+  ('aaaaaaaa-0000-0000-0000-000000000032', 'fse', 88031),
+  ('aaaaaaaa-0000-0000-0000-000000000033', 'fse', 88031),
+  ('bbbbbbbb-0000-0000-0000-000000000031', 'owner', 88032),
+  ('cccccccc-0000-0000-0000-000000000031', 'admin', NULL);
+
+INSERT INTO public.organization_memberships (user_id, organization_id, role) VALUES
+  ('aaaaaaaa-0000-0000-0000-000000000031', 88031, 'owner'),
+  ('aaaaaaaa-0000-0000-0000-000000000032', 88031, 'fse'),
+  ('aaaaaaaa-0000-0000-0000-000000000033', 88031, 'fse'),
+  ('bbbbbbbb-0000-0000-0000-000000000031', 88032, 'owner');
+
+\ir ../migrations/20261129_000979_provider_credentials.sql
+\ir ../migrations/20261129_000979_provider_credentials.sql
+
+CREATE TEMP TABLE proof (n serial, label text, ok boolean);
+
+CREATE FUNCTION pg_temp.do_as(uid text, stmt text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+  k int := 0;
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', uid, true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  BEGIN
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    EXECUTE stmt;
+    GET DIAGNOSTICS k = ROW_COUNT;
+    EXECUTE 'RESET ROLE';
+    RETURN 'ok:' || k;
+  EXCEPTION WHEN OTHERS THEN
+    EXECUTE 'RESET ROLE';
+    RETURN SQLSTATE || ' ' || SQLERRM;
+  END;
+END $$;
+
+CREATE FUNCTION pg_temp.count_as(uid text) RETURNS int
+LANGUAGE plpgsql AS $$
+DECLARE
+  n int := -1;
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', uid, true);
+  BEGIN
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    SELECT count(*) INTO n FROM public.provider_credentials;
+    EXECUTE 'RESET ROLE';
+    RETURN n;
+  EXCEPTION WHEN OTHERS THEN
+    EXECUTE 'RESET ROLE';
+    RETURN -1;
+  END;
+END $$;
+
+CREATE FUNCTION pg_temp.public_blob(p_org bigint) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+  blob text;
+BEGIN
+  EXECUTE 'SET LOCAL ROLE anon';
+  SELECT string_agg(name || '|' || coalesce(issuer, '') || '|' || type || '|' || coalesce(expires_on::text, '') || '|' || expired::text, ',')
+    INTO blob
+  FROM public.provider_credentials_public(p_org);
+  EXECUTE 'RESET ROLE';
+  RETURN coalesce(blob, '');
+END $$;
+
+INSERT INTO proof (label, ok) VALUES
+  ('bucket is private', (SELECT public = false FROM storage.buckets WHERE id = 'provider-credentials')),
+  ('bucket is 5 MB', (SELECT file_size_limit = 5242880 FROM storage.buckets WHERE id = 'provider-credentials')),
+  ('bucket mime is png jpeg webp pdf', (
+    SELECT allowed_mime_types = ARRAY['image/png','image/jpeg','image/webp','application/pdf']::text[]
+    FROM storage.buckets WHERE id = 'provider-credentials'
+  )),
+  ('logos bucket untouched', (SELECT public = true AND file_size_limit IS NULL FROM storage.buckets WHERE id = 'logos')),
+  ('anon has no table grant', NOT has_table_privilege('anon', 'public.provider_credentials', 'SELECT')),
+  ('public function columns', (
+    SELECT array_agg(p.proargnames[i] ORDER BY i) = ARRAY['name','issuer','type','expires_on','expired']::text[]
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    CROSS JOIN generate_subscripts(p.proargmodes, 1) AS i
+    WHERE n.nspname = 'public'
+      AND p.proname = 'provider_credentials_public'
+      AND p.proargmodes[i] = 't'
+  )),
+  ('public function body hides the number', position('credential_number' in pg_get_functiondef('public.provider_credentials_public(bigint)'::regprocedure)) = 0),
+  ('public function body hides the image', position('image_path' in pg_get_functiondef('public.provider_credentials_public(bigint)'::regprocedure)) = 0),
+  ('counts function hides the number', position('credential_number' in pg_get_functiondef('public.provider_credential_public_counts(bigint[])'::regprocedure)) = 0);
+
+-- Writes.
+INSERT INTO proof (label, ok)
+SELECT 'owner inserts org credential',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$INSERT INTO public.provider_credentials
+      (id, organization_id, user_id, type, name, issuer, credential_number, issued_on, expires_on, image_path, show_on_public_profile, created_by)
+      VALUES (
+        '11111111-1111-1111-1111-111111111111', 88031, NULL, 'certificate', 'Laser safety', 'Board', 'SECRET-77',
+        DATE '2020-01-01', DATE '2999-06-01',
+        '88031/org/11111111-1111-1111-1111-111111111111.png', true,
+        'aaaaaaaa-0000-0000-0000-000000000031'
+      )$q$
+  ) = 'ok:1';
+
+INSERT INTO proof (label, ok)
+SELECT 'tech inserts own license',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000032',
+    $q$INSERT INTO public.provider_credentials
+      (id, organization_id, user_id, type, name, issuer, credential_number, issued_on, expires_on, show_on_public_profile, created_by)
+      VALUES (
+        '22222222-2222-2222-2222-222222222222', 88031, 'aaaaaaaa-0000-0000-0000-000000000032', 'license', 'State license', 'State', 'SECRET-TECH',
+        DATE '2024-01-01', CURRENT_DATE - 1, true,
+        'aaaaaaaa-0000-0000-0000-000000000032'
+      )$q$
+  ) = 'ok:1';
+
+INSERT INTO proof (label, ok)
+SELECT 'tech cannot insert an org row',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000032',
+    $q$INSERT INTO public.provider_credentials
+      (organization_id, user_id, type, name, created_by)
+      VALUES (88031, NULL, 'credential', 'Nope', 'aaaaaaaa-0000-0000-0000-000000000032')$q$
+  ) LIKE '42501%';
+
+INSERT INTO proof (label, ok)
+SELECT 'tech cannot insert for another user',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000032',
+    $q$INSERT INTO public.provider_credentials
+      (organization_id, user_id, type, name, created_by)
+      VALUES (88031, 'aaaaaaaa-0000-0000-0000-000000000033', 'credential', 'Nope', 'aaaaaaaa-0000-0000-0000-000000000032')$q$
+  ) LIKE '42501%';
+
+INSERT INTO proof (label, ok)
+SELECT 'tech cannot insert into another org',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000032',
+    $q$INSERT INTO public.provider_credentials
+      (organization_id, user_id, type, name, created_by)
+      VALUES (88032, 'aaaaaaaa-0000-0000-0000-000000000032', 'credential', 'Nope', 'aaaaaaaa-0000-0000-0000-000000000032')$q$
+  ) LIKE '42501%';
+
+INSERT INTO proof (label, ok)
+SELECT 'created_by must equal the signer',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$INSERT INTO public.provider_credentials
+      (organization_id, type, name, created_by)
+      VALUES (88031, 'credential', 'Spoof', 'bbbbbbbb-0000-0000-0000-000000000031')$q$
+  ) LIKE '42501%';
+
+INSERT INTO proof (label, ok)
+SELECT 'expires before issued is rejected',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$INSERT INTO public.provider_credentials
+      (organization_id, type, name, issued_on, expires_on, created_by)
+      VALUES (88031, 'credential', 'Bad dates', DATE '2026-05-02', DATE '2026-05-01', 'aaaaaaaa-0000-0000-0000-000000000031')$q$
+  ) LIKE '23514%';
+
+INSERT INTO proof (label, ok)
+SELECT 'other org cannot update this row',
+  pg_temp.do_as(
+    'bbbbbbbb-0000-0000-0000-000000000031',
+    $q$UPDATE public.provider_credentials SET name = 'Stolen' WHERE id = '11111111-1111-1111-1111-111111111111'$q$
+  ) = 'ok:0';
+
+INSERT INTO proof (label, ok)
+SELECT 'platform admin cannot insert',
+  pg_temp.do_as(
+    'cccccccc-0000-0000-0000-000000000031',
+    $q$INSERT INTO public.provider_credentials
+      (organization_id, type, name, created_by)
+      VALUES (88031, 'credential', 'God write', 'cccccccc-0000-0000-0000-000000000031')$q$
+  ) LIKE '42501%';
+
+INSERT INTO proof (label, ok)
+SELECT 'second tech cannot edit the first tech row',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000033',
+    $q$UPDATE public.provider_credentials SET name = 'Hijack' WHERE id = '22222222-2222-2222-2222-222222222222'$q$
+  ) = 'ok:0';
+
+-- A hidden row and an unlisted-org row, inserted as the owner / superuser.
+INSERT INTO proof (label, ok)
+SELECT 'owner inserts a hidden credential',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$INSERT INTO public.provider_credentials
+      (id, organization_id, type, name, credential_number, show_on_public_profile, created_by)
+      VALUES (
+        '33333333-3333-3333-3333-333333333333', 88031, 'credential', 'Private note', 'SECRET-HIDE', false,
+        'aaaaaaaa-0000-0000-0000-000000000031'
+      )$q$
+  ) = 'ok:1';
+
+INSERT INTO public.provider_credentials
+  (id, organization_id, type, name, credential_number, show_on_public_profile, created_by)
+VALUES
+  ('44444444-4444-4444-4444-444444444444', 88033, 'certificate', 'Unlisted cert', 'SECRET-UNLISTED', true,
+   'aaaaaaaa-0000-0000-0000-000000000031');
+
+INSERT INTO proof (label, ok) VALUES
+  ('member sees both private rows', pg_temp.count_as('aaaaaaaa-0000-0000-0000-000000000032') = 3),
+  ('other org sees none of these', pg_temp.count_as('bbbbbbbb-0000-0000-0000-000000000031') = 0),
+  ('platform admin sees the rows', pg_temp.count_as('cccccccc-0000-0000-0000-000000000031') = 4),
+  ('stranger with no profile sees none', pg_temp.count_as('dddddddd-0000-0000-0000-000000000099') = 0);
+
+INSERT INTO proof (label, ok)
+SELECT 'anon cannot select the table',
+  pg_temp.do_as('aaaaaaaa-0000-0000-0000-000000000031', 'SELECT 1') IS NOT NULL
+  AND NOT has_table_privilege('anon', 'public.provider_credentials', 'SELECT');
+
+DO $$
+DECLARE
+  msg text;
+BEGIN
+  EXECUTE 'SET ROLE anon';
+  BEGIN
+    PERFORM 1 FROM public.provider_credentials;
+    RAISE EXCEPTION 'anon select should have failed';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+  EXECUTE 'RESET ROLE';
+  SELECT pg_temp.public_blob(88031) INTO msg;
+  IF position('SECRET' in msg) > 0 THEN
+    RAISE EXCEPTION 'public projection leaked a number: %', msg;
+  END IF;
+  IF position('Laser safety' in msg) = 0 OR position('State license' in msg) = 0 THEN
+    RAISE EXCEPTION 'public rows missing: %', msg;
+  END IF;
+  IF position('Private note' in msg) > 0 THEN
+    RAISE EXCEPTION 'hidden row was public: %', msg;
+  END IF;
+  IF position('true' in msg) = 0 THEN
+    RAISE EXCEPTION 'expected an expired flag: %', msg;
+  END IF;
+  IF pg_temp.public_blob(88033) <> '' THEN
+    RAISE EXCEPTION 'unlisted org leaked: %', pg_temp.public_blob(88033);
+  END IF;
+END $$;
+
+INSERT INTO proof (label, ok) VALUES
+  ('public count is 2', (
+    SELECT public_count = 2 FROM public.provider_credential_public_counts(ARRAY[88031]::bigint[])
+  )),
+  ('unlisted org has no public count', (
+    SELECT count(*) = 0 FROM public.provider_credential_public_counts(ARRAY[88033]::bigint[])
+  )),
+  ('more than 200 ids returns nothing', (
+    SELECT count(*) = 0 FROM public.provider_credential_public_counts(
+      (SELECT array_agg(g) FROM generate_series(1, 201) g)
+    )
+  ));
+
+-- Storage.
+INSERT INTO proof (label, ok)
+SELECT 'tech uploads under their user id',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000032',
+    $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
+      'provider-credentials',
+      '88031/aaaaaaaa-0000-0000-0000-000000000032/22222222-2222-2222-2222-222222222222.pdf',
+      'aaaaaaaa-0000-0000-0000-000000000032'
+    )$q$
+  ) = 'ok:1';
+
+INSERT INTO proof (label, ok)
+SELECT 'tech cannot upload into the org folder',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000032',
+    $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
+      'provider-credentials',
+      '88031/org/99999999-9999-9999-9999-999999999999.png',
+      'aaaaaaaa-0000-0000-0000-000000000032'
+    )$q$
+  ) LIKE '42501%';
+
+INSERT INTO proof (label, ok)
+SELECT 'tech cannot upload into another org',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000032',
+    $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
+      'provider-credentials',
+      '88032/aaaaaaaa-0000-0000-0000-000000000032/99999999-9999-9999-9999-999999999999.png',
+      'aaaaaaaa-0000-0000-0000-000000000032'
+    )$q$
+  ) LIKE '42501%';
+
+INSERT INTO proof (label, ok)
+SELECT 'dotdot path is refused',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
+      'provider-credentials',
+      '88031/../88032/x.png',
+      'aaaaaaaa-0000-0000-0000-000000000031'
+    )$q$
+  ) LIKE '42501%';
+
+INSERT INTO proof (label, ok)
+SELECT 'owner upload requires owner = auth.uid()',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
+      'provider-credentials',
+      '88031/org/11111111-1111-1111-1111-111111111111.png',
+      'bbbbbbbb-0000-0000-0000-000000000031'
+    )$q$
+  ) LIKE '42501%';
+
+INSERT INTO proof (label, ok)
+SELECT 'owner uploads the org image',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
+      'provider-credentials',
+      '88031/org/11111111-1111-1111-1111-111111111111.png',
+      'aaaaaaaa-0000-0000-0000-000000000031'
+    )$q$
+  ) = 'ok:1';
+
+-- Sibling object that must survive a credential delete.
+INSERT INTO storage.objects (bucket_id, name, owner) VALUES
+  ('logos', '88031/logo.png', NULL);
+
+UPDATE public.provider_credentials
+SET image_path = '88031/aaaaaaaa-0000-0000-0000-000000000032/22222222-2222-2222-2222-222222222222.pdf'
+WHERE id = '22222222-2222-2222-2222-222222222222';
+
+INSERT INTO proof (label, ok)
+SELECT 'tech deletes their credential',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000032',
+    $q$DELETE FROM public.provider_credentials WHERE id = '22222222-2222-2222-2222-222222222222'$q$
+  ) = 'ok:1';
+
+-- A later statement, so it sees the trigger's storage delete. The same
+-- statement as the delete still has the pre-delete snapshot.
+INSERT INTO proof (label, ok) VALUES
+  ('delete removed only that image',
+    NOT EXISTS (
+      SELECT 1 FROM storage.objects
+      WHERE bucket_id = 'provider-credentials'
+        AND name = '88031/aaaaaaaa-0000-0000-0000-000000000032/22222222-2222-2222-2222-222222222222.pdf'
+    )
+    AND EXISTS (SELECT 1 FROM storage.objects WHERE bucket_id = 'logos' AND name = '88031/logo.png')
+    AND EXISTS (
+      SELECT 1 FROM storage.objects
+      WHERE name = '88031/org/11111111-1111-1111-1111-111111111111.png'
+    ));
+
+DO $$
+DECLARE
+  bad text;
+BEGIN
+  SELECT string_agg(label, ', ') INTO bad FROM proof WHERE NOT ok;
+  IF bad IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL %', bad;
+  END IF;
+END $$;
+
+\ir ../migrations/20261129_000979_provider_credentials_rollback.sql
+\ir ../migrations/20261129_000979_provider_credentials_rollback.sql
+
+DO $$ BEGIN
+  IF to_regclass('public.provider_credentials') IS NOT NULL THEN
+    RAISE EXCEPTION 'rollback left provider_credentials';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+             WHERE t.typname = 'provider_credential_type' AND n.nspname = 'public') THEN
+    RAISE EXCEPTION 'rollback left the enum';
+  END IF;
+  IF EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'provider-credentials') THEN
+    RAISE EXCEPTION 'rollback left the bucket';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'logos' AND public = true) THEN
+    RAISE EXCEPTION 'rollback touched the logos bucket';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_policy WHERE polname LIKE 'provider_credentials%') THEN
+    RAISE EXCEPTION 'rollback left a policy';
+  END IF;
+END $$;
+
+SELECT 'PASS provider_credentials' AS status;
