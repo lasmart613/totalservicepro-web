@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { sha256Hex } from './contract.ts';
 import { handleConfirm, handleSubscribe, handleUnsubscribe } from './handler.ts';
 import { POSTAL_ADDRESS, RESEND_UNSUBSCRIBE_PLACEHOLDER } from './mail.ts';
-import { SUBSCRIBE_NOOP_JITTER_MS, SUBSCRIBE_PAD_MS, UNKNOWN_IP_HASH } from './contract.ts';
+import { SUBSCRIBE_PAD_MS, UNKNOWN_IP_HASH, subscribePadTarget } from './contract.ts';
 import { WELCOME_HTML, WELCOME_TEXT } from './welcome-template.ts';
 
 const ORIGIN = 'https://repairplanet.net';
@@ -346,20 +346,29 @@ test('a thrown confirm send still returns the generic 200 after the pad', async 
   assert.deepEqual(sleeps, [SUBSCRIBE_PAD_MS]);
 });
 
-test('an already-confirmed signup waits inside the noop jitter band', async () => {
+test('confirm and noop wait for the same pad target', async () => {
+  const random = () => 0.5;
+  const expected = subscribePadTarget(random);
   const sleeps: number[] = [];
-  const response = await handleSubscribe(
-    post(FORM),
-    env(),
-    stub((call) => {
-      if (call.url.includes('turnstile')) return { success: true };
-      if (rpcName(call.url) === 'newsletter_subscribe') return { ok: true, action: 'noop' };
-      return { id: 'em' };
-    }),
-    { now: () => 0, sleep: async (ms: number) => { sleeps.push(ms); }, random: () => 1 },
-  );
-  assert.equal(response.status, 200);
-  assert.deepEqual(sleeps, [SUBSCRIBE_PAD_MS + SUBSCRIBE_NOOP_JITTER_MS]);
+  const deps = { now: () => 0, sleep: async (ms: number) => { sleeps.push(ms); }, random };
+  async function run(action: 'confirm' | 'noop') {
+    const response = await handleSubscribe(
+      post(FORM),
+      env(),
+      stub((call) => {
+        if (call.url.includes('turnstile')) return { success: true };
+        if (call.url.includes('/emails')) return { id: 'em' };
+        if (rpcName(call.url) === 'newsletter_subscribe') return { ok: true, action };
+        return { id: 'em' };
+      }),
+      deps,
+    );
+    assert.equal(response.status, 200);
+  }
+  await run('confirm');
+  await run('noop');
+  assert.equal(expected, SUBSCRIBE_PAD_MS + 100);
+  assert.deepEqual(sleeps, [expected, expected]);
 });
 
 test('a request with no client IP uses the shared unknown bucket', async () => {

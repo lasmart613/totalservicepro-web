@@ -12,9 +12,8 @@ import {
   CONFIRM_TTL_MS,
   HONEYPOT_FIELD,
   MAX_BODY_CHARS,
-  SUBSCRIBE_NOOP_JITTER_MS,
   SUBSCRIBE_OK_MESSAGE,
-  SUBSCRIBE_PAD_MS,
+  subscribePadTarget,
   UNKNOWN_IP_HASH,
   clientIp,
   confirmPair,
@@ -147,16 +146,14 @@ function fromAddress(env: Env): string {
 export type SubscribeDeps = {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
-  /** 0..1. Used only to place the no-send answer inside the jitter band. */
+  /** 0..1. Chooses the one pad target shared by every answer on this request. */
   random?: () => number;
 };
 
-async function padSubscribe(started: number, deps: SubscribeDeps, noop = false): Promise<void> {
+async function padSubscribe(started: number, target: number, deps: SubscribeDeps): Promise<void> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const random = deps.random ?? Math.random;
-  const extra = noop ? Math.round(Math.min(1, Math.max(0, random())) * SUBSCRIBE_NOOP_JITTER_MS) : 0;
-  const wait = SUBSCRIBE_PAD_MS + extra - (now() - started);
+  const wait = target - (now() - started);
   if (wait > 0) await sleep(wait);
 }
 
@@ -195,32 +192,37 @@ export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch,
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   if (req.method !== 'POST') return json(405, { ok: false, error: 'method not allowed' }, cors);
 
+  const started = (deps.now ?? Date.now)();
+  const target = subscribePadTarget(deps.random ?? Math.random);
+  const finish = async (response: Response) => {
+    await padSubscribe(started, target, deps);
+    return response;
+  };
+
   const declared = Number(req.headers.get('content-length') || '0');
-  if (declared > MAX_BODY_CHARS) return json(413, { ok: false, error: 'Too much data.' }, cors);
+  if (declared > MAX_BODY_CHARS) return finish(json(413, { ok: false, error: 'Too much data.' }, cors));
   const raw = await req.text();
-  if (raw.length > MAX_BODY_CHARS) return json(413, { ok: false, error: 'Too much data.' }, cors);
+  if (raw.length > MAX_BODY_CHARS) return finish(json(413, { ok: false, error: 'Too much data.' }, cors));
   let body: Record<string, unknown>;
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('shape');
     body = parsed as Record<string, unknown>;
   } catch {
-    return json(400, { ok: false, error: 'Invalid request.' }, cors);
+    return finish(json(400, { ok: false, error: 'Invalid request.' }, cors));
   }
 
   const input = parseSubscribe(body);
-  if (!input.ok) return json(400, { ok: false, error: 'Please check the form and try again.', field: input.field }, cors);
+  if (!input.ok) return finish(json(400, { ok: false, error: 'Please check the form and try again.', field: input.field }, cors));
 
   const ip = clientIp(req.headers);
   const turnstile = await turnstileOk(env, fx, input.value.turnstileToken, ip);
-  if (turnstile === 'no-secret') return json(503, { ok: false, error: 'Newsletter signup is not open yet.' }, cors);
+  if (turnstile === 'no-secret') return finish(json(503, { ok: false, error: 'Newsletter signup is not open yet.' }, cors));
   if (turnstile === 'fail') {
-    return json(400, { ok: false, error: 'Please complete the verification check.', turnstile: true }, cors);
+    return finish(json(400, { ok: false, error: 'Please complete the verification check.', turnstile: true }, cors));
   }
   if (input.value.honeypot || body[HONEYPOT_FIELD]) {
-    const started = (deps.now ?? Date.now)();
-    await padSubscribe(started, deps);
-    return json(200, { ok: true, message: SUBSCRIBE_OK_MESSAGE }, cors);
+    return finish(json(200, { ok: true, message: SUBSCRIBE_OK_MESSAGE }, cors));
   }
 
   const confirm = randomToken();
@@ -246,17 +248,16 @@ export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch,
     });
   } catch (err) {
     console.error('newsletter subscribe', err instanceof Error ? err.message : 'error');
-    return json(503, { ok: false, error: 'Newsletter signup is not available right now.' }, cors);
+    return finish(json(503, { ok: false, error: 'Newsletter signup is not available right now.' }, cors));
   }
 
   if (result.ok !== true) {
     if (result.reason === 'rate_limited') {
-      return json(429, { ok: false, error: 'Please wait a few minutes and try again.' }, cors);
+      return finish(json(429, { ok: false, error: 'Please wait a few minutes and try again.' }, cors));
     }
-    return json(400, { ok: false, error: 'Please check the form and try again.' }, cors);
+    return finish(json(400, { ok: false, error: 'Please check the form and try again.' }, cors));
   }
 
-  const started = (deps.now ?? Date.now)();
   if (result.action === 'confirm') {
     const base = linkBase(env);
     const confirmUrl = `${base}/newsletter-confirm?c=${encodeURIComponent(confirm)}&u=${encodeURIComponent(unsub)}`;
@@ -275,8 +276,7 @@ export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch,
     );
     if (!sent) console.error('newsletter confirm mail was not sent');
   }
-  await padSubscribe(started, deps, result.action !== 'confirm');
-  return json(200, { ok: true, message: SUBSCRIBE_OK_MESSAGE }, cors);
+  return finish(json(200, { ok: true, message: SUBSCRIBE_OK_MESSAGE }, cors));
 }
 
 export async function handleConfirm(req: Request, env: Env, fx: Fetch = fetch): Promise<Response> {

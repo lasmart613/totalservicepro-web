@@ -5,12 +5,17 @@
 
 export const CONFIRM_TTL_MS = 48 * 60 * 60 * 1000;
 /**
- * Floor for a generic subscribe answer. A send that finishes faster than this
- * waits out the rest. The no-send path adds up to SUBSCRIBE_NOOP_JITTER_MS
- * on top, a small band around a typical Resend round trip.
+ * Every subscribe answer, including sends and errors, waits until this long
+ * plus a shared jitter. The target is chosen once per request.
  */
 export const SUBSCRIBE_PAD_MS = 450;
 export const SUBSCRIBE_NOOP_JITTER_MS = 200;
+
+/** 450 + rand(0..200) ms. One value is used for every answer on that request. */
+export function subscribePadTarget(random: () => number = Math.random): number {
+  const roll = Math.min(1, Math.max(0, random()));
+  return SUBSCRIBE_PAD_MS + Math.round(roll * SUBSCRIBE_NOOP_JITTER_MS);
+}
 /**
  * Shared rate-limit key when the request has no client IP.
  * Supabase Edge Functions run on Deno. The gateway sets x-forwarded-for, and
