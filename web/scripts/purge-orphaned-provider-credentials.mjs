@@ -48,7 +48,8 @@ export function orphanedCredentialPaths(objects, referenced, now = Date.now()) {
     const createdAt = typeof item === 'string' ? null : item && item.createdAt;
     if (typeof path !== 'string' || !path || keep.has(path) || seen.has(path)) continue;
     const created = createdAt ? Date.parse(String(createdAt)) : NaN;
-    if (Number.isFinite(created) && now - created < ORPHAN_GRACE_MS) continue;
+    // No timestamp, or newer than the grace window: leave the object.
+    if (!Number.isFinite(created) || now - created < ORPHAN_GRACE_MS) continue;
     seen.add(path);
     orphans.push(path);
   }
@@ -126,11 +127,70 @@ async function pathIsReferenced(admin, path) {
   return Array.isArray(data) && data.length > 0;
 }
 
-async function credentialsTableExists(admin) {
-  const { error } = await admin.from('provider_credentials').select('id').limit(1);
-  if (!error) return true;
-  if (/does not exist|schema cache|could not find the table|PGRST/i.test(error.message || '')) return false;
-  throw new Error(error.message);
+/**
+ * The table is gone only on a 404 whose code is PGRST205 (not in the schema
+ * cache because it does not exist) or 42P01 (undefined_table). PGRST002 is a
+ * 503 while the schema cache is down and must not be treated as gone.
+ */
+export function classifyCredentialsProbe(status, body) {
+  if (status >= 200 && status < 300) return 'present';
+  const code = body && typeof body === 'object' && body.code != null ? String(body.code) : '';
+  if (status === 404 && (code === 'PGRST205' || code === '42P01')) return 'missing';
+  const error = new Error(`provider_credentials probe failed: ${code || status}`);
+  error.status = status;
+  error.code = code;
+  throw error;
+}
+
+export async function probeCredentialsTable(fetchImpl, url, key) {
+  let response;
+  try {
+    response = await fetchImpl(new URL('/rest/v1/provider_credentials?select=id&limit=1', url), {
+      method: 'GET',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        Accept: 'application/json',
+      },
+    });
+  } catch (err) {
+    throw new Error(`provider_credentials probe failed: ${err instanceof Error ? err.message : 'network'}`);
+  }
+  const text = typeof response.text === 'function' ? await response.text() : '';
+  let body = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = null;
+    }
+  }
+  return classifyCredentialsProbe(response.status, body);
+}
+
+/**
+ * Empties and deletes the bucket through the Storage API only after the
+ * probe says the credential table is gone. Any other probe result throws
+ * and does not delete.
+ */
+export async function emptyCredentialBucket({ url, key, fetchImpl = globalThis.fetch }) {
+  const state = await probeCredentialsTable(fetchImpl, url, key);
+  if (state !== 'missing') {
+    throw new Error('provider_credentials still exists. Roll it back before --empty-bucket --confirm.');
+  }
+  const admin = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: fetchImpl },
+  });
+  const storage = admin.storage.from(BUCKET);
+  const listed = await listObjects(storage);
+  console.log(`provider-credentials objects to empty: ${listed.length}`);
+  for (const item of listed) console.log(item.path);
+  const removed = await removePaths(storage, listed.map((item) => item.path));
+  const { error } = await admin.storage.deleteBucket(BUCKET);
+  if (error) throw new Error(error.message);
+  console.log(`Removed ${removed} objects and deleted the provider-credentials bucket.`);
+  return { removed };
 }
 
 async function removePaths(storage, paths) {
@@ -163,17 +223,7 @@ async function main() {
   });
   const storage = admin.storage.from(BUCKET);
   if (emptyBucket) {
-    if (await credentialsTableExists(admin)) {
-      console.error('provider_credentials still exists. Roll it back before --empty-bucket --confirm.');
-      process.exit(1);
-    }
-    const listed = await listObjects(storage);
-    console.log(`provider-credentials objects to empty: ${listed.length}`);
-    for (const item of listed) console.log(item.path);
-    const removed = await removePaths(storage, listed.map((item) => item.path));
-    const { error } = await admin.storage.deleteBucket(BUCKET);
-    if (error) throw new Error(error.message);
-    console.log(`Removed ${removed} objects and deleted the provider-credentials bucket.`);
+    await emptyCredentialBucket({ url, key });
     return;
   }
   const objects = await listObjects(storage);

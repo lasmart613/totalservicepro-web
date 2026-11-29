@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { orphanedCredentialPaths } from '../scripts/purge-orphaned-provider-credentials.mjs';
+import { emptyCredentialBucket, orphanedCredentialPaths } from '../scripts/purge-orphaned-provider-credentials.mjs';
 import { AR_COPY } from './ar/copy.ts';
 import { DE_COPY } from './de/copy.ts';
 import { ES_COPY } from './es/copy.ts';
@@ -23,6 +23,7 @@ import {
   credentialObjectPath,
   credentialStorageCleanup,
   credentialUploadLimited,
+  pruneCredentialUploadWindows,
   detectCredentialFile,
   inspectCredentialBytes,
   projectPublicCredential,
@@ -222,7 +223,7 @@ test('000979 migration is one psql -1 script and the public function omits the n
 test('orphan cleanup keeps paths a credential row still references', () => {
   const live = '88031/org/11111111-1111-1111-1111-111111111111.png';
   const gone = '88031/aaaaaaaa-0000-0000-0000-000000000032/22222222-2222-2222-2222-222222222222.pdf';
-  assert.deepEqual(orphanedCredentialPaths([live, gone, gone, ''], [live, null]), [gone]);
+  assert.deepEqual(orphanedCredentialPaths([live, gone, gone, ''], [live, null]), []);
   const now = Date.parse('2026-11-29T12:00:00Z');
   const young = new Date(now - 30 * 60 * 1000).toISOString();
   const old = new Date(now - 2 * 60 * 60 * 1000).toISOString();
@@ -231,11 +232,16 @@ test('orphan cleanup keeps paths a credential row still references', () => {
       [
         { path: gone, createdAt: young },
         { path: live, createdAt: old },
+        { path: '88031/org/no-time.png' },
       ],
-      [],
+      [live],
       now
     ),
-    [live]
+    []
+  );
+  assert.deepEqual(
+    orphanedCredentialPaths([{ path: gone, createdAt: old }, { path: '88031/org/no-time.png' }], [], now),
+    [gone]
   );
 });
 
@@ -249,6 +255,13 @@ test('uploads are limited to 20 in 10 minutes', () => {
   }
   assert.equal(credentialUploadLimited(stamps, now).limited, true);
   assert.equal(credentialUploadLimited(stamps, now + 10 * 60 * 1000).limited, false);
+  const windows = new Map<string, number[]>([
+    ['old', [now - 11 * 60 * 1000]],
+    ['fresh', [now - 1000]],
+  ]);
+  pruneCredentialUploadWindows(windows, now);
+  assert.equal(windows.has('old'), false);
+  assert.deepEqual(windows.get('fresh'), [now - 1000]);
 });
 
 test('a replace keeps the old file until the row write succeeds', () => {
@@ -370,6 +383,8 @@ test('the panel uploads on the server, signs for 5 minutes, and does not toast r
   assert.match(sqlTest, /protect_buckets_delete/);
   assert.match(sqlTest, /REFERENCES storage\.buckets/);
   assert.match(sqlTest, /SET ROLE migrator/);
+  assert.match(sqlTest, /FOR EACH STATEMENT/);
+  assert.match(sqlTest, /OWNER TO supabase_storage_admin/);
   assert.match(sqlTest, /member cannot insert a credential object/);
   assert.match(sqlTest, /member cannot update a credential object/);
   assert.match(sqlTest, /Direct deletion from storage tables is not allowed/);
@@ -379,6 +394,69 @@ test('the panel uploads on the server, signs for 5 minutes, and does not toast r
   assert.match(profile, /isServiceOrgType/);
   assert.match(profile, /userId && serviceOrg/);
   assert.match(list, /key=\{item\.id\}/);
+});
+
+test('empty-bucket deletes only after a confirmed missing table', async () => {
+  const url = 'https://example.supabase.co';
+  const key = 'service-role-test';
+  function requestUrl(input: unknown): string {
+    if (typeof input === 'string') return input;
+    if (input instanceof URL) return input.href;
+    return String((input as { url?: string }).url || '');
+  }
+  function mock(probe: { status?: number; body?: unknown; throw?: boolean }) {
+    const calls: string[] = [];
+    const fetchImpl = async (input: unknown) => {
+      const target = requestUrl(input);
+      calls.push(target);
+      if (probe.throw) throw new Error('network down');
+      if (target.includes('/rest/v1/provider_credentials')) {
+        return new Response(JSON.stringify(probe.body ?? null), {
+          status: probe.status ?? 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (target.includes('/object/list/')) {
+        return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ message: 'ok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    return { calls, fetchImpl };
+  }
+  function deleted(calls: string[]): boolean {
+    return calls.some((target) => target.includes('/storage/v1/'));
+  }
+
+  const unavailable = mock({
+    status: 503,
+    body: { code: 'PGRST002', message: 'Could not query the database for the schema cache. Retrying.' },
+  });
+  await assert.rejects(() => emptyCredentialBucket({ url, key, fetchImpl: unavailable.fetchImpl }));
+  assert.equal(deleted(unavailable.calls), false);
+
+  const present = mock({ status: 200, body: [] });
+  await assert.rejects(
+    () => emptyCredentialBucket({ url, key, fetchImpl: present.fetchImpl }),
+    /still exists/
+  );
+  assert.equal(deleted(present.calls), false);
+
+  const offline = mock({ throw: true });
+  await assert.rejects(() => emptyCredentialBucket({ url, key, fetchImpl: offline.fetchImpl }), /network down/);
+  assert.equal(deleted(offline.calls), false);
+
+  for (const probe of [
+    { status: 404, body: { code: 'PGRST205', message: "Could not find the table 'public.provider_credentials' in the schema cache" } },
+    { status: 404, body: { code: '42P01', message: 'relation "public.provider_credentials" does not exist' } },
+  ]) {
+    const gone = mock(probe);
+    const result = await emptyCredentialBucket({ url, key, fetchImpl: gone.fetchImpl });
+    assert.equal(result.removed, 0);
+    assert.equal(gone.calls.some((target) => target.includes('/storage/v1/bucket/provider-credentials')), true);
+  }
 });
 
 test('locale copy files have every new credential string', () => {

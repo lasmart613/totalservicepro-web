@@ -11,6 +11,7 @@ import {
   credentialFileUploadAllowed,
   credentialObjectPath,
   credentialUploadLimited,
+  pruneCredentialUploadWindows,
   inspectCredentialBytes,
 } from '@/lib/provider-credentials';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
@@ -22,9 +23,18 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
 const recentUploads = new Map<string, number[]>();
 
+/**
+ * Best effort, and only for this server instance. Expired keys are removed
+ * so the map cannot grow without bound. document_send_slots (000910) counts
+ * billing email, not credential uploads, so there is no shared database cap
+ * to call. Another instance does not see these stamps.
+ */
 function uploadRateLimited(userId: string): boolean {
-  const decision = credentialUploadLimited(recentUploads.get(userId) || [], Date.now());
-  recentUploads.set(userId, decision.stamps);
+  const now = Date.now();
+  pruneCredentialUploadWindows(recentUploads, now);
+  const decision = credentialUploadLimited(recentUploads.get(userId) || [], now);
+  if (decision.stamps.length === 0) recentUploads.delete(userId);
+  else recentUploads.set(userId, decision.stamps);
   return decision.limited;
 }
 

@@ -396,6 +396,15 @@ export function credentialUploadLimited(
   return { limited: false, stamps: [...fresh, now] };
 }
 
+/** Drop windows whose stamps are all outside the limit, so the map cannot grow forever. */
+export function pruneCredentialUploadWindows(windows: Map<string, number[]>, now: number): void {
+  for (const [key, stamps] of windows) {
+    const fresh = stamps.filter((t) => now - t < CREDENTIAL_UPLOAD_WINDOW_MS);
+    if (fresh.length === 0) windows.delete(key);
+    else if (fresh.length !== stamps.length) windows.set(key, fresh);
+  }
+}
+
 export function credentialStorageCleanup(input: {
   previousPath: string | null;
   nextPath: string | null;

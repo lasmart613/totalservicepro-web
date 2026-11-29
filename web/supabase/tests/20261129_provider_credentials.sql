@@ -88,11 +88,14 @@ CREATE TABLE storage.objects (
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO authenticated, service_role;
 
--- Production storage is owned by supabase_storage_admin. postgres is not a
--- superuser there: CREATE POLICY is allowed, ALTER TABLE and direct deletes
--- are not. migrator is that non-superuser stand-in. It owns these tables so
--- it can CREATE POLICY, and the protect triggers still refuse deletes.
+-- Production storage is owned by supabase_storage_admin, not the migration
+-- role. ALTER TABLE storage.* fails for migrator. CREATE POLICY still works
+-- for the storage owner. Statement-level protect triggers refuse direct
+-- deletes even for that owner.
 DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_storage_admin') THEN
+    CREATE ROLE supabase_storage_admin NOLOGIN NOSUPERUSER NOBYPASSRLS;
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'migrator') THEN
     CREATE ROLE migrator NOLOGIN NOSUPERUSER NOBYPASSRLS;
   END IF;
@@ -102,8 +105,8 @@ ALTER TABLE storage.objects
   ADD CONSTRAINT storage_objects_bucket_fkey
   FOREIGN KEY (bucket_id) REFERENCES storage.buckets (id);
 
-ALTER TABLE storage.objects OWNER TO migrator;
-ALTER TABLE storage.buckets OWNER TO migrator;
+ALTER TABLE storage.objects OWNER TO supabase_storage_admin;
+ALTER TABLE storage.buckets OWNER TO supabase_storage_admin;
 
 CREATE OR REPLACE FUNCTION storage.protect_buckets_delete()
 RETURNS trigger
@@ -118,7 +121,7 @@ $$;
 DROP TRIGGER IF EXISTS protect_buckets_delete ON storage.buckets;
 CREATE TRIGGER protect_buckets_delete
   BEFORE DELETE ON storage.buckets
-  FOR EACH ROW
+  FOR EACH STATEMENT
   EXECUTE FUNCTION storage.protect_buckets_delete();
 
 CREATE OR REPLACE FUNCTION storage.protect_objects_delete()
@@ -134,7 +137,7 @@ $$;
 DROP TRIGGER IF EXISTS protect_objects_delete ON storage.objects;
 CREATE TRIGGER protect_objects_delete
   BEFORE DELETE ON storage.objects
-  FOR EACH ROW
+  FOR EACH STATEMENT
   EXECUTE FUNCTION storage.protect_objects_delete();
 
 CREATE OR REPLACE FUNCTION storage.forbid_objects_alter()
@@ -148,8 +151,9 @@ DECLARE
 BEGIN
   FOR obj IN SELECT * FROM pg_event_trigger_ddl_commands()
   LOOP
-    IF obj.command_tag = 'ALTER TABLE' AND obj.object_identity = 'storage.objects' THEN
-      RAISE EXCEPTION 'ALTER TABLE storage.objects is not allowed'
+    IF obj.command_tag = 'ALTER TABLE'
+       AND obj.object_identity IN ('storage.objects', 'storage.buckets') THEN
+      RAISE EXCEPTION 'ALTER TABLE storage.% is not allowed', obj.object_identity
         USING ERRCODE = '42501';
     END IF;
   END LOOP;
@@ -202,14 +206,14 @@ INSERT INTO public.organization_memberships (user_id, organization_id, role) VAL
   ('aaaaaaaa-0000-0000-0000-000000000033', 88031, 'fse'),
   ('bbbbbbbb-0000-0000-0000-000000000031', 88032, 'owner');
 
-GRANT USAGE ON SCHEMA public, auth, storage TO migrator;
-GRANT CREATE ON SCHEMA public TO migrator;
-GRANT SELECT, REFERENCES ON public.organizations TO migrator;
-GRANT SELECT ON public.organization_memberships, public.user_profiles TO migrator;
-GRANT EXECUTE ON FUNCTION auth.uid() TO migrator;
-GRANT EXECUTE ON FUNCTION storage.foldername(text) TO migrator;
+GRANT USAGE ON SCHEMA public, auth, storage TO supabase_storage_admin;
+GRANT CREATE ON SCHEMA public TO supabase_storage_admin;
+GRANT SELECT, REFERENCES ON public.organizations TO supabase_storage_admin;
+GRANT SELECT ON public.organization_memberships, public.user_profiles TO supabase_storage_admin;
+GRANT EXECUTE ON FUNCTION auth.uid() TO supabase_storage_admin;
+GRANT EXECUTE ON FUNCTION storage.foldername(text) TO supabase_storage_admin;
 
-SET ROLE migrator;
+SET ROLE supabase_storage_admin;
 \ir ../migrations/20261129_000979_provider_credentials.sql
 \ir ../migrations/20261129_000979_provider_credentials.sql
 RESET ROLE;
@@ -596,15 +600,15 @@ INSERT INTO proof (label, ok) VALUES
       SELECT 1 FROM storage.objects
       WHERE name = '88031/org/11111111-1111-1111-1111-111111111111.png'
     )),
-  ('storage.objects is owned by the non-superuser migrator', (
-    SELECT r.rolname = 'migrator' AND r.rolsuper IS FALSE
+  ('storage.objects is owned by supabase_storage_admin', (
+    SELECT r.rolname = 'supabase_storage_admin' AND r.rolsuper IS FALSE
     FROM pg_class c
     JOIN pg_roles r ON r.oid = c.relowner
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'storage' AND c.relname = 'objects'
   )),
-  ('storage.buckets is owned by the non-superuser migrator', (
-    SELECT r.rolname = 'migrator' AND r.rolsuper IS FALSE
+  ('storage.buckets is owned by supabase_storage_admin', (
+    SELECT r.rolname = 'supabase_storage_admin' AND r.rolsuper IS FALSE
     FROM pg_class c
     JOIN pg_roles r ON r.oid = c.relowner
     JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -640,6 +644,27 @@ EXCEPTION
     NULL;
 END $$;
 
+-- migrator does not own storage, so ALTER TABLE storage.* is refused.
+DO $$
+BEGIN
+  EXECUTE 'SET ROLE migrator';
+  BEGIN
+    ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+    RAISE EXCEPTION 'migrator altered storage.objects';
+  EXCEPTION
+    WHEN insufficient_privilege THEN
+      NULL;
+  END;
+  BEGIN
+    ALTER TABLE storage.buckets ADD COLUMN qa_probe text;
+    RAISE EXCEPTION 'migrator altered storage.buckets';
+  EXCEPTION
+    WHEN insufficient_privilege THEN
+      NULL;
+  END;
+  EXECUTE 'RESET ROLE';
+END $$;
+
 DO $$
 DECLARE
   bad text;
@@ -650,7 +675,7 @@ BEGIN
   END IF;
 END $$;
 
-SET ROLE migrator;
+SET ROLE supabase_storage_admin;
 \ir ../migrations/20261129_000979_provider_credentials_rollback.sql
 \ir ../migrations/20261129_000979_provider_credentials_rollback.sql
 RESET ROLE;
