@@ -12,6 +12,7 @@ import {
   CONFIRM_TTL_MS,
   HONEYPOT_FIELD,
   MAX_BODY_CHARS,
+  SUBSCRIBE_NOOP_JITTER_MS,
   SUBSCRIBE_OK_MESSAGE,
   SUBSCRIBE_PAD_MS,
   UNKNOWN_IP_HASH,
@@ -146,12 +147,16 @@ function fromAddress(env: Env): string {
 export type SubscribeDeps = {
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** 0..1. Used only to place the no-send answer inside the jitter band. */
+  random?: () => number;
 };
 
-async function padSubscribe(started: number, deps: SubscribeDeps): Promise<void> {
+async function padSubscribe(started: number, deps: SubscribeDeps, noop = false): Promise<void> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const wait = SUBSCRIBE_PAD_MS - (now() - started);
+  const random = deps.random ?? Math.random;
+  const extra = noop ? Math.round(Math.min(1, Math.max(0, random())) * SUBSCRIBE_NOOP_JITTER_MS) : 0;
+  const wait = SUBSCRIBE_PAD_MS + extra - (now() - started);
   if (wait > 0) await sleep(wait);
 }
 
@@ -166,15 +171,20 @@ async function sendNewsletterMail(
     console.error('newsletter mail missing RESEND_API_KEY');
     return false;
   }
-  const response = await postResendEmail({
-    apiKey,
-    message,
-    fetchImpl: fx,
-    env: { APP_MAIL_BCC: env('APP_MAIL_BCC') },
-    idempotencyKey,
-  });
-  if (!response.ok) console.error('newsletter mail', response.status);
-  return response.ok;
+  try {
+    const response = await postResendEmail({
+      apiKey,
+      message,
+      fetchImpl: fx,
+      env: { APP_MAIL_BCC: env('APP_MAIL_BCC') },
+      idempotencyKey,
+    });
+    if (!response.ok) console.error('newsletter mail', response.status);
+    return response.ok;
+  } catch (err) {
+    console.error('newsletter mail', err instanceof Error ? err.message : 'error');
+    return false;
+  }
 }
 
 export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch, deps: SubscribeDeps = {}): Promise<Response> {
@@ -265,7 +275,7 @@ export async function handleSubscribe(req: Request, env: Env, fx: Fetch = fetch,
     );
     if (!sent) console.error('newsletter confirm mail was not sent');
   }
-  await padSubscribe(started, deps);
+  await padSubscribe(started, deps, result.action !== 'confirm');
   return json(200, { ok: true, message: SUBSCRIBE_OK_MESSAGE }, cors);
 }
 
@@ -295,6 +305,7 @@ export async function handleConfirm(req: Request, env: Env, fx: Fetch = fetch): 
     return page(400, 'Link not valid', 'This confirmation link is not valid. Subscribe again from the newsletter page.');
   }
 
+  const confirmHash = await sha256Hex(pair.confirm);
   const email = typeof result.email === 'string' ? result.email : '';
   const name = typeof result.name === 'string' ? result.name : null;
   const id = typeof result.id === 'string' ? result.id : '';
@@ -336,7 +347,7 @@ export async function handleConfirm(req: Request, env: Env, fx: Fetch = fetch): 
         reply_to: DEFAULT_NEWSLETTER_REPLY_TO,
         ...mail,
       },
-      `newsletter-welcome/${id || (await sha256Hex(pair.confirm))}`,
+      `newsletter-welcome/${id || confirmHash}/${confirmHash}`,
     );
     if (sent && id) {
       try {

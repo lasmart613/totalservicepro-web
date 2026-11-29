@@ -5,11 +5,12 @@
 
 export const CONFIRM_TTL_MS = 48 * 60 * 60 * 1000;
 /**
- * Every generic subscribe answer waits at least this long, so a new signup
- * (which calls Resend) and an already-confirmed signup (which does not) take
- * about the same time.
+ * Floor for a generic subscribe answer. A send that finishes faster than this
+ * waits out the rest. The no-send path adds up to SUBSCRIBE_NOOP_JITTER_MS
+ * on top, a small band around a typical Resend round trip.
  */
 export const SUBSCRIBE_PAD_MS = 450;
+export const SUBSCRIBE_NOOP_JITTER_MS = 200;
 /**
  * Shared rate-limit key when the request has no client IP.
  * Supabase Edge Functions run on Deno. The gateway sets x-forwarded-for, and

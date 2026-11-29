@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { sha256Hex } from './contract.ts';
 import { handleConfirm, handleSubscribe, handleUnsubscribe } from './handler.ts';
 import { POSTAL_ADDRESS, RESEND_UNSUBSCRIBE_PLACEHOLDER } from './mail.ts';
-import { SUBSCRIBE_PAD_MS, UNKNOWN_IP_HASH } from './contract.ts';
+import { SUBSCRIBE_NOOP_JITTER_MS, SUBSCRIBE_PAD_MS, UNKNOWN_IP_HASH } from './contract.ts';
 import { WELCOME_HTML, WELCOME_TEXT } from './welcome-template.ts';
 
 const ORIGIN = 'https://repairplanet.net';
@@ -303,6 +303,7 @@ test('a failed confirm mail and an already-confirmed signup return the same 200'
   const deps = {
     now: () => 5_000,
     sleep: async (ms: number) => { sleeps.push(ms); },
+    random: () => 0,
   };
   async function run(action: 'confirm' | 'noop', mailStatus: number) {
     const response = await handleSubscribe(
@@ -325,6 +326,40 @@ test('a failed confirm mail and an already-confirmed signup return the same 200'
   assert.deepEqual(failed.body, existing.body);
   assert.deepEqual(failed.body, { ok: true, message: 'Check your inbox to confirm your subscription.' });
   assert.deepEqual(sleeps, [SUBSCRIBE_PAD_MS, SUBSCRIBE_PAD_MS]);
+});
+
+test('a thrown confirm send still returns the generic 200 after the pad', async () => {
+  const sleeps: number[] = [];
+  const response = await handleSubscribe(
+    post(FORM),
+    env(),
+    stub((call) => {
+      if (call.url.includes('turnstile')) return { success: true };
+      if (call.url.includes('/emails')) return 'throw';
+      if (rpcName(call.url) === 'newsletter_subscribe') return { ok: true, action: 'confirm' };
+      return { id: 'em' };
+    }),
+    { now: () => 5_000, sleep: async (ms: number) => { sleeps.push(ms); }, random: () => 0 },
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, message: 'Check your inbox to confirm your subscription.' });
+  assert.deepEqual(sleeps, [SUBSCRIBE_PAD_MS]);
+});
+
+test('an already-confirmed signup waits inside the noop jitter band', async () => {
+  const sleeps: number[] = [];
+  const response = await handleSubscribe(
+    post(FORM),
+    env(),
+    stub((call) => {
+      if (call.url.includes('turnstile')) return { success: true };
+      if (rpcName(call.url) === 'newsletter_subscribe') return { ok: true, action: 'noop' };
+      return { id: 'em' };
+    }),
+    { now: () => 0, sleep: async (ms: number) => { sleeps.push(ms); }, random: () => 1 },
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(sleeps, [SUBSCRIBE_PAD_MS + SUBSCRIBE_NOOP_JITTER_MS]);
 });
 
 test('a request with no client IP uses the shared unknown bucket', async () => {
@@ -373,7 +408,10 @@ test('a confirm whose welcome mail failed sends the welcome again on the next cl
   await handleConfirm(request(), env(), fx);
   const welcomes = calls.filter((call) => call.url.includes('/emails'));
   assert.equal(welcomes.length, 2);
-  assert.equal(welcomes[0].headers['idempotency-key'], 'newsletter-welcome/33333333-3333-3333-3333-333333333333');
+  assert.equal(
+    welcomes[0].headers['idempotency-key'],
+    `newsletter-welcome/33333333-3333-3333-3333-333333333333/${await sha256Hex(tokenC)}`,
+  );
   assert.equal(calls.filter((call) => rpcName(call.url) === 'newsletter_mark_welcome_sent').length, 1);
 });
 
