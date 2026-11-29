@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { NextRequest } from 'next/server';
 import { OPTIONS, POST } from '../app/api/product-issues/route.ts';
 import { getGodTable } from './god-tables.ts';
-import { productIssueHtml, productIssueText } from './product-issues.ts';
+import { productIssueHtml, productIssueText, PRODUCT_ISSUE_UNEXPECTED_ERROR } from './product-issues.ts';
 import {
   classifyProductIssueRequest,
   deriveProductIssueSource,
@@ -15,6 +15,7 @@ import {
   productIssueCorsHeaders,
   productIssuePreflight,
   productIssueRequestOrigin,
+  productIssueVaryHeader,
   PRODUCT_ISSUE_EXACT_ORIGINS,
 } from './product-issue-cors.ts';
 
@@ -39,7 +40,7 @@ test('allowed origins get their own ACAO and never a star or credentials', () =>
     assert.equal(headers['Access-Control-Allow-Methods'], 'POST, OPTIONS');
     assert.equal(headers['Access-Control-Allow-Headers'], 'Content-Type');
     assert.equal(headers['Access-Control-Allow-Credentials'], undefined);
-    assert.equal(headers.Vary, 'Origin');
+    assert.equal(headers.Vary, undefined);
     assert.doesNotMatch(headers['Access-Control-Allow-Headers'], /authorization/i);
     assert.notEqual(headers['Access-Control-Allow-Origin'], '*');
   }
@@ -92,6 +93,7 @@ test('preflight allows POST and OPTIONS for an allowlisted origin only', () => {
   assert.equal(ok.headers['Access-Control-Allow-Methods'], 'POST, OPTIONS');
   assert.equal(ok.headers['Access-Control-Allow-Headers'], 'Content-Type');
   assert.equal(ok.headers['Access-Control-Allow-Credentials'], undefined);
+  assert.equal(ok.headers.Vary, 'Origin');
 
   const newsletter = productIssuePreflight(NEWSLETTER);
   assert.equal(newsletter.headers['Access-Control-Allow-Origin'], NEWSLETTER);
@@ -105,10 +107,27 @@ test('preflight allows POST and OPTIONS for an allowlisted origin only', () => {
   const blocked = productIssuePreflight('https://evil.example');
   assert.equal(blocked.status, 204);
   assert.equal(blocked.headers['Access-Control-Allow-Origin'], undefined);
-  assert.equal(Object.keys(blocked.headers).length, 0);
+  assert.equal(blocked.headers.Vary, 'Origin');
+  assert.deepEqual(Object.keys(blocked.headers), ['Vary']);
 
   const missing = productIssuePreflight(null);
   assert.equal(missing.headers['Access-Control-Allow-Origin'], undefined);
+  assert.equal(missing.headers.Vary, 'Origin');
+
+  const home = productIssuePreflight(REPAIR);
+  assert.equal(home.headers['Access-Control-Allow-Origin'], undefined);
+  assert.equal(home.headers.Vary, 'Origin');
+});
+
+test('Vary: Origin is appended and not duplicated', () => {
+  assert.equal(productIssueVaryHeader(null), 'Origin');
+  assert.equal(productIssueVaryHeader(''), 'Origin');
+  assert.equal(productIssueVaryHeader('Accept-Encoding'), 'Accept-Encoding, Origin');
+  assert.equal(productIssueVaryHeader('Accept-Encoding,'), 'Accept-Encoding, Origin');
+  assert.equal(productIssueVaryHeader('Origin'), 'Origin');
+  assert.equal(productIssueVaryHeader('accept-encoding, origin'), 'accept-encoding, origin');
+  assert.equal(productIssueVaryHeader('*'), '*');
+  assert.equal(productIssueVaryHeader('Accept-Encoding, *'), 'Accept-Encoding, *');
 });
 
 test('source comes from the allowed Origin, not from the client field', () => {
@@ -297,6 +316,7 @@ test('route preflight and error responses follow the allowlist and ignore cross-
   assert.equal(allowed.headers.get('access-control-allow-methods'), 'POST, OPTIONS');
   assert.equal(allowed.headers.get('access-control-allow-headers'), 'Content-Type');
   assert.equal(allowed.headers.get('access-control-allow-credentials'), null);
+  assert.match(allowed.headers.get('vary') || '', /(^|,)\s*origin\s*(,|$)/i);
 
   const blocked = await OPTIONS(
     new NextRequest('https://repairplanet.net/api/product-issues', {
@@ -306,6 +326,7 @@ test('route preflight and error responses follow the allowlist and ignore cross-
   );
   assert.equal(blocked.status, 204);
   assert.equal(blocked.headers.get('access-control-allow-origin'), null);
+  assert.match(blocked.headers.get('vary') || '', /(^|,)\s*origin\s*(,|$)/i);
 
   const short = JSON.stringify({ whatHappened: 'too short' });
   const headers = (origin: string | null, ip: string): Record<string, string> => {
@@ -332,14 +353,22 @@ test('route preflight and error responses follow the allowlist and ignore cross-
   assert.equal(fromMrn.status, 400);
   assert.equal(fromMrn.headers.get('access-control-allow-origin'), APEX);
   assert.equal(fromMrn.headers.get('access-control-allow-credentials'), null);
+  assert.match(fromMrn.headers.get('vary') || '', /(^|,)\s*origin\s*(,|$)/i);
 
   const fromEvil = await post('https://evil.example', '203.0.113.22');
   assert.equal(fromEvil.status, 400);
   assert.equal(fromEvil.headers.get('access-control-allow-origin'), null);
+  assert.match(fromEvil.headers.get('vary') || '', /(^|,)\s*origin\s*(,|$)/i);
 
   const fromHome = await post(REPAIR, '203.0.113.23');
   assert.equal(fromHome.status, 400);
   assert.equal(fromHome.headers.get('access-control-allow-origin'), null);
+  assert.match(fromHome.headers.get('vary') || '', /(^|,)\s*origin\s*(,|$)/i);
+
+  const noOrigin = await post(null, '203.0.113.25');
+  assert.equal(noOrigin.status, 400);
+  assert.equal(noOrigin.headers.get('access-control-allow-origin'), null);
+  assert.match(noOrigin.headers.get('vary') || '', /(^|,)\s*origin\s*(,|$)/i);
 
   const badSource = await post(
     PREVIEW,
@@ -354,4 +383,33 @@ test('route preflight and error responses follow the allowlist and ignore cross-
   const badJson = (await badSource.json()) as { error?: string };
   assert.equal(badJson.error, 'Source is not recognized.');
   assert.equal(badSource.headers.get('access-control-allow-origin'), PREVIEW);
+  assert.match(badSource.headers.get('vary') || '', /(^|,)\s*origin\s*(,|$)/i);
+
+  assert.match(route, /PRODUCT_ISSUE_UNEXPECTED_ERROR/);
+  assert.doesNotMatch(route, /error:\s*message/);
+  assert.doesNotMatch(route, /e\.message/);
+
+  const secret = 'postgres://user:super-secret@db.internal/app';
+  const boom = new NextRequest('https://repairplanet.net/api/product-issues', {
+    method: 'POST',
+    headers: {
+      origin: REPAIR,
+      host: 'repairplanet.net',
+      'x-forwarded-proto': 'https',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ whatHappened: 'too short' }),
+  });
+  const origGet = boom.headers.get.bind(boom.headers);
+  boom.headers.get = (name: string) => {
+    if (name.toLowerCase() === 'x-nf-client-connection-ip') throw new Error(secret);
+    return origGet(name);
+  };
+  const failed = await POST(boom);
+  assert.equal(failed.status, 500);
+  const failedJson = (await failed.json()) as { error?: string };
+  assert.equal(failedJson.error, PRODUCT_ISSUE_UNEXPECTED_ERROR);
+  assert.equal(JSON.stringify(failedJson).includes('super-secret'), false);
+  assert.match(failed.headers.get('vary') || '', /(^|,)\s*origin\s*(,|$)/i);
+  assert.equal(failed.headers.get('access-control-allow-origin'), null);
 });

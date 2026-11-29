@@ -77,6 +77,9 @@ export function shouldSendReporterConfirmation(opts: {
 /** Shown when the report could not be stored or delivered. Do not retry in a loop. */
 export const PRODUCT_ISSUE_LATER_MESSAGE = "Couldn't send, try again later.";
 
+/** Shown for an unexpected failure. The exception stays in the server log. */
+export const PRODUCT_ISSUE_UNEXPECTED_ERROR = 'Could not send report';
+
 export function productIssuesFromAddress(): string {
   return (
     process.env.NOTIFY_FROM_EMAIL ||

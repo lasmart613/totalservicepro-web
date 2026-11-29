@@ -59,6 +59,7 @@ export function isAllowedProductIssueOrigin(value: unknown): boolean {
 /**
  * CORS headers for an allowlisted Origin, or null when the response must not
  * advertise cross-origin access (same-origin, missing Origin, or anyone else).
+ * Vary is not decided here. Every product-issues response adds it separately.
  */
 export function productIssueCorsHeaders(originHeader: unknown): Record<string, string> | null {
   const origin = normalizeProductIssueOrigin(originHeader);
@@ -68,16 +69,34 @@ export function productIssueCorsHeaders(originHeader: unknown): Record<string, s
     'Access-Control-Allow-Methods': PRODUCT_ISSUE_CORS_ALLOW_METHODS,
     'Access-Control-Allow-Headers': PRODUCT_ISSUE_CORS_ALLOW_HEADERS,
     'Access-Control-Max-Age': '600',
-    Vary: 'Origin',
   };
 }
 
-/** Preflight. Disallowed origins get 204 with no Access-Control-Allow-Origin. */
+/**
+ * Append Origin to a Vary list. Keeps tokens already there, including `*`,
+ * and does not add Origin twice. A shared cache must not reuse a deny for
+ * an allowlisted origin.
+ */
+export function productIssueVaryHeader(existing: string | null | undefined): string {
+  const tokens = String(existing ?? '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (tokens.some((token) => token === '*' || token.toLowerCase() === 'origin')) {
+    return tokens.join(', ');
+  }
+  tokens.push('Origin');
+  return tokens.join(', ');
+}
+
+/** Preflight. Disallowed origins get 204 with no Access-Control-Allow-Origin, and still Vary. */
 export function productIssuePreflight(originHeader: unknown): {
   status: 204;
   headers: Record<string, string>;
 } {
-  return { status: 204, headers: productIssueCorsHeaders(originHeader) ?? {} };
+  const headers = { ...(productIssueCorsHeaders(originHeader) ?? {}) };
+  headers.Vary = productIssueVaryHeader(headers.Vary);
+  return { status: 204, headers };
 }
 
 function firstHeader(value: string | null | undefined): string {

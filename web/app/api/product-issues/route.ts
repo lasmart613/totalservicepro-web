@@ -9,6 +9,7 @@ import {
   parseProductIssueSource,
   productIssuePreflight,
   productIssueRequestOrigin,
+  productIssueVaryHeader,
 } from '@/lib/product-issue-cors';
 import {
   parseProductIssue,
@@ -22,6 +23,7 @@ import {
   productIssuesFromAddress,
   PRODUCT_ISSUE_CONFIRM_REPLY_TO,
   PRODUCT_ISSUE_LATER_MESSAGE,
+  PRODUCT_ISSUE_UNEXPECTED_ERROR,
 } from '@/lib/product-issues';
 
 export const dynamic = 'force-dynamic';
@@ -130,9 +132,14 @@ async function confirmationAlreadySent(opts: {
  * Preflight for medicalrepairnetwork.com and its Netlify previews.
  * Other origins get 204 with no Access-Control-Allow-Origin.
  */
+function withOriginVary(res: NextResponse): NextResponse {
+  res.headers.set('Vary', productIssueVaryHeader(res.headers.get('Vary')));
+  return res;
+}
+
 export function OPTIONS(req: NextRequest) {
   const preflight = productIssuePreflight(req.headers.get('origin'));
-  return new NextResponse(null, { status: preflight.status, headers: preflight.headers });
+  return withOriginVary(new NextResponse(null, { status: preflight.status, headers: preflight.headers }));
 }
 
 /**
@@ -155,8 +162,10 @@ export async function POST(req: NextRequest) {
     }),
   });
   const json = (body: unknown, status = 200) => {
-    if (!requestClass.corsHeaders) return NextResponse.json(body, { status });
-    return NextResponse.json(body, { status, headers: requestClass.corsHeaders });
+    const res = requestClass.corsHeaders
+      ? NextResponse.json(body, { status, headers: requestClass.corsHeaders })
+      : NextResponse.json(body, { status });
+    return withOriginVary(res);
   };
 
   try {
@@ -328,8 +337,7 @@ export async function POST(req: NextRequest) {
         : 'Thanks — the Total Service Pro team has your report.',
     });
   } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : 'Could not send report';
     console.error('[product-issues]', e);
-    return json({ error: message }, 500);
+    return json({ error: PRODUCT_ISSUE_UNEXPECTED_ERROR }, 500);
   }
 }
