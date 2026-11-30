@@ -21,6 +21,9 @@ export const CREDENTIAL_FILE_MAX_BYTES = 5 * 1024 * 1024;
 export const CREDENTIAL_SIGNED_URL_SECONDS = 300;
 export const CREDENTIAL_UPLOAD_LIMIT = 20;
 export const CREDENTIAL_UPLOAD_WINDOW_MS = 10 * 60 * 1000;
+export const CREDENTIAL_PUBLIC_FILE_LIMIT = 120;
+export const CREDENTIAL_PRIVATE_FILE_LIMIT = 20;
+export const CREDENTIAL_FILE_PROBE_LIMIT = 20;
 
 export const CREDENTIAL_TYPES = ['certificate', 'license', 'credential'] as const;
 export type CredentialType = (typeof CREDENTIAL_TYPES)[number];
@@ -434,13 +437,54 @@ export function credentialFileVisible(input: {
  * A successful replace or clear removes the previous file after the row write.
  */
 /** Sliding window. A full window stays limited and does not record this attempt. */
+export function credentialRateLimited(
+  stamps: readonly number[],
+  now: number,
+  limit: number
+): { limited: boolean; stamps: number[] } {
+  const fresh = stamps.filter((t) => now - t < CREDENTIAL_UPLOAD_WINDOW_MS);
+  if (fresh.length >= limit) return { limited: true, stamps: fresh };
+  return { limited: false, stamps: [...fresh, now] };
+}
+
 export function credentialUploadLimited(
   stamps: readonly number[],
   now: number
 ): { limited: boolean; stamps: number[] } {
-  const fresh = stamps.filter((t) => now - t < CREDENTIAL_UPLOAD_WINDOW_MS);
-  if (fresh.length >= CREDENTIAL_UPLOAD_LIMIT) return { limited: true, stamps: fresh };
-  return { limited: false, stamps: [...fresh, now] };
+  return credentialRateLimited(stamps, now, CREDENTIAL_UPLOAD_LIMIT);
+}
+
+/**
+ * Anonymous file-route key. Netlify's client IP wins over a caller-supplied
+ * X-Forwarded-For. Otherwise the first forwarded hop, then 'unknown'.
+ */
+export function credentialFileClientIp(get: (name: string) => string | null): string {
+  const netlify = (get('x-nf-client-connection-ip') || '').trim();
+  if (netlify) return netlify;
+  const first = (get('x-forwarded-for') || '')
+    .split(',')
+    .map((hop) => hop.trim())
+    .find(Boolean);
+  return first || 'unknown';
+}
+
+export type CredentialFileBucket = 'public' | 'private' | 'probe';
+
+/** Separate counters. A 404 probe must not spend the public-read budget. */
+export function credentialFileRateBucket(input: {
+  allowed: boolean;
+  privateEntitled: boolean;
+  callerId: string | null;
+  clientIp: string;
+}): { bucket: CredentialFileBucket; key: string; limit: number } {
+  const ip = input.clientIp.trim() || 'unknown';
+  if (!input.allowed) {
+    return { bucket: 'probe', key: `probe:${ip}`, limit: CREDENTIAL_FILE_PROBE_LIMIT };
+  }
+  if (input.privateEntitled && input.callerId) {
+    return { bucket: 'private', key: `private:${input.callerId}`, limit: CREDENTIAL_PRIVATE_FILE_LIMIT };
+  }
+  return { bucket: 'public', key: `public:${ip}`, limit: CREDENTIAL_PUBLIC_FILE_LIMIT };
 }
 
 /** Drop windows whose stamps are all outside the limit, so the map cannot grow forever. */

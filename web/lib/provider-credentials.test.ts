@@ -23,6 +23,11 @@ import {
   credentialIsExpired,
   credentialObjectPath,
   credentialStorageCleanup,
+  CREDENTIAL_FILE_PROBE_LIMIT,
+  CREDENTIAL_PUBLIC_FILE_LIMIT,
+  credentialFileClientIp,
+  credentialFileRateBucket,
+  credentialRateLimited,
   credentialUploadLimited,
   pruneCredentialUploadWindows,
   detectCredentialFile,
@@ -271,6 +276,60 @@ test('uploads are limited to 20 in 10 minutes', () => {
   pruneCredentialUploadWindows(windows, now);
   assert.equal(windows.has('old'), false);
   assert.deepEqual(windows.get('fresh'), [now - 1000]);
+});
+
+test('public file limits are per IP and probes do not spend that budget', () => {
+  const now = 2_000_000;
+  const header = (values: Record<string, string | null>) => (name: string) => values[name] ?? null;
+  assert.equal(
+    credentialFileClientIp(header({ 'x-nf-client-connection-ip': '203.0.113.9', 'x-forwarded-for': '1.2.3.4, 203.0.113.9' })),
+    '203.0.113.9'
+  );
+  assert.equal(credentialFileClientIp(header({ 'x-forwarded-for': '9.9.9.9, 8.8.8.8' })), '9.9.9.9');
+  assert.equal(credentialFileClientIp(header({})), 'unknown');
+  assert.equal(credentialFileClientIp(header({ 'x-nf-client-connection-ip': '  ', 'x-forwarded-for': '  ' })), 'unknown');
+
+  const ipA = credentialFileRateBucket({ allowed: true, privateEntitled: false, callerId: null, clientIp: '203.0.113.9' });
+  const ipB = credentialFileRateBucket({ allowed: true, privateEntitled: false, callerId: null, clientIp: '198.51.100.2' });
+  const probe = credentialFileRateBucket({ allowed: false, privateEntitled: false, callerId: null, clientIp: '203.0.113.9' });
+  const member = credentialFileRateBucket({
+    allowed: true,
+    privateEntitled: true,
+    callerId: 'aaaaaaaa-0000-0000-0000-000000000032',
+    clientIp: '203.0.113.9',
+  });
+  assert.equal(ipA.bucket, 'public');
+  assert.equal(ipA.limit, CREDENTIAL_PUBLIC_FILE_LIMIT);
+  assert.notEqual(ipA.key, ipB.key);
+  assert.notEqual(ipA.key, probe.key);
+  assert.equal(member.bucket, 'private');
+  assert.equal(member.limit, 20);
+
+  let probes: number[] = [];
+  for (let i = 0; i < CREDENTIAL_FILE_PROBE_LIMIT; i += 1) {
+    const next = credentialRateLimited(probes, now, probe.limit);
+    assert.equal(next.limited, false);
+    probes = next.stamps;
+  }
+  assert.equal(credentialRateLimited(probes, now, probe.limit).limited, true);
+  assert.equal(credentialRateLimited([], now, ipA.limit).limited, false);
+  let readsA: number[] = [];
+  for (let i = 0; i < CREDENTIAL_PUBLIC_FILE_LIMIT; i += 1) {
+    const next = credentialRateLimited(readsA, now, ipA.limit);
+    assert.equal(next.limited, false);
+    readsA = next.stamps;
+  }
+  assert.equal(credentialRateLimited(readsA, now, ipA.limit).limited, true);
+  assert.equal(credentialRateLimited([], now, ipB.limit).limited, false);
+  const route = readFileSync(join(here, '../app/api/provider-credentials/file/route.ts'), 'utf8');
+  const lib = readFileSync(join(here, './provider-credentials.ts'), 'utf8');
+  assert.match(lib, /x-nf-client-connection-ip/);
+  assert.match(route, /credentialFileClientIp/);
+  assert.match(route, /Content-Security-Policy': 'sandbox'/);
+  assert.match(route, /Retry-After/);
+  assert.match(route, /Too many requests, try again in a few minutes/);
+  assert.doesNotMatch(route, /signed-out/);
+  assert.doesNotMatch(route, /arrayBuffer\(/);
 });
 
 test('a replace keeps the old file until the row write succeeds', () => {

@@ -3,9 +3,10 @@ import { createClient } from '@supabase/supabase-js';
 import { isServiceOrgType } from '@/lib/org-types';
 import {
   CREDENTIAL_BUCKET,
-  CREDENTIAL_COPY,
+  credentialFileClientIp,
+  credentialFileRateBucket,
   credentialFileVisible,
-  credentialUploadLimited,
+  credentialRateLimited,
   detectCredentialFile,
   pruneCredentialUploadWindows,
 } from '@/lib/provider-credentials';
@@ -18,19 +19,39 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const PRIVATE = { 'Cache-Control': 'private, no-store' };
 
 /**
- * Best effort, and only for this server instance. Same 20 requests per 10
- * minutes as the upload route. Expired keys are removed so the map cannot
- * grow without bound. Another instance does not see these stamps.
+ * Best effort, and only for this server instance. Public reads, private
+ * reads, and 404 probes each have their own map. Expired keys are removed
+ * so a map cannot grow without bound. Another instance does not see these stamps.
  */
-const recentFileReads = new Map<string, number[]>();
+const fileBuckets = {
+  public: new Map<string, number[]>(),
+  private: new Map<string, number[]>(),
+  probe: new Map<string, number[]>(),
+};
 
-function fileRateLimited(key: string): boolean {
+function chargeFileRead(bucket: 'public' | 'private' | 'probe', key: string, limit: number): boolean {
+  const windows = fileBuckets[bucket];
   const now = Date.now();
-  pruneCredentialUploadWindows(recentFileReads, now);
-  const decision = credentialUploadLimited(recentFileReads.get(key) || [], now);
-  if (decision.stamps.length === 0) recentFileReads.delete(key);
-  else recentFileReads.set(key, decision.stamps);
+  pruneCredentialUploadWindows(windows, now);
+  const decision = credentialRateLimited(windows.get(key) || [], now, limit);
+  if (decision.stamps.length === 0) windows.delete(key);
+  else windows.set(key, decision.stamps);
   return decision.limited;
+}
+
+function tooMany() {
+  return new NextResponse(
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Too many requests</title></head><body><p>Too many requests, try again in a few minutes.</p></body></html>',
+    {
+      status: 429,
+      headers: {
+        ...PRIVATE,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': 'sandbox',
+        'Retry-After': '600',
+      },
+    }
+  );
 }
 
 function json(body: { error: string }, status: number) {
@@ -59,13 +80,15 @@ async function callerId(req: NextRequest): Promise<string | null> {
  * credential. Team, customer, admin, and the named tech are checked again here.
  */
 export async function GET(req: NextRequest) {
+  const clientIp = credentialFileClientIp((name) => req.headers.get(name));
   const id = (req.nextUrl.searchParams.get('id') || '').trim().toLowerCase();
-  if (!UUID_RE.test(id)) return json({ error: 'Not found' }, 404);
+  if (!UUID_RE.test(id)) {
+    const probe = credentialFileRateBucket({ allowed: false, privateEntitled: false, callerId: null, clientIp });
+    if (chargeFileRead(probe.bucket, probe.key, probe.limit)) return tooMany();
+    return json({ error: 'Not found' }, 404);
+  }
   if (!hasServiceRole()) return json({ error: 'Unavailable' }, 503);
   const caller = await callerId(req);
-  if (fileRateLimited(caller || 'signed-out')) {
-    return json({ error: CREDENTIAL_COPY.uploadLimited }, 429);
-  }
 
   const admin = getSupabaseAdmin();
   const rowRes = await admin
@@ -79,6 +102,8 @@ export async function GET(req: NextRequest) {
   }
   const row = rowRes.data;
   if (!row || typeof row.image_path !== 'string' || !row.image_path) {
+    const probe = credentialFileRateBucket({ allowed: false, privateEntitled: false, callerId: caller, clientIp });
+    if (chargeFileRead(probe.bucket, probe.key, probe.limit)) return tooMany();
     return json({ error: 'Not found' }, 404);
   }
 
@@ -138,7 +163,7 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  const allowed = credentialFileVisible({
+  const visibility = {
     callerId: caller,
     callerIsPlatformAdmin,
     callerIsOrgAdmin,
@@ -150,7 +175,11 @@ export async function GET(req: NextRequest) {
     visibleToPublic: row.visible_to_public === true,
     expired,
     publicDirectory,
-  });
+  };
+  const privateEntitled = credentialFileVisible({ ...visibility, visibleToPublic: false, publicDirectory: false });
+  const allowed = privateEntitled || credentialFileVisible(visibility);
+  const budget = credentialFileRateBucket({ allowed, privateEntitled, callerId: caller, clientIp });
+  if (chargeFileRead(budget.bucket, budget.key, budget.limit)) return tooMany();
   if (!allowed) return json({ error: 'Not found' }, 404);
 
   const downloaded = await admin.storage.from(CREDENTIAL_BUCKET).download(row.image_path);
@@ -158,16 +187,57 @@ export async function GET(req: NextRequest) {
     console.error('[provider-credentials] file download', downloaded.error?.message);
     return json({ error: 'Unavailable' }, 503);
   }
-  const bytes = new Uint8Array(await downloaded.data.arrayBuffer());
-  const sniffed = detectCredentialFile(bytes.subarray(0, 16));
-  if (!sniffed) return json({ error: 'Not found' }, 404);
-  return new NextResponse(Buffer.from(bytes), {
-    status: 200,
-    headers: {
-      ...PRIVATE,
-      'Content-Type': sniffed.contentType,
-      'Content-Disposition': 'inline',
-      'X-Content-Type-Options': 'nosniff',
+  const blob = downloaded.data;
+  const reader = blob.stream().getReader();
+  const buffered: Uint8Array[] = [];
+  let got = 0;
+  while (got < 16) {
+    const next = await reader.read();
+    if (next.done) break;
+    if (!next.value?.byteLength) continue;
+    buffered.push(next.value);
+    got += next.value.byteLength;
+  }
+  if (!got) {
+    await reader.cancel().catch(() => undefined);
+    return json({ error: 'Not found' }, 404);
+  }
+  const sample = new Uint8Array(Math.min(16, got));
+  let filled = 0;
+  for (const chunk of buffered) {
+    const take = Math.min(chunk.byteLength, sample.byteLength - filled);
+    sample.set(chunk.subarray(0, take), filled);
+    filled += take;
+    if (filled >= sample.byteLength) break;
+  }
+  const sniffed = detectCredentialFile(sample);
+  if (!sniffed) {
+    await reader.cancel().catch(() => undefined);
+    return json({ error: 'Not found' }, 404);
+  }
+  let replay = 0;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (replay < buffered.length) {
+        controller.enqueue(buffered[replay]);
+        replay += 1;
+        return;
+      }
+      const next = await reader.read();
+      if (next.done) controller.close();
+      else if (next.value?.byteLength) controller.enqueue(next.value);
+    },
+    cancel() {
+      return reader.cancel();
     },
   });
+  const headers: Record<string, string> = {
+    ...PRIVATE,
+    'Content-Type': sniffed.contentType,
+    'Content-Disposition': 'inline',
+    'Content-Security-Policy': 'sandbox',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (Number.isFinite(blob.size) && blob.size > 0) headers['Content-Length'] = String(blob.size);
+  return new NextResponse(body, { status: 200, headers });
 }
