@@ -658,7 +658,6 @@ export const AR_COPY: Record<string, string> = {
   'Team members': 'أعضاء Team',
   'Customers': 'العملاء',
   'Any device owner / public': 'أي مالك جهاز / عام',
-  'File on record': 'ملف مسجّل',
   '1 credential listed': 'اعتماد واحد مدرج',
   '{count} credentials listed': '{count} اعتمادات مدرجة',
   'No certificates yet.': 'لا شهادات بعد.',

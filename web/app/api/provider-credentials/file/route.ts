@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { isServiceOrgType } from '@/lib/org-types';
 import {
   CREDENTIAL_BUCKET,
   credentialFileClientIp,
@@ -76,8 +75,8 @@ async function callerId(req: NextRequest): Promise<string | null> {
 
 /**
  * Streams one credential file. The storage path is not in the response.
- * Public files require a listed, active service company and an unexpired
- * credential. Team, customer, admin, and the named tech are checked again here.
+ * Only an org owner, company admin, admin, or the named tech may read it.
+ * Everyone else, including anon, gets the same 404.
  */
 export async function GET(req: NextRequest) {
   const clientIp = credentialFileClientIp((name) => req.headers.get(name));
@@ -93,7 +92,7 @@ export async function GET(req: NextRequest) {
   const admin = getSupabaseAdmin();
   const rowRes = await admin
     .from('provider_credentials')
-    .select('id, organization_id, user_id, image_path, expires_on, visible_to_team, visible_to_customers, visible_to_public')
+    .select('id, organization_id, user_id, image_path')
     .eq('id', id)
     .maybeSingle();
   if (rowRes.error) {
@@ -107,32 +106,9 @@ export async function GET(req: NextRequest) {
     return json({ error: 'Not found' }, 404);
   }
 
-  const orgRes = await admin
-    .from('organizations')
-    .select('type, list_in_directory, is_active')
-    .eq('id', row.organization_id)
-    .maybeSingle();
-  if (orgRes.error) {
-    console.error('[provider-credentials] file org', orgRes.error.message);
-    return json({ error: 'Unavailable' }, 503);
-  }
-  const org = orgRes.data;
-  const publicDirectory = Boolean(
-    org &&
-      org.list_in_directory === true &&
-      org.is_active !== false &&
-      isServiceOrgType(typeof org.type === 'string' ? org.type : null)
-  );
-  const expires = typeof row.expires_on === 'string' ? row.expires_on.slice(0, 10) : '';
-  const expired = /^\d{4}-\d{2}-\d{2}$/.test(expires) && expires < new Date().toISOString().slice(0, 10);
-
-  let callerIsPlatformAdmin = false;
   let callerIsOrgAdmin = false;
   let callerIsMember = false;
-  let callerIsCustomer = false;
   if (caller) {
-    const profile = await admin.from('user_profiles').select('role').eq('id', caller).maybeSingle();
-    callerIsPlatformAdmin = String(profile.data?.role || '').trim().toLowerCase() === 'admin';
     const membership = await admin
       .from('organization_memberships')
       .select('role, organization_id')
@@ -144,40 +120,15 @@ export async function GET(req: NextRequest) {
       const role = String(membership.data.role || '').trim().toLowerCase();
       callerIsOrgAdmin = role === 'owner' || role === 'company_admin' || role === 'admin';
     }
-    const links = await admin
-      .from('organization_customers')
-      .select('customer_organization_id')
-      .eq('service_organization_id', row.organization_id);
-    const customerOrgs = (links.data || [])
-      .map((link) => Number(link.customer_organization_id))
-      .filter((orgId) => Number.isInteger(orgId) && orgId > 0);
-    if (customerOrgs.length) {
-      const customerMembership = await admin
-        .from('organization_memberships')
-        .select('organization_id')
-        .eq('user_id', caller)
-        .in('organization_id', customerOrgs);
-      callerIsCustomer = (customerMembership.data || []).some(
-        (item) => customerOrgs.includes(Number(item.organization_id))
-      );
-    }
   }
 
-  const visibility = {
+  const allowed = credentialFileVisible({
     callerId: caller,
-    callerIsPlatformAdmin,
     callerIsOrgAdmin,
     callerIsMember,
-    callerIsCustomer,
     subjectUserId: typeof row.user_id === 'string' ? row.user_id : null,
-    visibleToTeam: row.visible_to_team === true,
-    visibleToCustomers: row.visible_to_customers === true,
-    visibleToPublic: row.visible_to_public === true,
-    expired,
-    publicDirectory,
-  };
-  const privateEntitled = credentialFileVisible({ ...visibility, visibleToPublic: false, publicDirectory: false });
-  const allowed = privateEntitled || credentialFileVisible(visibility);
+  });
+  const privateEntitled = allowed;
   const budget = credentialFileRateBucket({ allowed, privateEntitled, callerId: caller, clientIp });
   if (chargeFileRead(budget.bucket, budget.key, budget.limit)) return tooMany();
   if (!allowed) return json({ error: 'Not found' }, 404);

@@ -678,7 +678,6 @@ export const FA_COPY: Record<string, string> = {
   'Team members': 'اعضای Team',
   'Customers': 'مشتریان',
   'Any device owner / public': 'هر صاحب دستگاه / عمومی',
-  'File on record': 'فایل ثبت‌شده',
   '1 credential listed': '۱ مدرک فهرست‌شده',
   '{count} credentials listed': '{count} مدرک فهرست‌شده',
   'No certificates yet.': 'هنوز گواهی‌ای نیست.',

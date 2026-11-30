@@ -33,6 +33,7 @@ DROP TABLE IF EXISTS public.provider_credentials;
 DROP FUNCTION IF EXISTS public.provider_credentials_purge_image();
 DROP FUNCTION IF EXISTS public.provider_credentials_before_write();
 DROP FUNCTION IF EXISTS public.provider_credentials_public(bigint);
+DROP FUNCTION IF EXISTS public.provider_credentials_entries(bigint);
 DROP FUNCTION IF EXISTS public.provider_credential_public_counts(bigint[]);
 DROP FUNCTION IF EXISTS public.provider_credential_storage_readable(text);
 DROP FUNCTION IF EXISTS public.provider_credential_storage_writable(text);

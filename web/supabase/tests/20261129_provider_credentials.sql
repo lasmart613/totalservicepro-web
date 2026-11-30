@@ -293,7 +293,7 @@ INSERT INTO proof (label, ok) VALUES
   ('logos bucket untouched', (SELECT public = true AND file_size_limit IS NULL FROM storage.buckets WHERE id = 'logos')),
   ('anon has no table grant', NOT has_table_privilege('anon', 'public.provider_credentials', 'SELECT')),
   ('public function columns', (
-    SELECT array_agg(p.proargnames[i] ORDER BY i) = ARRAY['id','name','issuer','type','expires_on','expired','credential_number','file_available']::text[]
+    SELECT array_agg(p.proargnames[i] ORDER BY i) = ARRAY['id','name','issuer','type','expires_on','expired']::text[]
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
     CROSS JOIN generate_subscripts(p.proargmodes, 1) AS i
@@ -301,8 +301,10 @@ INSERT INTO proof (label, ok) VALUES
       AND p.proname = 'provider_credentials_public'
       AND p.proargmodes[i] = 't'
   )),
-  ('public function returns the number only with the row', position('credential_number' in pg_get_functiondef('public.provider_credentials_public(bigint)'::regprocedure)) > 0),
-  ('public function does not return the image path as a column', position('c.image_path,' in pg_get_functiondef('public.provider_credentials_public(bigint)'::regprocedure)) = 0),
+  ('public function hides the number', position('credential_number' in pg_get_functiondef('public.provider_credentials_public(bigint)'::regprocedure)) = 0),
+  ('public function hides the image', position('image_path' in pg_get_functiondef('public.provider_credentials_public(bigint)'::regprocedure)) = 0),
+  ('entry function hides the number', position('credential_number' in pg_get_functiondef('public.provider_credentials_entries(bigint)'::regprocedure)) = 0),
+  ('entry function hides the image', position('image_path' in pg_get_functiondef('public.provider_credentials_entries(bigint)'::regprocedure)) = 0),
   ('counts function hides the number', position('credential_number' in pg_get_functiondef('public.provider_credential_public_counts(bigint[])'::regprocedure)) = 0);
 
 -- Writes.
@@ -442,9 +444,9 @@ VALUES
    'aaaaaaaa-0000-0000-0000-000000000031');
 
 INSERT INTO proof (label, ok) VALUES
-  ('member sees team rows but not the hidden one', pg_temp.count_as('aaaaaaaa-0000-0000-0000-000000000032') = 2),
+  ('owning tech sees only their own table row', pg_temp.count_as('aaaaaaaa-0000-0000-0000-000000000032') = 1),
   ('other org sees no credential rows', pg_temp.count_as('bbbbbbbb-0000-0000-0000-000000000031') = 0),
-  ('platform admin sees the rows', pg_temp.count_as('cccccccc-0000-0000-0000-000000000031') = 7),
+  ('platform admin does not read the private table', pg_temp.count_as('cccccccc-0000-0000-0000-000000000031') = 0),
   ('stranger sees no credential rows', pg_temp.count_as('dddddddd-0000-0000-0000-000000000099') = 0);
 
 INSERT INTO proof (label, ok)
@@ -560,11 +562,11 @@ BEGIN
 END $$;
 
 INSERT INTO proof (label, ok) VALUES
-  ('team member sees team-only', pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000001')),
+  ('team member does not read the team-only row from the table', NOT pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000001')),
   ('team member does not see customer-only', NOT pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000002')),
   ('team member does not see public-only through the table', NOT pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000003')),
   ('team member does not see a hidden row', NOT pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000004')),
-  ('customer sees customer-only', pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000002')),
+  ('customer does not read the customer-only row from the table', NOT pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000002')),
   ('customer does not see team-only', NOT pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000001')),
   ('customer does not see public-only through the table', NOT pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000003')),
   ('customer does not see a hidden row', NOT pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000004')),
@@ -579,7 +581,7 @@ DECLARE
   blob text;
 BEGIN
   EXECUTE 'SET LOCAL ROLE anon';
-  SELECT string_agg(name || '|' || coalesce(credential_number, ''), ',') INTO blob
+  SELECT string_agg(name, ',') INTO blob
   FROM public.provider_credentials_public(88031);
   EXECUTE 'RESET ROLE';
   IF position('Public only' in coalesce(blob, '')) = 0 THEN
@@ -588,13 +590,70 @@ BEGIN
   IF position('Team only' in coalesce(blob, '')) > 0
      OR position('Customer only' in coalesce(blob, '')) > 0
      OR position('Nobody else' in coalesce(blob, '')) > 0
-     OR position('SECRET-TEAM' in coalesce(blob, '')) > 0 THEN
-    RAISE EXCEPTION 'anon saw a non-public credential: %', blob;
-  END IF;
-  IF position('SECRET-PUB' in coalesce(blob, '')) = 0 THEN
-    RAISE EXCEPTION 'anon public row omitted the number: %', blob;
+     OR position('SECRET' in coalesce(blob, '')) > 0 THEN
+    RAISE EXCEPTION 'anon saw a non-public credential or a number: %', blob;
   END IF;
 END $$;
+
+CREATE FUNCTION pg_temp.entry_names(uid text, p_org bigint) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+  blob text;
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', uid, true);
+  BEGIN
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    SELECT string_agg(name, ',') INTO blob FROM public.provider_credentials_entries(p_org);
+    EXECUTE 'RESET ROLE';
+    RETURN coalesce(blob, '');
+  EXCEPTION WHEN OTHERS THEN
+    EXECUTE 'RESET ROLE';
+    RETURN 'ERR ' || SQLERRM;
+  END;
+END $$;
+
+INSERT INTO proof (label, ok) VALUES
+  ('team entry includes team-only and not the number column',
+    position('Team only' in pg_temp.entry_names('aaaaaaaa-0000-0000-0000-000000000032', 88031)) > 0
+    AND position('Customer only' in pg_temp.entry_names('aaaaaaaa-0000-0000-0000-000000000032', 88031)) = 0
+    AND position('Nobody else' in pg_temp.entry_names('aaaaaaaa-0000-0000-0000-000000000032', 88031)) = 0),
+  ('customer entry includes customer-only only',
+    position('Customer only' in pg_temp.entry_names('eeeeeeee-0000-0000-0000-000000000031', 88031)) > 0
+    AND position('Team only' in pg_temp.entry_names('eeeeeeee-0000-0000-0000-000000000031', 88031)) = 0
+    AND position('Nobody else' in pg_temp.entry_names('eeeeeeee-0000-0000-0000-000000000031', 88031)) = 0),
+  ('stranger entry is empty', pg_temp.entry_names('dddddddd-0000-0000-0000-000000000099', 88031) = ''),
+  ('anon cannot execute the entry function', NOT has_function_privilege('anon', 'public.provider_credentials_entries(bigint)', 'EXECUTE')),
+  ('owner table row still has the number', (
+    SELECT credential_number = 'SECRET-TEAM'
+    FROM public.provider_credentials
+    WHERE id = '88880000-0000-4000-8000-000000000001'
+  ));
+
+CREATE FUNCTION pg_temp.number_as(uid text, cred uuid) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+  n text;
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', uid, true);
+  BEGIN
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    SELECT credential_number INTO n FROM public.provider_credentials WHERE id = cred;
+    EXECUTE 'RESET ROLE';
+    RETURN coalesce(n, '');
+  EXCEPTION WHEN OTHERS THEN
+    EXECUTE 'RESET ROLE';
+    RETURN 'ERR';
+  END;
+END $$;
+
+INSERT INTO proof (label, ok) VALUES
+  ('owner reads the team-only number', pg_temp.number_as('aaaaaaaa-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000001') = 'SECRET-TEAM'),
+  ('owning tech reads their license number', pg_temp.number_as('aaaaaaaa-0000-0000-0000-000000000032', '22222222-2222-2222-2222-222222222222') = 'SECRET-TECH'),
+  ('team member does not receive the team-only number', pg_temp.number_as('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000001') = ''),
+  ('customer does not receive the customer-only number', pg_temp.number_as('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000002') = ''),
+  ('platform admin reads the entry and not the number',
+    position('Private note' in pg_temp.entry_names('cccccccc-0000-0000-0000-000000000031', 88031)) > 0
+    AND pg_temp.number_as('cccccccc-0000-0000-0000-000000000031', '33333333-3333-3333-3333-333333333333') = '');
 
 UPDATE public.provider_credentials
 SET image_path = '88031/org/88880000-0000-4000-8000-000000000003.png'
@@ -608,6 +667,33 @@ INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
 
 INSERT INTO proof (label, ok) VALUES
   ('stranger still sees no rows after public credentials exist', pg_temp.count_as('dddddddd-0000-0000-0000-000000000099') = 0);
+
+INSERT INTO proof (label, ok)
+SELECT 'owner can read the credential file from storage',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$SELECT id FROM storage.objects
+      WHERE bucket_id = 'provider-credentials'
+        AND name = '88031/org/88880000-0000-4000-8000-000000000003.png'$q$
+  ) = 'ok:1';
+
+INSERT INTO proof (label, ok)
+SELECT 'team member cannot read a credential file from storage',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000032',
+    $q$SELECT id FROM storage.objects
+      WHERE bucket_id = 'provider-credentials'
+        AND name = '88031/org/88880000-0000-4000-8000-000000000003.png'$q$
+  ) = 'ok:0';
+
+INSERT INTO proof (label, ok)
+SELECT 'customer cannot read a credential file from storage',
+  pg_temp.do_as(
+    'eeeeeeee-0000-0000-0000-000000000031',
+    $q$SELECT id FROM storage.objects
+      WHERE bucket_id = 'provider-credentials'
+        AND name = '88031/org/88880000-0000-4000-8000-000000000003.png'$q$
+  ) = 'ok:0';
 
 INSERT INTO proof (label, ok)
 SELECT 'stranger cannot read a public credential file from storage',

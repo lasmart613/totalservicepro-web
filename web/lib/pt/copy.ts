@@ -657,7 +657,6 @@ export const PT_COPY: Record<string, string> = {
   'Team members': 'Membros do Team',
   'Customers': 'Clientes',
   'Any device owner / public': 'Qualquer dono de equipamento / público',
-  'File on record': 'Arquivo registrado',
   '1 credential listed': '1 credencial listada',
   '{count} credentials listed': '{count} credenciais listadas',
   'No certificates yet.': 'Ainda não há certificados.',

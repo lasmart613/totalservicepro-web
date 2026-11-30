@@ -657,7 +657,6 @@ export const DE_COPY: Record<string, string> = {
   'Team members': 'Teammitglieder',
   'Customers': 'Kunden',
   'Any device owner / public': 'Jeder Gerätebesitzer / öffentlich',
-  'File on record': 'Datei hinterlegt',
   '1 credential listed': '1 Nachweis gelistet',
   '{count} credentials listed': '{count} Nachweise gelistet',
   'No certificates yet.': 'Noch keine Zertifikate.',

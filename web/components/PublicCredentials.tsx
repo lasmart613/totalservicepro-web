@@ -42,21 +42,6 @@ export function PublicCredentials({ items }: { items: PublicCredential[] }) {
               <p className="text-[11px] font-bold text-[var(--gold)]">{t(credentialTypeLabel(item.type))}</p>
               <p className="font-bold">{item.name}</p>
               {item.issuer ? <p className="text-sm text-[var(--text3)]">{item.issuer}</p> : null}
-              {item.credential_number ? (
-                <p className="text-xs text-[var(--text3)]">
-                  {t(CREDENTIAL_COPY.number)}: {item.credential_number}
-                </p>
-              ) : null}
-              {item.file_available && !expired ? (
-                <a
-                  href={`/api/provider-credentials/file?id=${encodeURIComponent(item.id)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs font-bold text-[var(--gold)] mt-1 inline-block"
-                >
-                  {t(CREDENTIAL_COPY.fileOnRecord)}
-                </a>
-              ) : null}
               {item.expires_on ? (
                 <p className="text-xs mt-1">
                   {expired

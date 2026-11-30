@@ -85,7 +85,7 @@ test('validation requires a name and keeps expires on or after issued', () => {
   assert.equal(validateCredential({ type: 'credential', name: 'X', expiresOn: '2026-02-31' }).ok, false);
 });
 
-test('public projection includes the number and a file flag, not the path', () => {
+test('public projection keeps the entry and drops the number, the file, and the path', () => {
   const now = new Date('2026-11-29T12:00:00Z');
   const projected = projectPublicCredential(
     {
@@ -95,6 +95,7 @@ test('public projection includes the number and a file flag, not the path', () =
       type: 'certificate',
       expires_on: '2028-03-01',
       credential_number: SECRET,
+      file_available: true,
       image_path: IMAGE,
       image: IMAGE,
       user_id: 'aaaaaaaa-0000-0000-0000-000000000032',
@@ -109,14 +110,13 @@ test('public projection includes the number and a file flag, not the path', () =
     type: 'certificate',
     expires_on: '2028-03-01',
     expired: false,
-    credential_number: SECRET,
-    file_available: true,
   });
   const json = JSON.stringify(projected);
-  assert.equal(json.includes(SECRET), true);
+  assert.equal(json.includes(SECRET), false);
   assert.equal(json.includes(IMAGE), false);
   assert.equal(json.includes('image_path'), false);
-  assert.deepEqual(Object.keys(projected ?? {}).sort(), ['credential_number', 'expired', 'expires_on', 'file_available', 'id', 'issuer', 'name', 'type']);
+  assert.equal(json.includes('file_available'), false);
+  assert.deepEqual(Object.keys(projected ?? {}).sort(), ['expired', 'expires_on', 'id', 'issuer', 'name', 'type']);
   assert.equal(projectPublicCredential({ name: 'Laser safety', type: 'certificate' }, now), null);
 
   const list = projectPublicCredentials(
@@ -134,9 +134,8 @@ test('public projection includes the number and a file flag, not the path', () =
   assert.equal(list[0].id, PUBLIC_ID);
   assert.notEqual(list[0].id, list[1].id);
   assert.equal(list[2].expires_on, null);
-  assert.equal(JSON.stringify(list).includes(SECRET), true);
+  assert.equal(JSON.stringify(list).includes(SECRET), false);
   assert.equal(JSON.stringify(list).includes(IMAGE), false);
-  assert.equal(list[0].file_available, true);
   assert.equal(projectPublicCredentials({ credential_number: SECRET }).length, 0);
 });
 
@@ -209,11 +208,19 @@ test('000979 migration is one psql -1 script and the public function omits the n
     migration.indexOf('FUNCTION public.provider_credentials_public'),
     migration.indexOf('COMMENT ON FUNCTION public.provider_credentials_public')
   );
-  assert.match(pub, /credential_number/);
-  assert.match(pub, /image_path IS NOT NULL/);
-  assert.doesNotMatch(pub, /c\.image_path,/);
+  assert.doesNotMatch(pub, /credential_number/);
+  assert.doesNotMatch(pub, /image_path/);
+  assert.doesNotMatch(pub, /file_available/);
   assert.match(pub, /visible_to_public IS TRUE/);
   assert.match(pub, /SET search_path = ''/);
+  const entries = migration.slice(
+    migration.indexOf('FUNCTION public.provider_credentials_entries'),
+    migration.indexOf('COMMENT ON FUNCTION public.provider_credentials_entries')
+  );
+  assert.doesNotMatch(entries, /credential_number/);
+  assert.doesNotMatch(entries, /image_path/);
+  assert.match(entries, /provider_credential_visible/);
+  assert.match(rollback, /DROP FUNCTION IF EXISTS public\.provider_credentials_entries/);
   const counts = migration.slice(
     migration.indexOf('FUNCTION public.provider_credential_public_counts'),
     migration.indexOf('COMMENT ON FUNCTION public.provider_credential_public_counts')
@@ -353,26 +360,15 @@ test('a replace keeps the old file until the row write succeeds', () => {
   );
 });
 
-test('file visibility follows team, customer, and public flags', () => {
+test('file visibility is only an org admin or the owning tech', () => {
   const base = {
     callerId: 'aaaaaaaa-0000-0000-0000-000000000099',
-    callerIsPlatformAdmin: false,
     callerIsOrgAdmin: false,
     callerIsMember: false,
-    callerIsCustomer: false,
     subjectUserId: null,
-    visibleToTeam: false,
-    visibleToCustomers: false,
-    visibleToPublic: false,
-    expired: false,
-    publicDirectory: false,
   };
-  assert.equal(credentialFileVisible({ ...base, visibleToTeam: true }), false);
-  assert.equal(credentialFileVisible({ ...base, callerIsMember: true, visibleToTeam: true }), true);
-  assert.equal(credentialFileVisible({ ...base, callerIsCustomer: true, visibleToCustomers: true }), true);
-  assert.equal(credentialFileVisible({ ...base, callerId: null, visibleToPublic: true, publicDirectory: true }), true);
-  assert.equal(credentialFileVisible({ ...base, callerId: null, visibleToPublic: true, publicDirectory: false }), false);
-  assert.equal(credentialFileVisible({ ...base, callerId: null, visibleToPublic: true, publicDirectory: true, expired: true }), false);
+  assert.equal(credentialFileVisible({ ...base, callerIsMember: true }), false);
+  assert.equal(credentialFileVisible({ ...base, callerId: null }), false);
   assert.equal(credentialFileVisible({ ...base, callerIsOrgAdmin: true }), true);
   assert.equal(
     credentialFileVisible({
@@ -382,6 +378,15 @@ test('file visibility follows team, customer, and public flags', () => {
       subjectUserId: 'aaaaaaaa-0000-0000-0000-000000000032',
     }),
     true
+  );
+  assert.equal(
+    credentialFileVisible({
+      ...base,
+      callerId: 'aaaaaaaa-0000-0000-0000-000000000032',
+      callerIsMember: false,
+      subjectUserId: 'aaaaaaaa-0000-0000-0000-000000000032',
+    }),
+    false
   );
   assert.equal(credentialFileVisible(base), false);
 });
@@ -495,6 +500,10 @@ test('the panel uploads on the server, signs for 5 minutes, and does not toast r
   assert.match(profile, /isServiceOrgType/);
   assert.match(profile, /userId && serviceOrg/);
   assert.match(list, /key=\{item\.id\}/);
+  assert.doesNotMatch(list, /credential_number/);
+  assert.doesNotMatch(list, /fileOnRecord/);
+  assert.doesNotMatch(list, /provider-credentials\/file/);
+  assert.match(list, /CREDENTIAL_COPY\.expired/);
 });
 
 test('empty-bucket deletes only after a confirmed missing table', async () => {

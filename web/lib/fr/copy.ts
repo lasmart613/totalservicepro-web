@@ -658,7 +658,6 @@ export const FR_COPY: Record<string, string> = {
   'Team members': 'Membres du Team',
   'Customers': 'Clients',
   'Any device owner / public': 'Tout propriétaire d’appareil / public',
-  'File on record': 'Fichier au dossier',
   '1 credential listed': '1 accréditation listée',
   '{count} credentials listed': '{count} accréditations listées',
   'No certificates yet.': 'Pas encore de certificat.',

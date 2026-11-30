@@ -22,12 +22,12 @@
 -- provider_credentials_public (empty search_path), which returns only rows
 -- with visible_to_public for a listed, active service company
 -- (organizations.type service_company or service). The public function
--- returns id (list key only), name, issuer, type, expires_on, expired,
--- credential_number, and file_available. The number is included only because
--- the row is public. file_available is true when a file is stored. The
--- image path is not returned. The file route streams the bytes after it
--- checks visibility again. Signed-in strangers do not receive public rows
--- from the table; they use this function. The listed count omits expired rows.
+-- returns id (list key only), name, issuer, type, expires_on, and expired.
+-- The number and the file are not in that function. Team members and
+-- customers use provider_credentials_entries, which returns the same entry
+-- fields and not the number or the file. Direct table SELECT and storage
+-- reads are only an org admin or the named tech. The listed count omits
+-- expired rows. Expired rows still appear in the public list as expired.
 --
 -- Images live in the private bucket provider-credentials. Signed URLs only.
 -- Path is {orgId}/org/{uuid}.{ext} or {orgId}/{userUuid}/{uuid}.{ext}.
@@ -318,7 +318,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean) IS
-  '000979: org admin and the named tech always see the row. Team and customer flags follow. Public rows are not in this check; they use provider_credentials_public and the file route.';
+  '000979: who may see the entry through provider_credentials_entries. The table SELECT and the file are only an org admin or the named tech.';
 
 REVOKE ALL ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean) TO authenticated, service_role;
@@ -388,11 +388,11 @@ DROP POLICY IF EXISTS provider_credentials_select ON public.provider_credentials
 CREATE POLICY provider_credentials_select ON public.provider_credentials
   FOR SELECT TO authenticated
   USING (
-    public.provider_credential_visible(
-      organization_id,
-      user_id,
-      visible_to_team,
-      visible_to_customers
+    public.provider_credential_is_org_admin(organization_id)
+    OR (
+      user_id IS NOT NULL
+      AND user_id = auth.uid()
+      AND public.auth_member_of_org(organization_id)
     )
   );
 
@@ -458,9 +458,7 @@ RETURNS TABLE (
   issuer text,
   type text,
   expires_on date,
-  expired boolean,
-  credential_number text,
-  file_available boolean
+  expired boolean
 )
 LANGUAGE sql
 STABLE
@@ -473,9 +471,7 @@ AS $$
     c.issuer,
     c.type::text,
     c.expires_on,
-    (c.expires_on IS NOT NULL AND c.expires_on < CURRENT_DATE),
-    c.credential_number,
-    (c.image_path IS NOT NULL)
+    (c.expires_on IS NOT NULL AND c.expires_on < CURRENT_DATE)
   FROM public.provider_credentials c
   WHERE c.organization_id = p_org
     AND c.visible_to_public IS TRUE
@@ -492,10 +488,48 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION public.provider_credentials_public(bigint) IS
-  '000979: public rows for one listed service company. id is the list key. Number is included because visible_to_public is required. file_available is a boolean, not a path.';
+  '000979: public directory fields for one listed service company. id is the list key. Name, issuer, type, expires_on, and whether it is past. The number and the file are not returned.';
 
 REVOKE ALL ON FUNCTION public.provider_credentials_public(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.provider_credentials_public(bigint) TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.provider_credentials_entries(p_org bigint)
+RETURNS TABLE (
+  id uuid,
+  name text,
+  issuer text,
+  type text,
+  expires_on date,
+  expired boolean
+)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT
+    c.id,
+    c.name,
+    c.issuer,
+    c.type::text,
+    c.expires_on,
+    (c.expires_on IS NOT NULL AND c.expires_on < CURRENT_DATE)
+  FROM public.provider_credentials c
+  WHERE c.organization_id = p_org
+    AND public.provider_credential_visible(
+      c.organization_id,
+      c.user_id,
+      c.visible_to_team,
+      c.visible_to_customers
+    )
+  ORDER BY c.type::text, c.name, c.expires_on;
+$$;
+
+COMMENT ON FUNCTION public.provider_credentials_entries(bigint) IS
+  '000979: entry fields for a team member, a customer, or a platform admin. No number and no file.';
+
+REVOKE ALL ON FUNCTION public.provider_credentials_entries(bigint) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.provider_credentials_entries(bigint) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.provider_credential_public_counts(p_org_ids bigint[])
 RETURNS TABLE (
@@ -561,26 +595,25 @@ BEGIN
     RETURN false;
   END IF;
   org_id := head::bigint;
-  IF public.provider_credential_is_platform_admin() THEN
-    RETURN true;
-  END IF;
   RETURN EXISTS (
     SELECT 1
     FROM public.provider_credentials c
     WHERE c.image_path = object_name
       AND c.organization_id = org_id
-      AND public.provider_credential_visible(
-        c.organization_id,
-        c.user_id,
-        c.visible_to_team,
-        c.visible_to_customers
+      AND (
+        public.provider_credential_is_org_admin(org_id)
+        OR (
+          c.user_id IS NOT NULL
+          AND c.user_id = auth.uid()
+          AND public.auth_member_of_org(org_id) IS TRUE
+        )
       )
   );
 END;
 $$;
 
 COMMENT ON FUNCTION public.provider_credential_storage_readable(text) IS
-  '000979: a signed-in reader may read an object only when a credential row with that image_path is visible to them. Anon may not.';
+  '000979: only an org admin or the named tech may read the private object. Anon, team, customers, and platform admin may not.';
 
 REVOKE ALL ON FUNCTION public.provider_credential_storage_readable(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.provider_credential_storage_readable(text) TO authenticated, service_role;

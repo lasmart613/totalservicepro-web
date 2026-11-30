@@ -657,7 +657,6 @@ export const HE_COPY: Record<string, string> = {
   'Team members': 'חברי Team',
   'Customers': 'לקוחות',
   'Any device owner / public': 'כל בעל מכשיר / ציבורי',
-  'File on record': 'קובץ ברשומה',
   '1 credential listed': 'הסמכה אחת ברשימה',
   '{count} credentials listed': '{count} הסמכות ברשימה',
   'No certificates yet.': 'אין עדיין תעודות.',
