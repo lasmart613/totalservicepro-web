@@ -24,7 +24,7 @@ import {
   credentialObjectPath,
   credentialStorageCleanup,
   CREDENTIAL_FILE_PROBE_LIMIT,
-  CREDENTIAL_PUBLIC_FILE_LIMIT,
+  CREDENTIAL_PRIVATE_FILE_LIMIT,
   credentialFileClientIp,
   credentialFileRateBucket,
   credentialRateLimited,
@@ -285,7 +285,7 @@ test('uploads are limited to 20 in 10 minutes', () => {
   assert.deepEqual(windows.get('fresh'), [now - 1000]);
 });
 
-test('public file limits are per IP and probes do not spend that budget', () => {
+test('file reads use a private bucket and a per-IP probe bucket', () => {
   const now = 2_000_000;
   const header = (values: Record<string, string | null>) => (name: string) => values[name] ?? null;
   assert.equal(
@@ -296,42 +296,41 @@ test('public file limits are per IP and probes do not spend that budget', () => 
   assert.equal(credentialFileClientIp(header({})), 'unknown');
   assert.equal(credentialFileClientIp(header({ 'x-nf-client-connection-ip': '  ', 'x-forwarded-for': '  ' })), 'unknown');
 
-  const ipA = credentialFileRateBucket({ allowed: true, privateEntitled: false, callerId: null, clientIp: '203.0.113.9' });
-  const ipB = credentialFileRateBucket({ allowed: true, privateEntitled: false, callerId: null, clientIp: '198.51.100.2' });
-  const probe = credentialFileRateBucket({ allowed: false, privateEntitled: false, callerId: null, clientIp: '203.0.113.9' });
+  const probeA = credentialFileRateBucket({ allowed: false, callerId: null, clientIp: '203.0.113.9' });
+  const probeB = credentialFileRateBucket({ allowed: false, callerId: null, clientIp: '198.51.100.2' });
   const member = credentialFileRateBucket({
     allowed: true,
-    privateEntitled: true,
     callerId: 'aaaaaaaa-0000-0000-0000-000000000032',
     clientIp: '203.0.113.9',
   });
-  assert.equal(ipA.bucket, 'public');
-  assert.equal(ipA.limit, CREDENTIAL_PUBLIC_FILE_LIMIT);
-  assert.notEqual(ipA.key, ipB.key);
-  assert.notEqual(ipA.key, probe.key);
+  const unsigned = credentialFileRateBucket({
+    allowed: true,
+    callerId: null,
+    clientIp: '203.0.113.9',
+  });
+  assert.equal(probeA.bucket, 'probe');
+  assert.equal(probeA.limit, CREDENTIAL_FILE_PROBE_LIMIT);
+  assert.notEqual(probeA.key, probeB.key);
   assert.equal(member.bucket, 'private');
-  assert.equal(member.limit, 20);
+  assert.equal(member.limit, CREDENTIAL_PRIVATE_FILE_LIMIT);
+  assert.notEqual(member.key, probeA.key);
+  assert.equal(unsigned.bucket, 'probe');
 
   let probes: number[] = [];
   for (let i = 0; i < CREDENTIAL_FILE_PROBE_LIMIT; i += 1) {
-    const next = credentialRateLimited(probes, now, probe.limit);
+    const next = credentialRateLimited(probes, now, probeA.limit);
     assert.equal(next.limited, false);
     probes = next.stamps;
   }
-  assert.equal(credentialRateLimited(probes, now, probe.limit).limited, true);
-  assert.equal(credentialRateLimited([], now, ipA.limit).limited, false);
-  let readsA: number[] = [];
-  for (let i = 0; i < CREDENTIAL_PUBLIC_FILE_LIMIT; i += 1) {
-    const next = credentialRateLimited(readsA, now, ipA.limit);
-    assert.equal(next.limited, false);
-    readsA = next.stamps;
-  }
-  assert.equal(credentialRateLimited(readsA, now, ipA.limit).limited, true);
-  assert.equal(credentialRateLimited([], now, ipB.limit).limited, false);
+  assert.equal(credentialRateLimited(probes, now, probeA.limit).limited, true);
+  assert.equal(credentialRateLimited([], now, member.limit).limited, false);
   const route = readFileSync(join(here, '../app/api/provider-credentials/file/route.ts'), 'utf8');
   const lib = readFileSync(join(here, './provider-credentials.ts'), 'utf8');
   assert.match(lib, /x-nf-client-connection-ip/);
+  assert.doesNotMatch(lib, /CREDENTIAL_PUBLIC_FILE_LIMIT/);
+  assert.doesNotMatch(lib, /bucket: 'public'/);
   assert.match(route, /credentialFileClientIp/);
+  assert.doesNotMatch(route, /public: new Map/);
   assert.match(route, /Content-Security-Policy': 'sandbox'/);
   assert.match(route, /Retry-After/);
   assert.match(route, /Too many requests, try again in a few minutes/);
@@ -499,6 +498,23 @@ test('the panel uploads on the server, signs for 5 minutes, and does not toast r
   assert.doesNotMatch(company, /isServiceCompany\(userRole, org\?\.type\) && \(isAdmin\(userRole\) \|\| userRole === 'owner'\)/);
   assert.match(profile, /isServiceOrgType/);
   assert.match(profile, /userId && serviceOrg/);
+  assert.match(profile, /CredentialEntries/);
+  assert.match(profile, /ProviderCredentialsPanel/);
+  assert.match(company, /CredentialEntries/);
+  assert.match(company, /ProviderCredentialsPanel/);
+  const directory = readFileSync(join(here, '../app/directory/[id]/page.tsx'), 'utf8');
+  assert.match(directory, /CredentialEntries/);
+  assert.match(directory, /PublicCredentials/);
+  const entries = readFileSync(join(here, '../components/CredentialEntries.tsx'), 'utf8');
+  assert.match(entries, /PROVIDER_CREDENTIALS_ENTRIES_RPC/);
+  assert.match(entries, /\.rpc\(PROVIDER_CREDENTIALS_ENTRIES_RPC/);
+  assert.match(entries, /projectPublicCredentials/);
+  assert.doesNotMatch(entries, /from\('provider_credentials'\)/);
+  assert.doesNotMatch(entries, /provider_credentials_public/);
+  assert.doesNotMatch(entries, /credential_number/);
+  assert.doesNotMatch(entries, /image_path/);
+  assert.doesNotMatch(entries, /fileOnRecord|viewFile|\/api\/provider-credentials\/file/);
+  assert.match(readFileSync(join(here, './provider-credentials.ts'), 'utf8'), /provider_credentials_entries/);
   assert.match(list, /key=\{item\.id\}/);
   assert.doesNotMatch(list, /credential_number/);
   assert.doesNotMatch(list, /fileOnRecord/);

@@ -14,6 +14,7 @@
  */
 
 export const PROVIDER_CREDENTIALS_PUBLIC_RPC = 'provider_credentials_public';
+export const PROVIDER_CREDENTIALS_ENTRIES_RPC = 'provider_credentials_entries';
 export const PROVIDER_CREDENTIAL_COUNTS_RPC = 'provider_credential_public_counts';
 
 export const CREDENTIAL_BUCKET = 'provider-credentials';
@@ -21,7 +22,6 @@ export const CREDENTIAL_FILE_MAX_BYTES = 5 * 1024 * 1024;
 export const CREDENTIAL_SIGNED_URL_SECONDS = 300;
 export const CREDENTIAL_UPLOAD_LIMIT = 20;
 export const CREDENTIAL_UPLOAD_WINDOW_MS = 10 * 60 * 1000;
-export const CREDENTIAL_PUBLIC_FILE_LIMIT = 120;
 export const CREDENTIAL_PRIVATE_FILE_LIMIT = 20;
 export const CREDENTIAL_FILE_PROBE_LIMIT = 20;
 
@@ -450,23 +450,20 @@ export function credentialFileClientIp(get: (name: string) => string | null): st
   return first || 'unknown';
 }
 
-export type CredentialFileBucket = 'public' | 'private' | 'probe';
+export type CredentialFileBucket = 'private' | 'probe';
 
-/** Separate counters. A 404 probe must not spend the public-read budget. */
+/** Allowed reads are per signed-in caller. A 404 probe is per IP and does not spend that budget. */
 export function credentialFileRateBucket(input: {
   allowed: boolean;
-  privateEntitled: boolean;
   callerId: string | null;
   clientIp: string;
 }): { bucket: CredentialFileBucket; key: string; limit: number } {
+  const caller = (input.callerId || '').trim();
+  if (input.allowed && caller) {
+    return { bucket: 'private', key: `private:${caller}`, limit: CREDENTIAL_PRIVATE_FILE_LIMIT };
+  }
   const ip = input.clientIp.trim() || 'unknown';
-  if (!input.allowed) {
-    return { bucket: 'probe', key: `probe:${ip}`, limit: CREDENTIAL_FILE_PROBE_LIMIT };
-  }
-  if (input.privateEntitled && input.callerId) {
-    return { bucket: 'private', key: `private:${input.callerId}`, limit: CREDENTIAL_PRIVATE_FILE_LIMIT };
-  }
-  return { bucket: 'public', key: `public:${ip}`, limit: CREDENTIAL_PUBLIC_FILE_LIMIT };
+  return { bucket: 'probe', key: `probe:${ip}`, limit: CREDENTIAL_FILE_PROBE_LIMIT };
 }
 
 /** Drop windows whose stamps are all outside the limit, so the map cannot grow forever. */

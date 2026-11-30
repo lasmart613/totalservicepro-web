@@ -18,17 +18,16 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const PRIVATE = { 'Cache-Control': 'private, no-store' };
 
 /**
- * Best effort, and only for this server instance. Public reads, private
- * reads, and 404 probes each have their own map. Expired keys are removed
- * so a map cannot grow without bound. Another instance does not see these stamps.
+ * Best effort, and only for this server instance. Allowed reads and 404
+ * probes each have their own map. Expired keys are removed so a map cannot
+ * grow without bound. Another instance does not see these stamps.
  */
 const fileBuckets = {
-  public: new Map<string, number[]>(),
   private: new Map<string, number[]>(),
   probe: new Map<string, number[]>(),
 };
 
-function chargeFileRead(bucket: 'public' | 'private' | 'probe', key: string, limit: number): boolean {
+function chargeFileRead(bucket: 'private' | 'probe', key: string, limit: number): boolean {
   const windows = fileBuckets[bucket];
   const now = Date.now();
   pruneCredentialUploadWindows(windows, now);
@@ -82,7 +81,7 @@ export async function GET(req: NextRequest) {
   const clientIp = credentialFileClientIp((name) => req.headers.get(name));
   const id = (req.nextUrl.searchParams.get('id') || '').trim().toLowerCase();
   if (!UUID_RE.test(id)) {
-    const probe = credentialFileRateBucket({ allowed: false, privateEntitled: false, callerId: null, clientIp });
+    const probe = credentialFileRateBucket({ allowed: false, callerId: null, clientIp });
     if (chargeFileRead(probe.bucket, probe.key, probe.limit)) return tooMany();
     return json({ error: 'Not found' }, 404);
   }
@@ -101,7 +100,7 @@ export async function GET(req: NextRequest) {
   }
   const row = rowRes.data;
   if (!row || typeof row.image_path !== 'string' || !row.image_path) {
-    const probe = credentialFileRateBucket({ allowed: false, privateEntitled: false, callerId: caller, clientIp });
+    const probe = credentialFileRateBucket({ allowed: false, callerId: caller, clientIp });
     if (chargeFileRead(probe.bucket, probe.key, probe.limit)) return tooMany();
     return json({ error: 'Not found' }, 404);
   }
@@ -128,8 +127,7 @@ export async function GET(req: NextRequest) {
     callerIsMember,
     subjectUserId: typeof row.user_id === 'string' ? row.user_id : null,
   });
-  const privateEntitled = allowed;
-  const budget = credentialFileRateBucket({ allowed, privateEntitled, callerId: caller, clientIp });
+  const budget = credentialFileRateBucket({ allowed, callerId: caller, clientIp });
   if (chargeFileRead(budget.bucket, budget.key, budget.limit)) return tooMany();
   if (!allowed) return json({ error: 'Not found' }, 404);
 

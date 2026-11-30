@@ -11,6 +11,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { Header } from '@/components/Header';
 import { OrgRatingBadge } from '@/components/directory/OrgRatingBadge';
+import { CredentialEntries } from '@/components/CredentialEntries';
 import { PublicCredentials } from '@/components/PublicCredentials';
 import { PublicLink, useT } from '@/lib/fa/locale';
 import { getSupabaseClient } from '@/lib/supabase/client';
@@ -55,6 +56,8 @@ export default function DirectoryOrgProfile() {
   const [missing, setMissing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [signedIn, setSignedIn] = useState(false);
+  const [viewerOrgId, setViewerOrgId] = useState<number | null>(null);
+  const [viewerReady, setViewerReady] = useState(false);
   const [jobs, setJobs] = useState<EligibleJob[]>([]);
   const [canReply, setCanReply] = useState(false);
   const [jobKey, setJobKey] = useState('');
@@ -70,9 +73,25 @@ export default function DirectoryOrgProfile() {
     const token = data.session?.access_token;
     if (!token) {
       setSignedIn(false);
+      setViewerOrgId(null);
+      setViewerReady(true);
       return;
     }
     setSignedIn(true);
+    const { data: userData } = await supabase.auth.getUser();
+    const viewerId = userData.user?.id;
+    if (viewerId) {
+      const { data: prof } = await supabase
+        .from('user_profiles')
+        .select('organization_id')
+        .eq('id', viewerId)
+        .maybeSingle();
+      const orgId = Number(prof?.organization_id);
+      setViewerOrgId(Number.isInteger(orgId) && orgId > 0 ? orgId : null);
+    } else {
+      setViewerOrgId(null);
+    }
+    setViewerReady(true);
     const res = await fetch(`/api/reviews/context?serviceOrgId=${encodeURIComponent(id)}`, {
       headers: { Authorization: `Bearer ${token}` },
       cache: 'no-store',
@@ -227,6 +246,12 @@ export default function DirectoryOrgProfile() {
             ) : null}
 
             <PublicCredentials items={credentials} />
+            {viewerReady && signedIn && viewerOrgId !== Number(id) ? (
+              <CredentialEntries
+                organizationId={Number(id)}
+                omitIds={credentials.map((item) => item.id)}
+              />
+            ) : null}
 
             <section className="mt-8" aria-labelledby="rate-heading">
               <h2 id="rate-heading" className="text-lg font-extrabold mb-2">{t('Rate this company')}</h2>

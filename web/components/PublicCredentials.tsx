@@ -25,12 +25,18 @@ export function CredentialCountBadge({ count }: { count?: number | null }) {
  * Public directory list. id is the credential row id so two rows with the
  * same name do not share a React key. It is not the credential number.
  */
-export function PublicCredentials({ items }: { items: PublicCredential[] }) {
+export function PublicCredentials({
+  items,
+  headingId = 'credentials-heading',
+}: {
+  items: PublicCredential[];
+  headingId?: string;
+}) {
   const t = useT();
   if (items.length === 0) return null;
   return (
-    <section className="mt-8" aria-labelledby="credentials-heading">
-      <h2 id="credentials-heading" className="text-lg font-extrabold mb-3">
+    <section className="mt-8" aria-labelledby={headingId}>
+      <h2 id={headingId} className="text-lg font-extrabold mb-3">
         {t(CREDENTIAL_COPY.publicHeading)}
       </h2>
       <ul className="space-y-2">

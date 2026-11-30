@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { AccountSecurity } from '@/components/AccountSecurity';
+import { CredentialEntries } from '@/components/CredentialEntries';
 import { ProviderCredentialsPanel } from '@/components/ProviderCredentialsPanel';
 import { Header } from '@/components/Header';
 import { getSupabaseClient } from '@/lib/supabase/client';
@@ -350,10 +351,15 @@ export default function Profile() {
           {saving ? t('Loading…') : t('Save')}
         </button>
         {userId && serviceOrg ? (
-          <ProviderCredentialsPanel
-            organizationId={Number(profile.organization_id) > 0 ? Number(profile.organization_id) : null}
-            userId={userId}
-          />
+          <>
+            <ProviderCredentialsPanel
+              organizationId={Number(profile.organization_id) > 0 ? Number(profile.organization_id) : null}
+              userId={userId}
+            />
+            {Number(profile.organization_id) > 0 ? (
+              <CredentialEntries organizationId={Number(profile.organization_id)} />
+            ) : null}
+          </>
         ) : null}
         <p className="text-xs text-center mt-4 text-[var(--text3)]">
           Changes sync across web and Android apps.
