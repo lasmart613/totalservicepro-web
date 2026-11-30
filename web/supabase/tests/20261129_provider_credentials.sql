@@ -44,6 +44,13 @@ CREATE TABLE public.organization_memberships (
   role text
 );
 
+CREATE TABLE public.organization_customers (
+  id bigserial PRIMARY KEY,
+  service_organization_id bigint NOT NULL REFERENCES public.organizations (id),
+  customer_organization_id bigint NOT NULL REFERENCES public.organizations (id),
+  UNIQUE (service_organization_id, customer_organization_id)
+);
+
 CREATE TABLE public.user_profiles (
   id uuid PRIMARY KEY,
   role text,
@@ -190,7 +197,8 @@ INSERT INTO public.organizations (id, name, type, list_in_directory, is_active) 
   (88032, 'Other Shop', 'service_company', true, true),
   (88033, 'Hidden Shop', 'service_company', false, true),
   (88034, 'Clinic', 'customer', true, true),
-  (88035, 'Legacy Service', 'service', true, true);
+  (88035, 'Legacy Service', 'service', true, true),
+  (88036, 'Client Clinic', 'customer', true, true);
 
 -- owner of 88031, tech of 88031, other-org owner, platform admin, second tech
 INSERT INTO public.user_profiles (id, role, organization_id) VALUES
@@ -198,18 +206,23 @@ INSERT INTO public.user_profiles (id, role, organization_id) VALUES
   ('aaaaaaaa-0000-0000-0000-000000000032', 'fse', 88031),
   ('aaaaaaaa-0000-0000-0000-000000000033', 'fse', 88031),
   ('bbbbbbbb-0000-0000-0000-000000000031', 'owner', 88032),
-  ('cccccccc-0000-0000-0000-000000000031', 'admin', NULL);
+  ('cccccccc-0000-0000-0000-000000000031', 'admin', NULL),
+  ('eeeeeeee-0000-0000-0000-000000000031', 'owner', 88036);
 
 INSERT INTO public.organization_memberships (user_id, organization_id, role) VALUES
   ('aaaaaaaa-0000-0000-0000-000000000031', 88031, 'owner'),
   ('aaaaaaaa-0000-0000-0000-000000000032', 88031, 'fse'),
   ('aaaaaaaa-0000-0000-0000-000000000033', 88031, 'fse'),
-  ('bbbbbbbb-0000-0000-0000-000000000031', 88032, 'owner');
+  ('bbbbbbbb-0000-0000-0000-000000000031', 88032, 'owner'),
+  ('eeeeeeee-0000-0000-0000-000000000031', 88036, 'owner');
+
+INSERT INTO public.organization_customers (service_organization_id, customer_organization_id)
+VALUES (88031, 88036);
 
 GRANT USAGE ON SCHEMA public, auth, storage TO supabase_storage_admin;
 GRANT CREATE ON SCHEMA public TO supabase_storage_admin;
 GRANT SELECT, REFERENCES ON public.organizations TO supabase_storage_admin;
-GRANT SELECT ON public.organization_memberships, public.user_profiles TO supabase_storage_admin;
+GRANT SELECT ON public.organization_memberships, public.organization_customers, public.user_profiles TO supabase_storage_admin;
 GRANT EXECUTE ON FUNCTION auth.uid() TO supabase_storage_admin;
 GRANT EXECUTE ON FUNCTION storage.foldername(text) TO supabase_storage_admin;
 
@@ -279,7 +292,7 @@ INSERT INTO proof (label, ok) VALUES
   ('logos bucket untouched', (SELECT public = true AND file_size_limit IS NULL FROM storage.buckets WHERE id = 'logos')),
   ('anon has no table grant', NOT has_table_privilege('anon', 'public.provider_credentials', 'SELECT')),
   ('public function columns', (
-    SELECT array_agg(p.proargnames[i] ORDER BY i) = ARRAY['id','name','issuer','type','expires_on','expired']::text[]
+    SELECT array_agg(p.proargnames[i] ORDER BY i) = ARRAY['id','name','issuer','type','expires_on','expired','credential_number','file_available']::text[]
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
     CROSS JOIN generate_subscripts(p.proargmodes, 1) AS i
@@ -287,8 +300,8 @@ INSERT INTO proof (label, ok) VALUES
       AND p.proname = 'provider_credentials_public'
       AND p.proargmodes[i] = 't'
   )),
-  ('public function body hides the number', position('credential_number' in pg_get_functiondef('public.provider_credentials_public(bigint)'::regprocedure)) = 0),
-  ('public function body hides the image', position('image_path' in pg_get_functiondef('public.provider_credentials_public(bigint)'::regprocedure)) = 0),
+  ('public function returns the number only with the row', position('credential_number' in pg_get_functiondef('public.provider_credentials_public(bigint)'::regprocedure)) > 0),
+  ('public function does not return the image path as a column', position('c.image_path,' in pg_get_functiondef('public.provider_credentials_public(bigint)'::regprocedure)) = 0),
   ('counts function hides the number', position('credential_number' in pg_get_functiondef('public.provider_credential_public_counts(bigint[])'::regprocedure)) = 0);
 
 -- Writes.
@@ -297,7 +310,7 @@ SELECT 'owner inserts org credential',
   pg_temp.do_as(
     'aaaaaaaa-0000-0000-0000-000000000031',
     $q$INSERT INTO public.provider_credentials
-      (id, organization_id, user_id, type, name, issuer, credential_number, issued_on, expires_on, image_path, show_on_public_profile, created_by)
+      (id, organization_id, user_id, type, name, issuer, credential_number, issued_on, expires_on, image_path, visible_to_public, created_by)
       VALUES (
         '11111111-1111-1111-1111-111111111111', 88031, NULL, 'certificate', 'Laser safety', 'Board', 'SECRET-77',
         DATE '2020-01-01', DATE '2999-06-01',
@@ -311,7 +324,7 @@ SELECT 'tech inserts own license',
   pg_temp.do_as(
     'aaaaaaaa-0000-0000-0000-000000000032',
     $q$INSERT INTO public.provider_credentials
-      (id, organization_id, user_id, type, name, issuer, credential_number, issued_on, expires_on, show_on_public_profile, created_by)
+      (id, organization_id, user_id, type, name, issuer, credential_number, issued_on, expires_on, visible_to_public, created_by)
       VALUES (
         '22222222-2222-2222-2222-222222222222', 88031, 'aaaaaaaa-0000-0000-0000-000000000032', 'license', 'State license', 'State', 'SECRET-TECH',
         DATE '2024-01-01', CURRENT_DATE - 1, true,
@@ -408,15 +421,15 @@ SELECT 'owner inserts a hidden credential',
   pg_temp.do_as(
     'aaaaaaaa-0000-0000-0000-000000000031',
     $q$INSERT INTO public.provider_credentials
-      (id, organization_id, type, name, credential_number, show_on_public_profile, created_by)
+      (id, organization_id, type, name, credential_number, visible_to_team, visible_to_customers, visible_to_public, created_by)
       VALUES (
-        '33333333-3333-3333-3333-333333333333', 88031, 'credential', 'Private note', 'SECRET-HIDE', false,
+        '33333333-3333-3333-3333-333333333333', 88031, 'credential', 'Private note', 'SECRET-HIDE', false, false, false,
         'aaaaaaaa-0000-0000-0000-000000000031'
       )$q$
   ) = 'ok:1';
 
 INSERT INTO public.provider_credentials
-  (id, organization_id, type, name, credential_number, show_on_public_profile, created_by)
+  (id, organization_id, type, name, credential_number, visible_to_public, created_by)
 VALUES
   ('44444444-4444-4444-4444-444444444444', 88033, 'certificate', 'Unlisted cert', 'SECRET-UNLISTED', true,
    'aaaaaaaa-0000-0000-0000-000000000031'),
@@ -426,10 +439,10 @@ VALUES
    'aaaaaaaa-0000-0000-0000-000000000031');
 
 INSERT INTO proof (label, ok) VALUES
-  ('member sees both private rows', pg_temp.count_as('aaaaaaaa-0000-0000-0000-000000000032') = 3),
-  ('other org sees none of these', pg_temp.count_as('bbbbbbbb-0000-0000-0000-000000000031') = 0),
+  ('member sees the public rows but not the hidden one', pg_temp.count_as('aaaaaaaa-0000-0000-0000-000000000032') = 5),
+  ('other org sees only public rows', pg_temp.count_as('bbbbbbbb-0000-0000-0000-000000000031') = 5),
   ('platform admin sees the rows', pg_temp.count_as('cccccccc-0000-0000-0000-000000000031') = 6),
-  ('stranger with no profile sees none', pg_temp.count_as('dddddddd-0000-0000-0000-000000000099') = 0);
+  ('stranger sees only public rows', pg_temp.count_as('dddddddd-0000-0000-0000-000000000099') = 5);
 
 INSERT INTO proof (label, ok)
 SELECT 'anon cannot select the table',
@@ -474,8 +487,8 @@ BEGIN
 END $$;
 
 INSERT INTO proof (label, ok) VALUES
-  ('public count is 2', (
-    SELECT public_count = 2 FROM public.provider_credential_public_counts(ARRAY[88031]::bigint[])
+  ('public verified count omits the expired license', (
+    SELECT public_count = 1 FROM public.provider_credential_public_counts(ARRAY[88031]::bigint[])
   )),
   ('unlisted org has no public count', (
     SELECT count(*) = 0 FROM public.provider_credential_public_counts(ARRAY[88033]::bigint[])
@@ -497,7 +510,7 @@ SELECT 'owner can attach a member tech',
   pg_temp.do_as(
     'aaaaaaaa-0000-0000-0000-000000000031',
     $q$INSERT INTO public.provider_credentials
-      (id, organization_id, user_id, type, name, show_on_public_profile, created_by)
+      (id, organization_id, user_id, type, name, visible_to_public, created_by)
       VALUES (
         '77777777-7777-7777-7777-777777777777',
         88031,
@@ -508,6 +521,74 @@ SELECT 'owner can attach a member tech',
         'aaaaaaaa-0000-0000-0000-000000000031'
       )$q$
   ) = 'ok:1';
+
+-- Visibility matrix. organization_customers links 88031 to client clinic 88036.
+INSERT INTO proof (label, ok)
+SELECT 'owner inserts the four visibility rows',
+  pg_temp.do_as(
+    'aaaaaaaa-0000-0000-0000-000000000031',
+    $q$INSERT INTO public.provider_credentials
+      (id, organization_id, type, name, credential_number, visible_to_team, visible_to_customers, visible_to_public, created_by)
+      VALUES
+      ('88880000-0000-4000-8000-000000000001', 88031, 'credential', 'Team only', 'SECRET-TEAM', true, false, false, 'aaaaaaaa-0000-0000-0000-000000000031'),
+      ('88880000-0000-4000-8000-000000000002', 88031, 'credential', 'Customer only', 'SECRET-CUST', false, true, false, 'aaaaaaaa-0000-0000-0000-000000000031'),
+      ('88880000-0000-4000-8000-000000000003', 88031, 'credential', 'Public only', 'SECRET-PUB', false, false, true, 'aaaaaaaa-0000-0000-0000-000000000031'),
+      ('88880000-0000-4000-8000-000000000004', 88031, 'credential', 'Nobody else', 'SECRET-NONE', false, false, false, 'aaaaaaaa-0000-0000-0000-000000000031')$q$
+  ) = 'ok:4';
+
+CREATE FUNCTION pg_temp.sees(uid text, cred uuid) RETURNS boolean
+LANGUAGE plpgsql AS $$
+DECLARE
+  n int := 0;
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', uid, true);
+  BEGIN
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    SELECT count(*) INTO n FROM public.provider_credentials WHERE id = cred;
+    EXECUTE 'RESET ROLE';
+    RETURN n = 1;
+  EXCEPTION WHEN OTHERS THEN
+    EXECUTE 'RESET ROLE';
+    RETURN false;
+  END;
+END $$;
+
+INSERT INTO proof (label, ok) VALUES
+  ('team member sees team-only', pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000001')),
+  ('team member does not see customer-only', NOT pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000002')),
+  ('team member sees public-only', pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000003')),
+  ('team member does not see a hidden row', NOT pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000004')),
+  ('customer sees customer-only', pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000002')),
+  ('customer does not see team-only', NOT pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000001')),
+  ('customer sees public-only', pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000003')),
+  ('customer does not see a hidden row', NOT pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000004')),
+  ('unrelated user sees public-only', pg_temp.sees('dddddddd-0000-0000-0000-000000000099', '88880000-0000-4000-8000-000000000003')),
+  ('unrelated user does not see team-only', NOT pg_temp.sees('dddddddd-0000-0000-0000-000000000099', '88880000-0000-4000-8000-000000000001')),
+  ('unrelated user does not see customer-only', NOT pg_temp.sees('dddddddd-0000-0000-0000-000000000099', '88880000-0000-4000-8000-000000000002')),
+  ('unrelated user does not see a hidden row', NOT pg_temp.sees('dddddddd-0000-0000-0000-000000000099', '88880000-0000-4000-8000-000000000004')),
+  ('owner sees the hidden row', pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000004'));
+
+DO $$
+DECLARE
+  blob text;
+BEGIN
+  EXECUTE 'SET LOCAL ROLE anon';
+  SELECT string_agg(name || '|' || coalesce(credential_number, ''), ',') INTO blob
+  FROM public.provider_credentials_public(88031);
+  EXECUTE 'RESET ROLE';
+  IF position('Public only' in coalesce(blob, '')) = 0 THEN
+    RAISE EXCEPTION 'anon missed the public-only row: %', blob;
+  END IF;
+  IF position('Team only' in coalesce(blob, '')) > 0
+     OR position('Customer only' in coalesce(blob, '')) > 0
+     OR position('Nobody else' in coalesce(blob, '')) > 0
+     OR position('SECRET-TEAM' in coalesce(blob, '')) > 0 THEN
+    RAISE EXCEPTION 'anon saw a non-public credential: %', blob;
+  END IF;
+  IF position('SECRET-PUB' in coalesce(blob, '')) = 0 THEN
+    RAISE EXCEPTION 'anon public row omitted the number: %', blob;
+  END IF;
+END $$;
 
 -- Storage. Objects are seeded as the superuser. Authenticated members have
 -- no INSERT or UPDATE policy, so a direct write is refused.

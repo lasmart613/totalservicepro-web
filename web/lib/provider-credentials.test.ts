@@ -19,6 +19,7 @@ import {
   CREDENTIAL_SIGNED_URL_SECONDS,
   credentialExpiryWhen,
   credentialFileUploadAllowed,
+  credentialFileVisible,
   credentialIsExpired,
   credentialObjectPath,
   credentialStorageCleanup,
@@ -57,7 +58,9 @@ test('validation requires a name and keeps expires on or after issued', () => {
     credentialNumber: ' A-1 ',
     issuedOn: '2020-01-01',
     expiresOn: '2028-03-15',
-    showOnPublicProfile: false,
+    visibleToTeam: false,
+    visibleToCustomers: true,
+    visibleToPublic: false,
   });
   assert.deepEqual(good, {
     ok: true,
@@ -68,14 +71,16 @@ test('validation requires a name and keeps expires on or after issued', () => {
       credentialNumber: 'A-1',
       issuedOn: '2020-01-01',
       expiresOn: '2028-03-15',
-      showOnPublicProfile: false,
+      visibleToTeam: false,
+      visibleToCustomers: true,
+      visibleToPublic: false,
     },
   });
   assert.equal(validateCredential({ type: 'nope', name: 'X' }).ok, false);
   assert.equal(validateCredential({ type: 'credential', name: 'X', expiresOn: '2026-02-31' }).ok, false);
 });
 
-test('public projection never includes the number or the image', () => {
+test('public projection includes the number and a file flag, not the path', () => {
   const now = new Date('2026-11-29T12:00:00Z');
   const projected = projectPublicCredential(
     {
@@ -99,13 +104,14 @@ test('public projection never includes the number or the image', () => {
     type: 'certificate',
     expires_on: '2028-03-01',
     expired: false,
+    credential_number: SECRET,
+    file_available: true,
   });
   const json = JSON.stringify(projected);
-  assert.equal(json.includes(SECRET), false);
+  assert.equal(json.includes(SECRET), true);
   assert.equal(json.includes(IMAGE), false);
-  assert.equal(json.includes('credential_number'), false);
-  assert.equal(json.includes('image'), false);
-  assert.deepEqual(Object.keys(projected ?? {}).sort(), ['expired', 'expires_on', 'id', 'issuer', 'name', 'type']);
+  assert.equal(json.includes('image_path'), false);
+  assert.deepEqual(Object.keys(projected ?? {}).sort(), ['credential_number', 'expired', 'expires_on', 'file_available', 'id', 'issuer', 'name', 'type']);
   assert.equal(projectPublicCredential({ name: 'Laser safety', type: 'certificate' }, now), null);
 
   const list = projectPublicCredentials(
@@ -123,7 +129,9 @@ test('public projection never includes the number or the image', () => {
   assert.equal(list[0].id, PUBLIC_ID);
   assert.notEqual(list[0].id, list[1].id);
   assert.equal(list[2].expires_on, null);
-  assert.equal(JSON.stringify(list).includes(SECRET), false);
+  assert.equal(JSON.stringify(list).includes(SECRET), true);
+  assert.equal(JSON.stringify(list).includes(IMAGE), false);
+  assert.equal(list[0].file_available, true);
   assert.equal(projectPublicCredentials({ credential_number: SECRET }).length, 0);
 });
 
@@ -196,9 +204,10 @@ test('000979 migration is one psql -1 script and the public function omits the n
     migration.indexOf('FUNCTION public.provider_credentials_public'),
     migration.indexOf('COMMENT ON FUNCTION public.provider_credentials_public')
   );
-  assert.doesNotMatch(pub, /credential_number/);
-  assert.doesNotMatch(pub, /image_path/);
-  assert.match(pub, /show_on_public_profile IS TRUE/);
+  assert.match(pub, /credential_number/);
+  assert.match(pub, /image_path IS NOT NULL/);
+  assert.doesNotMatch(pub, /c\.image_path,/);
+  assert.match(pub, /visible_to_public IS TRUE/);
   assert.match(pub, /SET search_path = ''/);
   const counts = migration.slice(
     migration.indexOf('FUNCTION public.provider_credential_public_counts'),
@@ -283,6 +292,35 @@ test('a replace keeps the old file until the row write succeeds', () => {
     credentialStorageCleanup({ previousPath: previous, nextPath: previous, uploadedPath: null, saved: true }),
     []
   );
+});
+
+test('file visibility follows team, customer, and public flags', () => {
+  const base = {
+    callerId: 'aaaaaaaa-0000-0000-0000-000000000099',
+    callerIsPlatformAdmin: false,
+    callerIsOrgAdmin: false,
+    callerIsMember: false,
+    callerIsCustomer: false,
+    subjectUserId: null,
+    visibleToTeam: false,
+    visibleToCustomers: false,
+    visibleToPublic: false,
+  };
+  assert.equal(credentialFileVisible({ ...base, visibleToTeam: true }), false);
+  assert.equal(credentialFileVisible({ ...base, callerIsMember: true, visibleToTeam: true }), true);
+  assert.equal(credentialFileVisible({ ...base, callerIsCustomer: true, visibleToCustomers: true }), true);
+  assert.equal(credentialFileVisible({ ...base, callerId: null, visibleToPublic: true }), true);
+  assert.equal(credentialFileVisible({ ...base, callerIsOrgAdmin: true }), true);
+  assert.equal(
+    credentialFileVisible({
+      ...base,
+      callerId: 'aaaaaaaa-0000-0000-0000-000000000032',
+      callerIsMember: true,
+      subjectUserId: 'aaaaaaaa-0000-0000-0000-000000000032',
+    }),
+    true
+  );
+  assert.equal(credentialFileVisible(base), false);
 });
 
 test('upload permission requires an active member and a writer', () => {

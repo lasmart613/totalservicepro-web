@@ -2,7 +2,13 @@
 --
 -- One row is either the organization's (user_id is null) or one tech's
 -- (user_id set). name is required. expires_on must be on or after issued_on
--- when both are set. show_on_public_profile defaults to true.
+-- when both are set. Each row has three independent visibility flags, all
+-- defaulting to true: visible_to_team, visible_to_customers, visible_to_public.
+-- Customers are organizations linked in public.organization_customers
+-- (service_organization_id = this shop, customer_organization_id = the clinic).
+-- A person is a customer when they have a membership on that customer org.
+-- Owners, company_admin, and admin of the provider org always see the row.
+-- The tech named by user_id always sees their own row. Platform admin reads.
 --
 -- Writes: an owner / company_admin / admin membership of that org, or the
 -- tech named by user_id when they are a member. user_id, when set, must be
@@ -14,11 +20,13 @@
 --
 -- Anon has no table privilege. Public reads go through
 -- provider_credentials_public (empty search_path), which returns only rows
--- with show_on_public_profile for a listed, active service company
--- (organizations.type service_company or service), and only id, name,
--- issuer, type, expires_on, and a derived expired flag. The id is in that
--- list only so a directory page can key two rows that share a name. The
--- number and the image are not in that function.
+-- with visible_to_public for a listed, active service company
+-- (organizations.type service_company or service). The public function
+-- returns id (list key only), name, issuer, type, expires_on, expired,
+-- credential_number, and file_available. The number is included only because
+-- the row is public. file_available is true when a file is stored. The
+-- image path is not returned. A signed URL is issued by the file route,
+-- which checks visibility again. The verified count omits expired rows.
 --
 -- Images live in the private bucket provider-credentials. Signed URLs only.
 -- Path is {orgId}/org/{uuid}.{ext} or {orgId}/{userUuid}/{uuid}.{ext}.
@@ -55,10 +63,11 @@ BEGIN
   END IF;
   IF to_regclass('public.organizations') IS NULL
      OR to_regclass('public.organization_memberships') IS NULL
+     OR to_regclass('public.organization_customers') IS NULL
      OR to_regclass('public.user_profiles') IS NULL
      OR to_regclass('storage.buckets') IS NULL
      OR to_regclass('storage.objects') IS NULL THEN
-    RAISE EXCEPTION '000979 drift: organizations, memberships, user_profiles, or storage is missing';
+    RAISE EXCEPTION '000979 drift: organizations, memberships, customers, user_profiles, or storage is missing';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon')
      OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated')
@@ -80,6 +89,12 @@ BEGIN
   ) OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_attribute
     WHERE attrelid = 'public.organization_memberships'::regclass AND attname = 'role' AND NOT attisdropped
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute
+    WHERE attrelid = 'public.organization_customers'::regclass AND attname = 'service_organization_id' AND NOT attisdropped
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute
+    WHERE attrelid = 'public.organization_customers'::regclass AND attname = 'customer_organization_id' AND NOT attisdropped
   ) OR NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_attribute
     WHERE attrelid = 'storage.objects'::regclass AND attname = 'owner' AND NOT attisdropped
@@ -156,7 +171,9 @@ CREATE TABLE IF NOT EXISTS public.provider_credentials (
   issued_on date,
   expires_on date,
   image_path text,
-  show_on_public_profile boolean NOT NULL DEFAULT true,
+  visible_to_team boolean NOT NULL DEFAULT true,
+  visible_to_customers boolean NOT NULL DEFAULT true,
+  visible_to_public boolean NOT NULL DEFAULT true,
   created_by uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -180,7 +197,7 @@ CREATE INDEX IF NOT EXISTS provider_credentials_user_idx
   ON public.provider_credentials (organization_id, user_id);
 CREATE INDEX IF NOT EXISTS provider_credentials_public_idx
   ON public.provider_credentials (organization_id)
-  WHERE show_on_public_profile;
+  WHERE visible_to_public;
 
 CREATE OR REPLACE FUNCTION public.provider_credential_is_org_admin(p_org bigint)
 RETURNS boolean
@@ -254,6 +271,59 @@ COMMENT ON FUNCTION public.provider_credential_subject_is_member(bigint, uuid) I
 REVOKE ALL ON FUNCTION public.provider_credential_subject_is_member(bigint, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.provider_credential_subject_is_member(bigint, uuid) TO authenticated, service_role;
 
+CREATE OR REPLACE FUNCTION public.provider_credential_is_customer(p_org bigint)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT auth.uid() IS NOT NULL
+    AND p_org IS NOT NULL
+    AND EXISTS (
+      SELECT 1
+      FROM public.organization_customers oc
+      WHERE oc.service_organization_id = p_org
+        AND public.auth_member_of_org(oc.customer_organization_id)
+    );
+$$;
+
+COMMENT ON FUNCTION public.provider_credential_is_customer(bigint) IS
+  '000979: auth.uid() belongs to a customer org linked in organization_customers for this service company.';
+
+REVOKE ALL ON FUNCTION public.provider_credential_is_customer(bigint) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.provider_credential_is_customer(bigint) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.provider_credential_visible(
+  p_org bigint,
+  p_user uuid,
+  p_team boolean,
+  p_customers boolean,
+  p_public boolean
+) RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT public.provider_credential_is_platform_admin()
+    OR public.provider_credential_is_org_admin(p_org)
+    OR (
+      p_user IS NOT NULL
+      AND p_user = auth.uid()
+      AND public.auth_member_of_org(p_org) IS TRUE
+    )
+    OR (p_team IS TRUE AND public.auth_member_of_org(p_org) IS TRUE)
+    OR (p_customers IS TRUE AND public.provider_credential_is_customer(p_org))
+    OR (p_public IS TRUE AND auth.uid() IS NOT NULL);
+$$;
+
+COMMENT ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean, boolean) IS
+  '000979: org admin and the named tech always see the row. Team, customers, and any signed-in reader follow the three flags. Anon uses provider_credentials_public.';
+
+REVOKE ALL ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean, boolean) TO authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.provider_credentials_before_write()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -319,8 +389,13 @@ DROP POLICY IF EXISTS provider_credentials_select ON public.provider_credentials
 CREATE POLICY provider_credentials_select ON public.provider_credentials
   FOR SELECT TO authenticated
   USING (
-    public.auth_member_of_org(organization_id)
-    OR public.provider_credential_is_platform_admin()
+    public.provider_credential_visible(
+      organization_id,
+      user_id,
+      visible_to_team,
+      visible_to_customers,
+      visible_to_public
+    )
   );
 
 DROP POLICY IF EXISTS provider_credentials_insert ON public.provider_credentials;
@@ -385,7 +460,9 @@ RETURNS TABLE (
   issuer text,
   type text,
   expires_on date,
-  expired boolean
+  expired boolean,
+  credential_number text,
+  file_available boolean
 )
 LANGUAGE sql
 STABLE
@@ -398,10 +475,12 @@ AS $$
     c.issuer,
     c.type::text,
     c.expires_on,
-    (c.expires_on IS NOT NULL AND c.expires_on < CURRENT_DATE)
+    (c.expires_on IS NOT NULL AND c.expires_on < CURRENT_DATE),
+    c.credential_number,
+    (c.image_path IS NOT NULL)
   FROM public.provider_credentials c
   WHERE c.organization_id = p_org
-    AND c.show_on_public_profile IS TRUE
+    AND c.visible_to_public IS TRUE
     AND EXISTS (
       SELECT 1
       FROM public.organizations o
@@ -415,7 +494,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION public.provider_credentials_public(bigint) IS
-  '000979: public directory fields for one listed service company. The id is only for a stable list key. Name, issuer, type, expires_on, and whether it is past. Hidden rows and other org types are omitted. The number and the image are not returned.';
+  '000979: public rows for one listed service company. id is the list key. Number is included because visible_to_public is required. file_available is a boolean, not a path.';
 
 REVOKE ALL ON FUNCTION public.provider_credentials_public(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.provider_credentials_public(bigint) TO anon, authenticated, service_role;
@@ -432,7 +511,8 @@ SET search_path = ''
 AS $$
   SELECT c.organization_id, count(*)::integer
   FROM public.provider_credentials c
-  WHERE c.show_on_public_profile IS TRUE
+  WHERE c.visible_to_public IS TRUE
+    AND (c.expires_on IS NULL OR c.expires_on >= CURRENT_DATE)
     AND p_org_ids IS NOT NULL
     AND pg_catalog.cardinality(p_org_ids) BETWEEN 1 AND 200
     AND c.organization_id = ANY (p_org_ids)
@@ -449,7 +529,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION public.provider_credential_public_counts(bigint[]) IS
-  '000979: how many public credentials a listed service company has. At most 200 ids. No names and no numbers.';
+  '000979: how many unexpired public credentials a listed service company has. At most 200 ids. No names and no numbers.';
 
 REVOKE ALL ON FUNCTION public.provider_credential_public_counts(bigint[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.provider_credential_public_counts(bigint[]) TO anon, authenticated, service_role;
@@ -486,12 +566,24 @@ BEGIN
   IF public.provider_credential_is_platform_admin() THEN
     RETURN true;
   END IF;
-  RETURN public.auth_member_of_org(org_id) IS TRUE;
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.provider_credentials c
+    WHERE c.image_path = object_name
+      AND c.organization_id = org_id
+      AND public.provider_credential_visible(
+        c.organization_id,
+        c.user_id,
+        c.visible_to_team,
+        c.visible_to_customers,
+        c.visible_to_public
+      )
+  );
 END;
 $$;
 
 COMMENT ON FUNCTION public.provider_credential_storage_readable(text) IS
-  '000979: a member of the org in the first folder, or a platform admin, may read one private object. Anon may not.';
+  '000979: a signed-in reader may read an object only when a credential row with that image_path is visible to them. Anon may not.';
 
 REVOKE ALL ON FUNCTION public.provider_credential_storage_readable(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.provider_credential_storage_readable(text) TO authenticated, service_role;

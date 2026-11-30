@@ -27,7 +27,9 @@ type Row = {
   issuedOn: string;
   expiresOn: string;
   imagePath: string | null;
-  showOnPublicProfile: boolean;
+  visibleToTeam: boolean;
+  visibleToCustomers: boolean;
+  visibleToPublic: boolean;
 };
 
 type Draft = {
@@ -38,7 +40,9 @@ type Draft = {
   credentialNumber: string;
   issuedOn: string;
   expiresOn: string;
-  showOnPublicProfile: boolean;
+  visibleToTeam: boolean;
+  visibleToCustomers: boolean;
+  visibleToPublic: boolean;
   imagePath: string | null;
   file: File | null;
   clearFile: boolean;
@@ -69,7 +73,9 @@ function parseRow(value: unknown): Row | null {
     issuedOn: text(row.issued_on).slice(0, 10),
     expiresOn: text(row.expires_on).slice(0, 10),
     imagePath: typeof row.image_path === 'string' && row.image_path ? row.image_path : null,
-    showOnPublicProfile: row.show_on_public_profile !== false,
+    visibleToTeam: row.visible_to_team !== false,
+    visibleToCustomers: row.visible_to_customers !== false,
+    visibleToPublic: row.visible_to_public !== false,
   };
 }
 
@@ -82,7 +88,9 @@ function emptyDraft(type: CredentialType): Draft {
     credentialNumber: '',
     issuedOn: '',
     expiresOn: '',
-    showOnPublicProfile: true,
+    visibleToTeam: true,
+    visibleToCustomers: true,
+    visibleToPublic: true,
     imagePath: null,
     file: null,
     clearFile: false,
@@ -98,7 +106,9 @@ function draftFromRow(row: Row): Draft {
     credentialNumber: row.credentialNumber,
     issuedOn: row.issuedOn,
     expiresOn: row.expiresOn,
-    showOnPublicProfile: row.showOnPublicProfile,
+    visibleToTeam: row.visibleToTeam,
+    visibleToCustomers: row.visibleToCustomers,
+    visibleToPublic: row.visibleToPublic,
     imagePath: row.imagePath,
     file: null,
     clearFile: false,
@@ -173,7 +183,7 @@ export function ProviderCredentialsPanel({
     const supabase = getSupabaseClient();
     let query = supabase
       .from('provider_credentials')
-      .select('id, type, name, issuer, credential_number, issued_on, expires_on, image_path, show_on_public_profile, user_id')
+      .select('id, type, name, issuer, credential_number, issued_on, expires_on, image_path, visible_to_team, visible_to_customers, visible_to_public, user_id')
       .eq('organization_id', organizationId)
       .order('name');
     query = userId ? query.eq('user_id', userId) : query.is('user_id', null);
@@ -225,7 +235,9 @@ export function ProviderCredentialsPanel({
       credentialNumber: draft.credentialNumber,
       issuedOn: draft.issuedOn,
       expiresOn: draft.expiresOn,
-      showOnPublicProfile: draft.showOnPublicProfile,
+      visibleToTeam: draft.visibleToTeam,
+      visibleToCustomers: draft.visibleToCustomers,
+      visibleToPublic: draft.visibleToPublic,
     });
     if (!checked.ok) {
       toast.error(t(checked.error));
@@ -261,7 +273,9 @@ export function ProviderCredentialsPanel({
         issued_on: checked.value.issuedOn,
         expires_on: checked.value.expiresOn,
         image_path: nextPath,
-        show_on_public_profile: checked.value.showOnPublicProfile,
+        visible_to_team: checked.value.visibleToTeam,
+        visible_to_customers: checked.value.visibleToCustomers,
+        visible_to_public: checked.value.visibleToPublic,
       };
       const result = draft.id
         ? await supabase.from('provider_credentials').update(fields).eq('id', draft.id).select('id')
@@ -387,9 +401,15 @@ export function ProviderCredentialsPanel({
                             : t(CREDENTIAL_COPY.expiresWhen).replace('{when}', credentialExpiryWhen(row.expiresOn) || '')}
                         </p>
                       ) : null}
-                      {row.showOnPublicProfile ? (
-                        <p className="text-[10px] text-[var(--text3)] mt-1">{t(CREDENTIAL_COPY.showPublic)}</p>
-                      ) : null}
+                      <p className="text-[10px] text-[var(--text3)] mt-1">
+                        {[
+                          row.visibleToTeam ? t(CREDENTIAL_COPY.visibleTeam) : '',
+                          row.visibleToCustomers ? t(CREDENTIAL_COPY.visibleCustomers) : '',
+                          row.visibleToPublic ? t(CREDENTIAL_COPY.visiblePublic) : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
                     </div>
                   </div>
                   <div className="flex gap-2 mt-2">
@@ -438,14 +458,33 @@ export function ProviderCredentialsPanel({
                     <input className="input w-full" type="date" value={draft.expiresOn} onChange={(e) => setDraft({ ...draft, expiresOn: e.target.value })} />
                   </label>
                 </div>
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={draft.showOnPublicProfile}
-                    onChange={(e) => setDraft({ ...draft, showOnPublicProfile: e.target.checked })}
-                  />
-                  {t(CREDENTIAL_COPY.showPublic)}
-                </label>
+                <fieldset className="space-y-1">
+                  <legend className="label">{t(CREDENTIAL_COPY.showPublic)}</legend>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={draft.visibleToTeam}
+                      onChange={(e) => setDraft({ ...draft, visibleToTeam: e.target.checked })}
+                    />
+                    {t(CREDENTIAL_COPY.visibleTeam)}
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={draft.visibleToCustomers}
+                      onChange={(e) => setDraft({ ...draft, visibleToCustomers: e.target.checked })}
+                    />
+                    {t(CREDENTIAL_COPY.visibleCustomers)}
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={draft.visibleToPublic}
+                      onChange={(e) => setDraft({ ...draft, visibleToPublic: e.target.checked })}
+                    />
+                    {t(CREDENTIAL_COPY.visiblePublic)}
+                  </label>
+                </fieldset>
                 <label className="block text-sm">
                   <span className="label">{t(CREDENTIAL_COPY.fileHint)}</span>
                   <input

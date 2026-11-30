@@ -57,6 +57,12 @@ export const CREDENTIAL_COPY = {
   issuedOn: 'Issued on',
   expiresOn: 'Expires on',
   showPublic: 'Show on public profile',
+  visibleTeam: 'Team members',
+  visibleCustomers: 'Customers',
+  visiblePublic: 'Any device owner / public',
+  verifiedFile: 'Verified file available',
+  verifiedOne: '1 verified credential',
+  verifiedMany: '{count} verified credentials',
   emptyCertificates: 'No certificates yet.',
   emptyLicenses: 'No licenses yet.',
   emptyCredentials: 'No credentials yet.',
@@ -90,7 +96,7 @@ export const CREDENTIAL_COPY = {
 
 export const CREDENTIAL_COPY_KEYS = Object.values(CREDENTIAL_COPY);
 
-const PUBLIC_KEYS = ['id', 'name', 'issuer', 'type', 'expires_on', 'expired'] as const;
+const PUBLIC_KEYS = ['id', 'name', 'issuer', 'type', 'expires_on', 'expired', 'credential_number', 'file_available'] as const;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -105,6 +111,8 @@ export type PublicCredential = {
   type: CredentialType;
   expires_on: string | null;
   expired: boolean;
+  credential_number: string | null;
+  file_available: boolean;
 };
 
 export type CredentialWrite = {
@@ -114,7 +122,9 @@ export type CredentialWrite = {
   credentialNumber: string | null;
   issuedOn: string | null;
   expiresOn: string | null;
-  showOnPublicProfile: boolean;
+  visibleToTeam: boolean;
+  visibleToCustomers: boolean;
+  visibleToPublic: boolean;
 };
 
 export function isCredentialType(value: unknown): value is CredentialType {
@@ -173,7 +183,9 @@ export function validateCredential(input: {
   credentialNumber?: unknown;
   issuedOn?: unknown;
   expiresOn?: unknown;
-  showOnPublicProfile?: unknown;
+  visibleToTeam?: unknown;
+  visibleToCustomers?: unknown;
+  visibleToPublic?: unknown;
 }): { ok: true; value: CredentialWrite } | { ok: false; error: string } {
   if (!isCredentialType(input.type)) {
     return { ok: false, error: CREDENTIAL_COPY.saveFailed };
@@ -205,14 +217,17 @@ export function validateCredential(input: {
       credentialNumber,
       issuedOn: issuedRaw || null,
       expiresOn: expiresRaw || null,
-      showOnPublicProfile: input.showOnPublicProfile !== false,
+      visibleToTeam: input.visibleToTeam !== false,
+      visibleToCustomers: input.visibleToCustomers !== false,
+      visibleToPublic: input.visibleToPublic !== false,
     },
   };
 }
 
 /**
- * Public directory shape. Extra keys on the input, including the number and
- * any image field, are dropped. expired is computed from expires_on.
+ * Public directory shape for a row that is already public. The number is
+ * kept. A stored file becomes file_available. The image path is dropped.
+ * expired is computed from expires_on.
  */
 export function projectPublicCredential(row: unknown, now = new Date()): PublicCredential | null {
   if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
@@ -222,6 +237,7 @@ export function projectPublicCredential(row: unknown, now = new Date()): PublicC
   if (!UUID_RE.test(id) || !name || !isCredentialType(rec.type)) return null;
   const expires = typeof rec.expires_on === 'string' ? rec.expires_on.slice(0, 10) : null;
   const expiresOn = expires && isIsoDate(expires) ? expires : null;
+  const number = typeof rec.credential_number === 'string' ? rec.credential_number.trim() : '';
   const projected: PublicCredential = {
     id,
     name,
@@ -229,6 +245,8 @@ export function projectPublicCredential(row: unknown, now = new Date()): PublicC
     type: rec.type,
     expires_on: expiresOn,
     expired: credentialIsExpired(expiresOn, now),
+    credential_number: number || null,
+    file_available: rec.file_available === true || (typeof rec.image_path === 'string' && rec.image_path.length > 0),
   };
   const keys = Object.keys(projected);
   if (keys.length !== PUBLIC_KEYS.length || PUBLIC_KEYS.some((key) => !keys.includes(key))) return null;
@@ -364,6 +382,32 @@ const CREDENTIAL_ORG_WRITER_ROLES = new Set(['owner', 'company_admin', 'admin'])
  * Org folder (subject null): an owner, company_admin, or admin member.
  * Tech folder: that user is an active member, and the caller is that user or an org writer.
  */
+/**
+ * Who may receive a signed file URL. Mirrors provider_credential_visible.
+ * Public rows are readable without a session. The path itself is not returned.
+ */
+export function credentialFileVisible(input: {
+  callerId: string | null;
+  callerIsPlatformAdmin: boolean;
+  callerIsOrgAdmin: boolean;
+  callerIsMember: boolean;
+  callerIsCustomer: boolean;
+  subjectUserId: string | null;
+  visibleToTeam: boolean;
+  visibleToCustomers: boolean;
+  visibleToPublic: boolean;
+}): boolean {
+  if (input.visibleToPublic) return true;
+  const caller = (input.callerId || '').trim().toLowerCase();
+  if (!UUID_RE.test(caller)) return false;
+  if (input.callerIsPlatformAdmin || input.callerIsOrgAdmin) return true;
+  const subject = (input.subjectUserId || '').trim().toLowerCase();
+  if (subject && subject === caller && input.callerIsMember) return true;
+  if (input.visibleToTeam && input.callerIsMember) return true;
+  if (input.visibleToCustomers && input.callerIsCustomer) return true;
+  return false;
+}
+
 export function credentialFileUploadAllowed(input: {
   callerId: string;
   callerIsMember: boolean;
