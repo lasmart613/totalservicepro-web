@@ -305,11 +305,15 @@ test('file visibility follows team, customer, and public flags', () => {
     visibleToTeam: false,
     visibleToCustomers: false,
     visibleToPublic: false,
+    expired: false,
+    publicDirectory: false,
   };
   assert.equal(credentialFileVisible({ ...base, visibleToTeam: true }), false);
   assert.equal(credentialFileVisible({ ...base, callerIsMember: true, visibleToTeam: true }), true);
   assert.equal(credentialFileVisible({ ...base, callerIsCustomer: true, visibleToCustomers: true }), true);
-  assert.equal(credentialFileVisible({ ...base, callerId: null, visibleToPublic: true }), true);
+  assert.equal(credentialFileVisible({ ...base, callerId: null, visibleToPublic: true, publicDirectory: true }), true);
+  assert.equal(credentialFileVisible({ ...base, callerId: null, visibleToPublic: true, publicDirectory: false }), false);
+  assert.equal(credentialFileVisible({ ...base, callerId: null, visibleToPublic: true, publicDirectory: true, expired: true }), false);
   assert.equal(credentialFileVisible({ ...base, callerIsOrgAdmin: true }), true);
   assert.equal(
     credentialFileVisible({

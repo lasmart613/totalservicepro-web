@@ -60,9 +60,9 @@ export const CREDENTIAL_COPY = {
   visibleTeam: 'Team members',
   visibleCustomers: 'Customers',
   visiblePublic: 'Any device owner / public',
-  verifiedFile: 'Verified file available',
-  verifiedOne: '1 verified credential',
-  verifiedMany: '{count} verified credentials',
+  fileOnRecord: 'File on record',
+  listedOne: '1 credential listed',
+  listedMany: '{count} credentials listed',
   emptyCertificates: 'No certificates yet.',
   emptyLicenses: 'No licenses yet.',
   emptyCredentials: 'No credentials yet.',
@@ -382,32 +382,6 @@ const CREDENTIAL_ORG_WRITER_ROLES = new Set(['owner', 'company_admin', 'admin'])
  * Org folder (subject null): an owner, company_admin, or admin member.
  * Tech folder: that user is an active member, and the caller is that user or an org writer.
  */
-/**
- * Who may receive a signed file URL. Mirrors provider_credential_visible.
- * Public rows are readable without a session. The path itself is not returned.
- */
-export function credentialFileVisible(input: {
-  callerId: string | null;
-  callerIsPlatformAdmin: boolean;
-  callerIsOrgAdmin: boolean;
-  callerIsMember: boolean;
-  callerIsCustomer: boolean;
-  subjectUserId: string | null;
-  visibleToTeam: boolean;
-  visibleToCustomers: boolean;
-  visibleToPublic: boolean;
-}): boolean {
-  if (input.visibleToPublic) return true;
-  const caller = (input.callerId || '').trim().toLowerCase();
-  if (!UUID_RE.test(caller)) return false;
-  if (input.callerIsPlatformAdmin || input.callerIsOrgAdmin) return true;
-  const subject = (input.subjectUserId || '').trim().toLowerCase();
-  if (subject && subject === caller && input.callerIsMember) return true;
-  if (input.visibleToTeam && input.callerIsMember) return true;
-  if (input.visibleToCustomers && input.callerIsCustomer) return true;
-  return false;
-}
-
 export function credentialFileUploadAllowed(input: {
   callerId: string;
   callerIsMember: boolean;
@@ -423,6 +397,35 @@ export function credentialFileUploadAllowed(input: {
   if (!UUID_RE.test(subjectId) || !input.subjectIsMember) return false;
   if (subjectId === callerId) return true;
   return writer;
+}
+
+/**
+ * Who may receive the file bytes. Team, customer, admin, and the named tech
+ * match provider_credential_visible. A public file also requires a listed,
+ * active service company and a credential that is not expired.
+ */
+export function credentialFileVisible(input: {
+  callerId: string | null;
+  callerIsPlatformAdmin: boolean;
+  callerIsOrgAdmin: boolean;
+  callerIsMember: boolean;
+  callerIsCustomer: boolean;
+  subjectUserId: string | null;
+  visibleToTeam: boolean;
+  visibleToCustomers: boolean;
+  visibleToPublic: boolean;
+  expired: boolean;
+  publicDirectory: boolean;
+}): boolean {
+  const caller = (input.callerId || '').trim().toLowerCase();
+  if (UUID_RE.test(caller)) {
+    if (input.callerIsPlatformAdmin || input.callerIsOrgAdmin) return true;
+    const subject = (input.subjectUserId || '').trim().toLowerCase();
+    if (subject && subject === caller && input.callerIsMember) return true;
+    if (input.visibleToTeam && input.callerIsMember) return true;
+    if (input.visibleToCustomers && input.callerIsCustomer) return true;
+  }
+  return input.visibleToPublic && input.publicDirectory && !input.expired;
 }
 
 /**

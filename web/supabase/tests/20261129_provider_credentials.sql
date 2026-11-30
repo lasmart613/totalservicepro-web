@@ -198,7 +198,8 @@ INSERT INTO public.organizations (id, name, type, list_in_directory, is_active) 
   (88033, 'Hidden Shop', 'service_company', false, true),
   (88034, 'Clinic', 'customer', true, true),
   (88035, 'Legacy Service', 'service', true, true),
-  (88036, 'Client Clinic', 'customer', true, true);
+  (88036, 'Client Clinic', 'customer', true, true),
+  (88037, 'Paused Shop', 'service_company', true, false);
 
 -- owner of 88031, tech of 88031, other-org owner, platform admin, second tech
 INSERT INTO public.user_profiles (id, role, organization_id) VALUES
@@ -436,13 +437,15 @@ VALUES
   ('55555555-5555-5555-5555-555555555555', 88034, 'certificate', 'Clinic cert', 'SECRET-CLINIC', true,
    'aaaaaaaa-0000-0000-0000-000000000031'),
   ('66666666-6666-6666-6666-666666666666', 88035, 'certificate', 'Legacy service cert', 'SECRET-LEGACY', true,
+   'aaaaaaaa-0000-0000-0000-000000000031'),
+  ('77770000-0000-4000-8000-000000000037', 88037, 'certificate', 'Inactive cert', 'SECRET-INACTIVE', true,
    'aaaaaaaa-0000-0000-0000-000000000031');
 
 INSERT INTO proof (label, ok) VALUES
-  ('member sees the public rows but not the hidden one', pg_temp.count_as('aaaaaaaa-0000-0000-0000-000000000032') = 5),
-  ('other org sees only public rows', pg_temp.count_as('bbbbbbbb-0000-0000-0000-000000000031') = 5),
-  ('platform admin sees the rows', pg_temp.count_as('cccccccc-0000-0000-0000-000000000031') = 6),
-  ('stranger sees only public rows', pg_temp.count_as('dddddddd-0000-0000-0000-000000000099') = 5);
+  ('member sees team rows but not the hidden one', pg_temp.count_as('aaaaaaaa-0000-0000-0000-000000000032') = 2),
+  ('other org sees no credential rows', pg_temp.count_as('bbbbbbbb-0000-0000-0000-000000000031') = 0),
+  ('platform admin sees the rows', pg_temp.count_as('cccccccc-0000-0000-0000-000000000031') = 7),
+  ('stranger sees no credential rows', pg_temp.count_as('dddddddd-0000-0000-0000-000000000099') = 0);
 
 INSERT INTO proof (label, ok)
 SELECT 'anon cannot select the table',
@@ -479,6 +482,9 @@ BEGIN
   END IF;
   IF pg_temp.public_blob(88034) <> '' THEN
     RAISE EXCEPTION 'clinic leaked: %', pg_temp.public_blob(88034);
+  END IF;
+  IF pg_temp.public_blob(88037) <> '' THEN
+    RAISE EXCEPTION 'inactive org leaked: %', pg_temp.public_blob(88037);
   END IF;
   IF position('Legacy service cert' in pg_temp.public_blob(88035)) = 0
      OR position('SECRET' in pg_temp.public_blob(88035)) > 0 THEN
@@ -556,13 +562,13 @@ END $$;
 INSERT INTO proof (label, ok) VALUES
   ('team member sees team-only', pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000001')),
   ('team member does not see customer-only', NOT pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000002')),
-  ('team member sees public-only', pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000003')),
+  ('team member does not see public-only through the table', NOT pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000003')),
   ('team member does not see a hidden row', NOT pg_temp.sees('aaaaaaaa-0000-0000-0000-000000000032', '88880000-0000-4000-8000-000000000004')),
   ('customer sees customer-only', pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000002')),
   ('customer does not see team-only', NOT pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000001')),
-  ('customer sees public-only', pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000003')),
+  ('customer does not see public-only through the table', NOT pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000003')),
   ('customer does not see a hidden row', NOT pg_temp.sees('eeeeeeee-0000-0000-0000-000000000031', '88880000-0000-4000-8000-000000000004')),
-  ('unrelated user sees public-only', pg_temp.sees('dddddddd-0000-0000-0000-000000000099', '88880000-0000-4000-8000-000000000003')),
+  ('unrelated user does not see public-only through the table', NOT pg_temp.sees('dddddddd-0000-0000-0000-000000000099', '88880000-0000-4000-8000-000000000003')),
   ('unrelated user does not see team-only', NOT pg_temp.sees('dddddddd-0000-0000-0000-000000000099', '88880000-0000-4000-8000-000000000001')),
   ('unrelated user does not see customer-only', NOT pg_temp.sees('dddddddd-0000-0000-0000-000000000099', '88880000-0000-4000-8000-000000000002')),
   ('unrelated user does not see a hidden row', NOT pg_temp.sees('dddddddd-0000-0000-0000-000000000099', '88880000-0000-4000-8000-000000000004')),
@@ -589,6 +595,28 @@ BEGIN
     RAISE EXCEPTION 'anon public row omitted the number: %', blob;
   END IF;
 END $$;
+
+UPDATE public.provider_credentials
+SET image_path = '88031/org/88880000-0000-4000-8000-000000000003.png'
+WHERE id = '88880000-0000-4000-8000-000000000003';
+
+INSERT INTO storage.objects (bucket_id, name, owner) VALUES (
+  'provider-credentials',
+  '88031/org/88880000-0000-4000-8000-000000000003.png',
+  NULL
+);
+
+INSERT INTO proof (label, ok) VALUES
+  ('stranger still sees no rows after public credentials exist', pg_temp.count_as('dddddddd-0000-0000-0000-000000000099') = 0);
+
+INSERT INTO proof (label, ok)
+SELECT 'stranger cannot read a public credential file from storage',
+  pg_temp.do_as(
+    'dddddddd-0000-0000-0000-000000000099',
+    $q$SELECT id FROM storage.objects
+      WHERE bucket_id = 'provider-credentials'
+        AND name = '88031/org/88880000-0000-4000-8000-000000000003.png'$q$
+  ) = 'ok:0';
 
 -- Storage. Objects are seeded as the superuser. Authenticated members have
 -- no INSERT or UPDATE policy, so a direct write is refused.

@@ -25,8 +25,9 @@
 -- returns id (list key only), name, issuer, type, expires_on, expired,
 -- credential_number, and file_available. The number is included only because
 -- the row is public. file_available is true when a file is stored. The
--- image path is not returned. A signed URL is issued by the file route,
--- which checks visibility again. The verified count omits expired rows.
+-- image path is not returned. The file route streams the bytes after it
+-- checks visibility again. Signed-in strangers do not receive public rows
+-- from the table; they use this function. The listed count omits expired rows.
 --
 -- Images live in the private bucket provider-credentials. Signed URLs only.
 -- Path is {orgId}/org/{uuid}.{ext} or {orgId}/{userUuid}/{uuid}.{ext}.
@@ -298,8 +299,7 @@ CREATE OR REPLACE FUNCTION public.provider_credential_visible(
   p_org bigint,
   p_user uuid,
   p_team boolean,
-  p_customers boolean,
-  p_public boolean
+  p_customers boolean
 ) RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -314,15 +314,14 @@ AS $$
       AND public.auth_member_of_org(p_org) IS TRUE
     )
     OR (p_team IS TRUE AND public.auth_member_of_org(p_org) IS TRUE)
-    OR (p_customers IS TRUE AND public.provider_credential_is_customer(p_org))
-    OR (p_public IS TRUE AND auth.uid() IS NOT NULL);
+    OR (p_customers IS TRUE AND public.provider_credential_is_customer(p_org));
 $$;
 
-COMMENT ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean, boolean) IS
-  '000979: org admin and the named tech always see the row. Team, customers, and any signed-in reader follow the three flags. Anon uses provider_credentials_public.';
+COMMENT ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean) IS
+  '000979: org admin and the named tech always see the row. Team and customer flags follow. Public rows are not in this check; they use provider_credentials_public and the file route.';
 
-REVOKE ALL ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean, boolean) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean, boolean) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.provider_credential_visible(bigint, uuid, boolean, boolean) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.provider_credentials_before_write()
 RETURNS trigger
@@ -393,8 +392,7 @@ CREATE POLICY provider_credentials_select ON public.provider_credentials
       organization_id,
       user_id,
       visible_to_team,
-      visible_to_customers,
-      visible_to_public
+      visible_to_customers
     )
   );
 
@@ -575,8 +573,7 @@ BEGIN
         c.organization_id,
         c.user_id,
         c.visible_to_team,
-        c.visible_to_customers,
-        c.visible_to_public
+        c.visible_to_customers
       )
   );
 END;

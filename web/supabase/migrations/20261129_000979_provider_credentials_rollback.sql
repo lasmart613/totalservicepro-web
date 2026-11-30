@@ -37,6 +37,7 @@ DROP FUNCTION IF EXISTS public.provider_credential_public_counts(bigint[]);
 DROP FUNCTION IF EXISTS public.provider_credential_storage_readable(text);
 DROP FUNCTION IF EXISTS public.provider_credential_storage_writable(text);
 DROP FUNCTION IF EXISTS public.provider_credential_is_platform_admin();
+DROP FUNCTION IF EXISTS public.provider_credential_visible(bigint, uuid, boolean, boolean);
 DROP FUNCTION IF EXISTS public.provider_credential_visible(bigint, uuid, boolean, boolean, boolean);
 DROP FUNCTION IF EXISTS public.provider_credential_is_customer(bigint);
 DROP FUNCTION IF EXISTS public.provider_credential_is_org_admin(bigint);
