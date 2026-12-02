@@ -76,6 +76,7 @@ export type GuestDirectoryCard = {
   address: typeof GUEST_ADDRESS_PLACEHOLDER | null;
   ratingCount?: number | null;
   ratingAverage?: number | null;
+  credentialCount?: number | null;
 };
 
 const PII_KEYS = [

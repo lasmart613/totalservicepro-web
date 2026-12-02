@@ -4,6 +4,7 @@ import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { getSupabaseAnonKey, getSupabaseUrl } from '@/lib/supabase/client';
 import { loadSignedInDirectory } from '@/lib/directory/listed';
 import { attachRatingSummaries, ORG_RATING_SUMMARY_RPC } from '@/lib/reviews';
+import { PROVIDER_CREDENTIAL_COUNTS_RPC, attachCredentialCounts } from '@/lib/provider-credentials';
 import { noStoreJson } from '@/lib/reviews-server';
 
 export const dynamic = 'force-dynamic';
@@ -37,11 +38,19 @@ export async function GET(req: NextRequest) {
       .filter((id) => Number.isInteger(id) && id > 0)
       .slice(0, 200);
     let summaries: unknown = null;
+    let credentialCounts: unknown = null;
     if (ids.length) {
-      const rated = await admin.rpc(ORG_RATING_SUMMARY_RPC, { p_org_ids: ids });
+      const [rated, counted] = await Promise.all([
+        admin.rpc(ORG_RATING_SUMMARY_RPC, { p_org_ids: ids }),
+        admin.rpc(PROVIDER_CREDENTIAL_COUNTS_RPC, { p_org_ids: ids }),
+      ]);
       if (!rated.error) summaries = rated.data;
+      if (!counted.error) credentialCounts = counted.data;
     }
-    return noStoreJson({ listings: attachRatingSummaries(result.listings, summaries), total: result.total });
+    return noStoreJson({
+      listings: attachCredentialCounts(attachRatingSummaries(result.listings, summaries), credentialCounts),
+      total: result.total,
+    });
   } catch (e: unknown) {
     console.error('[directory listed]', e instanceof Error ? e.message : e);
     return noStoreJson({ error: 'Directory unavailable' }, 500);

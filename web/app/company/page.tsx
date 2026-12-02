@@ -14,6 +14,7 @@ import {
   isServiceCompany,
   canAccessCompanyProfile,
 } from '@/lib/roles';
+import { isServiceOrgType } from '@/lib/org-types';
 import { ownerDetailsLabel, ownerProfileLabel, roleLabel } from '@/lib/labels';
 import { invitationIsOpen, INVITABLE_TEAM_ROLES, isPendingTeamInvite, teamMemberRoleChoices } from '@/lib/org-membership';
 import { teamInviteSentMessage } from '@/lib/team-invite';
@@ -38,6 +39,8 @@ import { canEditOrgCurrency } from '@/lib/org-money';
 import { StripeConnectCard } from '@/components/StripeConnectCard';
 import { ORG_TIME_ZONE_CHOICES } from '@/lib/org-timezone';
 import { RemoveTeamMemberButton } from '@/components/RemoveTeamMemberButton';
+import { CredentialEntries } from '@/components/CredentialEntries';
+import { ProviderCredentialsPanel } from '@/components/ProviderCredentialsPanel';
 import { showCompanyJustSetupBanner } from '@/lib/customer-invite-client';
 import { ORG_READABLE_COLUMNS, ORG_READABLE_COLUMNS_WITHOUT_FAX, loadOrgPrivateFields, privateFieldsPatch, type OrgPrivateFields } from '@/lib/org-columns';
 import { addressLine2FieldError, faxFieldError, missingFaxOrAddressLine2, normalizeAddressLine2, normalizeFax } from '@/lib/fax-address';
@@ -1069,6 +1072,12 @@ function CompanyProfile() {
             </p>
           ) : null}
         </div>
+
+        {(isAdmin(userRole) || userRole === 'owner') && isServiceOrgType(org?.type) && org?.id ? (
+          <ProviderCredentialsPanel organizationId={Number(org.id)} userId={null} />
+        ) : isServiceOrgType(org?.type) && org?.id ? (
+          <CredentialEntries organizationId={Number(org.id)} />
+        ) : null}
 
         {/* Team + CRM: service company admins only (hidden for owners / suppliers) */}
         {serviceAdminMode && (

@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { getSupabaseAnonKey, getSupabaseUrl } from '@/lib/supabase/client';
 import { loadGuestDirectoryPage } from '@/lib/directory/guest-api';
 import { attachRatingSummaries, ORG_RATING_SUMMARY_RPC, UNSHARED_CACHE_HEADERS } from '@/lib/reviews';
+import { PROVIDER_CREDENTIAL_COUNTS_RPC, attachCredentialCounts } from '@/lib/provider-credentials';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,14 +36,19 @@ export async function GET(req: NextRequest) {
       .filter((id) => Number.isInteger(id) && id > 0)
       .slice(0, 200);
     let summaries: unknown = null;
+    let credentialCounts: unknown = null;
     if (ids.length) {
       // Same summary a future matched-shop list should call. Counts only; no review text.
-      const rated = await anon.rpc(ORG_RATING_SUMMARY_RPC, { p_org_ids: ids });
+      const [rated, counted] = await Promise.all([
+        anon.rpc(ORG_RATING_SUMMARY_RPC, { p_org_ids: ids }),
+        anon.rpc(PROVIDER_CREDENTIAL_COUNTS_RPC, { p_org_ids: ids }),
+      ]);
       if (!rated.error) summaries = rated.data;
+      if (!counted.error) credentialCounts = counted.data;
     }
     const { ok: _ok, listings, ...rest } = result;
     return NextResponse.json(
-      { ...rest, listings: attachRatingSummaries(listings, summaries) },
+      { ...rest, listings: attachCredentialCounts(attachRatingSummaries(listings, summaries), credentialCounts) },
       { headers: UNSHARED_CACHE_HEADERS }
     );
   } catch (e: unknown) {
