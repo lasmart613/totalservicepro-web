@@ -44,6 +44,8 @@ import {
   resolveInvoiceCollectable,
 } from '@/lib/billing/invoice-collectable';
 import { invoiceDataForSave, loadStoredInvoiceData } from '@/lib/billing/invoice-form-data';
+import { formCheckNumberColumn, normalizeCheckNumber } from '@/lib/billing/invoice-check-number';
+import { RecordPaymentCheckNumberField } from '@/components/invoices/RecordPaymentCheckNumber';
 import { duplicateInvoiceDraft, resolveDuplicateInvoiceOrg } from '@/lib/billing/duplicate-invoice';
 import {
   emptyInvoiceCustomerDraft,
@@ -168,6 +170,8 @@ export default function InvoiceFormClient() {
   const [deposit, setDeposit] = useState(0);
   const [depositDate, setDepositDate] = useState('');
   const [depositMethod, setDepositMethod] = useState('');
+  const [checkNumber, setCheckNumber] = useState('');
+  const loadedCheckPaymentRef = useRef({ method: '', received: 0 });
   /** Unpaid parts/travel deposit due now. Null = charge the full remaining total. */
   const [dueNowAmount, setDueNowAmount] = useState<number | null>(null);
   const [deferredReleased, setDeferredReleased] = useState(false);
@@ -344,6 +348,11 @@ export default function InvoiceFormClient() {
       setDeposit(split.amountPaid);
       setDepositDate(idata.depositDate || '');
       setDepositMethod(idata.depositMethod || '');
+      setCheckNumber(normalizeCheckNumber(data.check_number));
+      loadedCheckPaymentRef.current = {
+        method: String(idata.depositMethod || ''),
+        received: Number(split.amountPaid) || 0,
+      };
       if (split.hasDeferredSplit) {
         setDueNowAmount(split.dueNowOriginal);
         setChargeDepositOnly(!split.deferredReleased);
@@ -435,6 +444,8 @@ export default function InvoiceFormClient() {
       setDeposit(0);
       setDepositDate('');
       setDepositMethod('');
+      setCheckNumber('');
+      loadedCheckPaymentRef.current = { method: '', received: 0 };
       setDueNowAmount(estDeposit > 0 ? estDeposit : null);
       setChargeDepositOnly(estDeposit > 0);
       setDeferredReleased(false);
@@ -720,6 +731,18 @@ export default function InvoiceFormClient() {
       toast.error('Customer name is required');
       return null;
     }
+    const checkWrite = formCheckNumberColumn({
+      method: depositMethod,
+      raw: checkNumber,
+      received,
+      loadedMethod: loadedCheckPaymentRef.current.method,
+      loadedReceived: loadedCheckPaymentRef.current.received,
+      isNew: savedIdRef.current == null || savedIdRef.current === '',
+    });
+    if (checkWrite.error) {
+      toast.error(checkWrite.error);
+      return null;
+    }
     setSaving(true);
     try {
       const existingIdBefore = savedIdRef.current;
@@ -829,6 +852,7 @@ export default function InvoiceFormClient() {
         payee_name: payee.payee_name,
         invoice_data: await invoiceDataForSave(supabase, existingId, formInvoiceData),
       };
+      if (checkWrite.checkNumber) payload.check_number = checkWrite.checkNumber;
 
       if (!existingId) {
         payload.created_by = userId;
@@ -856,6 +880,7 @@ export default function InvoiceFormClient() {
       }
       payloadSignatureRef.current = signature;
       formTouchedRef.current = false;
+      loadedCheckPaymentRef.current = { method: depositMethod, received };
       savedCustomerRef.current = { ...customerRef.current };
 
       if (result.id) {
@@ -1916,6 +1941,29 @@ export default function InvoiceFormClient() {
               </select>
             </div>
           </div>
+          <RecordPaymentCheckNumberField
+            method={depositMethod}
+            value={checkNumber}
+            onChange={(value) => {
+              formTouchedRef.current = true;
+              setCheckNumber(value);
+            }}
+            label={t('Check number')}
+            required={
+              formCheckNumberColumn({
+                method: depositMethod,
+                raw: checkNumber,
+                received,
+                loadedMethod: loadedCheckPaymentRef.current.method,
+                loadedReceived: loadedCheckPaymentRef.current.received,
+                isNew: savedIdRef.current == null || savedIdRef.current === '',
+              }).error != null
+            }
+            inputId="invoice-check-number"
+            labelClassName="text-xs text-[var(--text3)]"
+            inputClassName="input mt-1"
+            wrapClassName="mt-3"
+          />
           <p className="text-xs text-[var(--text3)] mt-2">
             {t(
               'Amount received is cash/check/card already in hand — not the unpaid deposit. Stripe Checkout records this automatically when the customer pays the due-now amount.'

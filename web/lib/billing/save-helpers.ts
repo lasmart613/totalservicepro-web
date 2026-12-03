@@ -127,6 +127,11 @@ export async function writeWithColumnRetry(
       const col =
         m.match(/Could not find the '([^']+)' column/i)?.[1] ||
         m.match(/column ["']?(\w+)["']? of relation/i)?.[1];
+      // A check payment must not be saved without its number if the column
+      // is not on this database yet. Other missing columns still drop.
+      if (col === 'check_number') {
+        return { id: existingId, error, persisted: false };
+      }
       if (col && col in body) {
         console.warn(`${table} missing column, retry without:`, col);
         delete body[col];
@@ -188,6 +193,9 @@ export async function writeWithColumnRetry(
     const col =
       m.match(/Could not find the '([^']+)' column/i)?.[1] ||
       m.match(/column ["']?(\w+)["']? of relation/i)?.[1];
+    if (col === 'check_number') {
+      return { id: existingId, error, persisted: false };
+    }
     if (col && col in body) {
       console.warn(`${table} missing column, retry without:`, col);
       delete body[col];
