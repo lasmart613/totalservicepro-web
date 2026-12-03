@@ -16,6 +16,7 @@ import {
 } from '@/lib/billing/save-helpers';
 import { buildInvoicePaymentPatch, existingPaidAmount } from '@/lib/billing/apply-invoice-payment';
 import { recordedCheckNumberText, withManualPaymentCheckNumber } from '@/lib/billing/invoice-check-number';
+import { requestInvoicePaymentAck } from '@/lib/billing/invoice-payment-ack';
 import { RecordPaymentCheckNumberField } from '@/components/invoices/RecordPaymentCheckNumber';
 import { canVoidInvoice, isVoidInvoiceStatus } from '@/lib/billing/void-invoice';
 import { getOrgRole, voidInvoiceRole } from '@/lib/org-role';
@@ -337,6 +338,15 @@ export default function InvoicesListPage() {
       if (lastErr) throw new Error(lastErr.message);
       toast.success(patch.status === 'paid' ? 'Invoice marked paid.' : 'Partial payment recorded.');
       setPayRow(null);
+      if (patch.status === 'paid') {
+        try {
+          const { data } = await supabase.auth.getSession();
+          const access = data.session?.access_token;
+          if (access) await requestInvoicePaymentAck(access, inv.id);
+        } catch {
+          /* payment is already saved; the receipt stays unsent when the gate is closed */
+        }
+      }
       await init();
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : 'Could not record payment');

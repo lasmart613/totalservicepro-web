@@ -45,6 +45,7 @@ import {
 } from '@/lib/billing/invoice-collectable';
 import { invoiceDataForSave, loadStoredInvoiceData } from '@/lib/billing/invoice-form-data';
 import { formCheckNumberColumn, normalizeCheckNumber } from '@/lib/billing/invoice-check-number';
+import { requestInvoicePaymentAck } from '@/lib/billing/invoice-payment-ack';
 import { RecordPaymentCheckNumberField } from '@/components/invoices/RecordPaymentCheckNumber';
 import { duplicateInvoiceDraft, resolveDuplicateInvoiceOrg } from '@/lib/billing/duplicate-invoice';
 import {
@@ -922,7 +923,17 @@ export default function InvoiceFormClient() {
         else if (nextStatus === 'partially_paid') toast.success('Invoice marked as partially paid.');
         else toast.success('Invoice saved.');
       }
-      return result.id || existingId;
+      const savedId = result.id || existingId;
+      if (guarded.status === 'paid' && savedId != null && savedId !== '') {
+        try {
+          const { data } = await supabase.auth.getSession();
+          const access = data.session?.access_token;
+          if (access) await requestInvoicePaymentAck(access, savedId);
+        } catch {
+          /* invoice is already saved; the receipt stays unsent when the gate is closed */
+        }
+      }
+      return savedId;
     } catch (err: any) {
       const em = err?.message || String(err);
       if (/service_invoices|schema cache|does not exist/i.test(em)) {
