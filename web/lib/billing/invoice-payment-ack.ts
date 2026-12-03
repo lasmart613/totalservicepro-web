@@ -28,6 +28,9 @@ const BLOCKED_NETLIFY_CONTEXTS = new Set([
   'preview',
 ]);
 
+// Temporary prep safeguard. REFUSED_ORG_IDS, especially org 4 (Luxor, the shop
+// this acknowledgement is for), MUST be cleared and reviewed before
+// INVOICE_PAYMENT_ACK_SEND is ever opened. This change does not open that gate.
 const REFUSED_ORG_IDS = new Set(['4', '153', '154', '2616', '5509', '5515', '5516', '5517', '5518']);
 const REFUSED_INVOICE_IDS = new Set(['29']);
 const REFUSED_INVOICE_NUMBERS = new Set(['lux-inv-20260928-01']);
