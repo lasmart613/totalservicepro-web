@@ -65,7 +65,8 @@ export function serverPaymentAckEnv(
 
 /**
  * True only outside Netlify, and only when INVOICE_PAYMENT_ACK_SEND is exactly
- * "allow". Production, deploy-preview, and branch-deploy never pass.
+ * "allow". Production, deploy-preview, branch-deploy, and any NETLIFY runtime
+ * never pass. A passing gate still cannot use the process fetch.
  */
 export function paymentAckGate(env: PaymentAckEnv | undefined): PaymentAckGate {
   const source = env || {};
@@ -152,17 +153,24 @@ export function paymentAckSubject(invoiceNumber: string): string {
 }
 
 export function paymentAckPlainText(input: {
+  shopName: string;
+  customerName: string;
   invoiceNumber: string;
+  invoiceDateLabel: string;
   amountLabel: string;
   dateLabel: string;
   method: string;
   checkNumber: string | null;
-  shopName: string;
+  reference: string;
+  balanceLabel: string;
 }): string {
   const lines = [
     'We received your payment. Thank you.',
     '',
+    `Shop: ${input.shopName.trim() || 'RepairPlanet'}`,
+    `Customer: ${input.customerName.trim() || '(not recorded)'}`,
     `Invoice: ${input.invoiceNumber.trim() || '(not numbered)'}`,
+    `Invoice date: ${input.invoiceDateLabel.trim() || '(not recorded)'}`,
     `Amount received: ${input.amountLabel}`,
     `Date received: ${input.dateLabel}`,
     `Method: ${input.method.trim() || '(not recorded)'}`,
@@ -170,8 +178,54 @@ export function paymentAckPlainText(input: {
   if (isCheckPaymentMethod(input.method)) {
     lines.push(`Check number: ${input.checkNumber?.trim() || '(not recorded)'}`);
   }
-  lines.push('', 'This invoice is paid in full.', '', input.shopName.trim() || 'RepairPlanet');
+  if (input.reference.trim()) lines.push(`PO / reference: ${input.reference.trim()}`);
+  lines.push(
+    `Balance remaining: ${input.balanceLabel}`,
+    '',
+    'This invoice is paid in full. A copy of the invoice marked PAID is included in this message.',
+    '',
+    input.shopName.trim() || 'RepairPlanet'
+  );
   return lines.join('\n');
+}
+
+/** PO or other reference already stored on the invoice. Blank when there is none. */
+export function paymentAckReference(row: { po_number?: unknown; invoice_data?: unknown }): string {
+  const data = parseJsonField(row.invoice_data);
+  const candidates = [
+    row.po_number,
+    data.po_number,
+    data.poNumber,
+    data.customer_po,
+    data.reference,
+    data.reference_number,
+  ];
+  for (const candidate of candidates) {
+    const text = String(candidate ?? '').trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+export function paymentAckCustomerName(row: {
+  customer_name?: unknown;
+  invoice_data?: unknown;
+}): string {
+  const data = parseJsonField(row.invoice_data);
+  return String(row.customer_name || data.customer_name || data.custName || '').trim();
+}
+
+export function paymentAckInvoiceDateLabel(
+  row: { invoice_date?: unknown; invoice_data?: unknown },
+  timeZone?: string | null
+): string {
+  const data = parseJsonField(row.invoice_data);
+  const raw = row.invoice_date || data.invoice_date || '';
+  const label = formatOrgDocumentDate(
+    raw instanceof Date || typeof raw === 'string' ? raw : String(raw || ''),
+    timeZone
+  );
+  return label || '(not recorded)';
 }
 
 function esc(value: string): string {
@@ -229,15 +283,30 @@ export function paymentAckDateLabel(
   return '(not recorded)';
 }
 
+function paymentAckInvoiceCopyHtml(text: string): string {
+  return (
+    '<div style="border:1px solid #d1d5db;padding:12px 16px;font-family:sans-serif;">' +
+    '<div style="font-weight:800;">Invoice copy — PAID</div>' +
+    esc(text)
+      .split('\n')
+      .map((line) => (line ? `<div>${line}</div>` : '<div>&nbsp;</div>'))
+      .join('') +
+    '</div>'
+  );
+}
+
 export function buildPaymentAckContent(input: {
   row: {
+    customer_name?: unknown;
     invoice_number?: unknown;
+    invoice_date?: unknown;
     invoice_data?: unknown;
     payment_method?: unknown;
     check_number?: unknown;
     amount_paid?: unknown;
     paid_at?: unknown;
     total?: unknown;
+    po_number?: unknown;
   };
   shopName?: string | null;
   timeZone?: string | null;
@@ -247,17 +316,21 @@ export function buildPaymentAckContent(input: {
   const invoiceNumber = paymentAckInvoiceNumber(input.row);
   const method = paymentAckMethod(input.row);
   const text = paymentAckPlainText({
+    shopName: String(input.shopName || ''),
+    customerName: paymentAckCustomerName(input.row),
     invoiceNumber,
+    invoiceDateLabel: paymentAckInvoiceDateLabel(input.row, input.timeZone),
     amountLabel: formatOrgMoney(input.row.amount_paid, input.moneyPrefs),
     dateLabel: paymentAckDateLabel(input.row, input.timeZone),
     method,
     checkNumber: recordedCheckNumberText(method, input.row.check_number),
-    shopName: String(input.shopName || ''),
+    reference: paymentAckReference(input.row),
+    balanceLabel: formatOrgMoney(0, input.moneyPrefs),
   });
   const stamp = paymentAckStampHtml(text);
-  const document = String(input.invoiceHtml || '').trim();
-  const html = document ? `${stamp}${document}` : stamp;
-  return { subject: paymentAckSubject(invoiceNumber), text, html };
+  const provided = String(input.invoiceHtml || '').trim();
+  const document = provided || paymentAckInvoiceCopyHtml(text);
+  return { subject: paymentAckSubject(invoiceNumber), text, html: `${stamp}${document}` };
 }
 
 /** Browser call. Sends only the invoice id. It cannot pass the allow flag. */

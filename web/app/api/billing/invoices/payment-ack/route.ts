@@ -10,7 +10,6 @@ import { serverPaymentAckEnv } from '@/lib/billing/invoice-payment-ack';
 import { fetchDirectoryContactSources, pickCrmReachEmail } from '@/lib/customer-contacts';
 import { loadOrgMoneyPrefs } from '@/lib/org-money';
 import { resolveNumberingTimeZone } from '@/lib/org-timezone';
-import type { ResendFetch } from '@/lib/mail/outgoing-mail';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,7 +19,6 @@ const CLAIM_MS = 15 * 60 * 1000;
 type AckDeps = {
   userClient?: SupabaseClient;
   env?: Record<string, string | undefined>;
-  fetchImpl?: ResendFetch;
 };
 
 /**
@@ -82,6 +80,8 @@ export async function runPaymentAck(req: NextRequest, deps: AckDeps = {}) {
     }
 
     const env = serverPaymentAckEnv(deps.env || process.env);
+    // No fetch is passed. deliverInvoicePaymentAck then refuses the process
+    // fetch, so preview, local, and production cannot post with the Resend key.
     const result = await deliverInvoicePaymentAck({
       row,
       env,
@@ -89,7 +89,6 @@ export async function runPaymentAck(req: NextRequest, deps: AckDeps = {}) {
       shopName: await shopName(supabase, callerOrgId),
       timeZone: (await resolveNumberingTimeZone(supabase, callerOrgId, { allowBrowser: false })).timeZone,
       moneyPrefs: callerOrgId != null ? await loadOrgMoneyPrefs(supabase, callerOrgId) : null,
-      fetchImpl: deps.fetchImpl,
       loadInvoiceHtml: async () => {
         if (!callerOrgId) return null;
         const company = await loadSenderCompany(supabase, callerOrgId);

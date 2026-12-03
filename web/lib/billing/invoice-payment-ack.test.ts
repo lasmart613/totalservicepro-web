@@ -94,25 +94,34 @@ test('payment ack stays off unless the server allow flag is set outside Netlify'
 
 test('acknowledgement copy names amount, date, method, and check number', () => {
   const text = paymentAckPlainText({
+    shopName: 'North Shop',
+    customerName: 'City Clinic',
     invoiceNumber: 'INV-1042',
+    invoiceDateLabel: '9/1/2026',
     amountLabel: '$40.00',
     dateLabel: '9/28/2026',
     method: 'Check',
     checkNumber: '1042',
-    shopName: 'North Shop',
+    reference: 'PO-77',
+    balanceLabel: '$0.00',
   });
   assert.equal(
     text,
     [
       'We received your payment. Thank you.',
       '',
+      'Shop: North Shop',
+      'Customer: City Clinic',
       'Invoice: INV-1042',
+      'Invoice date: 9/1/2026',
       'Amount received: $40.00',
       'Date received: 9/28/2026',
       'Method: Check',
       'Check number: 1042',
+      'PO / reference: PO-77',
+      'Balance remaining: $0.00',
       '',
-      'This invoice is paid in full.',
+      'This invoice is paid in full. A copy of the invoice marked PAID is included in this message.',
       '',
       'North Shop',
     ].join('\n')
@@ -120,28 +129,45 @@ test('acknowledgement copy names amount, date, method, and check number', () => 
   assert.equal(paymentAckSubject('INV-1042'), 'Payment received for invoice INV-1042');
   assert.equal(paymentAckSubject(''), 'Payment received for your invoice');
   const cash = paymentAckPlainText({
+    shopName: 'North Shop',
+    customerName: 'City Clinic',
     invoiceNumber: 'INV-2',
+    invoiceDateLabel: '9/1/2026',
     amountLabel: '$10.00',
     dateLabel: '9/1/2026',
     method: 'Cash',
-    checkNumber: '1042',
-    shopName: 'North Shop',
+    checkNumber: null,
+    reference: '',
+    balanceLabel: '$0.00',
   });
   assert.equal(cash.includes('Check number'), false);
+  assert.equal(cash.includes('PO / reference'), false);
   const built = buildPaymentAckContent({
-    row: paidRow,
+    row: { ...paidRow, customer_name: 'City Clinic', invoice_date: '2026-09-01', invoice_data: { po_number: 'PO-77' } },
     shopName: 'North Shop',
     timeZone: 'UTC',
     invoiceHtml: '<p>invoice body</p>',
   });
   assert.equal(built.subject, 'Payment received for invoice INV-1042');
+  assert.match(built.text, /Shop: North Shop/);
+  assert.match(built.text, /Customer: City Clinic/);
+  assert.match(built.text, /Invoice: INV-1042/);
+  assert.match(built.text, /Invoice date:/);
   assert.match(built.text, /Amount received:/);
   assert.match(built.text, /Date received:/);
   assert.match(built.text, /Method: Check/);
   assert.match(built.text, /Check number: 1042/);
+  assert.match(built.text, /PO \/ reference: PO-77/);
+  assert.match(built.text, /Balance remaining:/);
   assert.match(built.html, /PAID/);
-  assert.match(built.html, /Check number: 1042/);
   assert.match(built.html, /<p>invoice body<\/p>/);
+  const fallback = buildPaymentAckContent({
+    row: { ...paidRow, customer_name: 'City Clinic', invoice_date: '2026-09-01' },
+    shopName: 'North Shop',
+    timeZone: 'UTC',
+  });
+  assert.match(fallback.html, /Invoice copy — PAID/);
+  assert.match(fallback.html, /Invoice date:/);
   assert.equal(paidRow.paid_at, '2026-09-28T15:04:05.000Z');
 });
 
@@ -223,6 +249,43 @@ test('an open local gate sends once and stamps the flag only after the provider 
   assert.match(String(sink.seen[0].body.html), /PAID/);
   assert.equal(sink.counts().marks, 1);
   assert.equal(sink.counts().releases, 0);
+  assert.match(String(sink.seen[0].body.text), /Invoice date:/);
+  assert.match(String(sink.seen[0].body.text), /Balance remaining:/);
+  assert.match(String(sink.seen[0].body.html), /PAID/);
+
+  const originalFetch = globalThis.fetch;
+  let networkCalls = 0;
+  globalThis.fetch = (async () => {
+    networkCalls += 1;
+    throw new Error('network');
+  }) as typeof fetch;
+  try {
+    const blocked = calls();
+    const localProdKey = await deliverInvoicePaymentAck({
+      row: paidRow,
+      env,
+      recipient: 'clinic@example.test',
+      fetchImpl: globalThis.fetch,
+      claim: blocked.claim,
+      markSent: blocked.markSent,
+      releaseClaim: blocked.releaseClaim,
+    });
+    assert.equal(localProdKey.reason, 'no_transport');
+    assert.equal(networkCalls, 0);
+    assert.equal(blocked.counts().claims, 0);
+    const omitted = await deliverInvoicePaymentAck({
+      row: paidRow,
+      env,
+      recipient: 'clinic@example.test',
+      claim: blocked.claim,
+      markSent: blocked.markSent,
+      releaseClaim: blocked.releaseClaim,
+    });
+    assert.equal(omitted.reason, 'no_transport');
+    assert.equal(networkCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 
   const failed = calls();
   const refused = await deliverInvoicePaymentAck({
@@ -255,6 +318,7 @@ test('an open local gate sends once and stamps the flag only after the provider 
 test('payment ack route reads the gate from server env and the clients only pass an invoice id', () => {
   const route = readFileSync(join(here, '../../app/api/billing/invoices/payment-ack/route.ts'), 'utf8');
   assert.match(route, /serverPaymentAckEnv\(deps\.env \|\| process\.env\)/);
+  assert.doesNotMatch(route, /fetchImpl/);
   assert.doesNotMatch(route, /body\.INVOICE_PAYMENT_ACK_SEND|body\.allow|body\.send/);
   assert.doesNotMatch(route, /api\.resend\.com/);
   const page = readFileSync(join(here, '../../app/invoices/page.tsx'), 'utf8');

@@ -20,6 +20,21 @@ import { resendMessage } from './owned-doc-mail.ts';
 
 const DEFAULT_FROM = 'Total Service Pro <contact@medicalrepairnetwork.com>';
 
+/**
+ * global fetch would post to Resend with whatever API key the process has,
+ * including the production key on a laptop, a preview, or production.
+ * Only an injected sink that is not that global fetch may post. The HTTP
+ * route does not pass one.
+ */
+export function paymentAckTransport(
+  fetchImpl: ResendFetch | undefined
+): { ok: true; fetchImpl: ResendFetch } | { ok: false; reason: 'no_transport' } {
+  if (typeof fetchImpl !== 'function' || fetchImpl === globalThis.fetch) {
+    return { ok: false, reason: 'no_transport' };
+  }
+  return { ok: true, fetchImpl };
+}
+
 export type PaymentAckSendResult = {
   emailSent: boolean;
   reason:
@@ -29,6 +44,7 @@ export type PaymentAckSendResult = {
     | 'not_pending'
     | 'netlify_context'
     | 'gate_off'
+    | 'no_transport'
     | 'no_recipient'
     | 'not_configured'
     | 'in_flight'
@@ -69,6 +85,8 @@ export async function deliverInvoicePaymentAck(input: {
   if (!eligible.send) return { emailSent: false, reason: eligible.reason };
   const gate = paymentAckGate(input.env);
   if (!gate.deliver) return { emailSent: false, reason: gate.reason };
+  const transport = paymentAckTransport(input.fetchImpl);
+  if (!transport.ok) return { emailSent: false, reason: transport.reason };
   const recipient = String(input.recipient || '').trim();
   if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
     return { emailSent: false, reason: 'no_recipient' };
@@ -100,7 +118,7 @@ export async function deliverInvoicePaymentAck(input: {
     const response = await postResendEmail({
       apiKey,
       env: input.env,
-      fetchImpl: input.fetchImpl,
+      fetchImpl: transport.fetchImpl,
       message: resendMessage({
         from,
         to: recipient,
