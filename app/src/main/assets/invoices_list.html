@@ -19,6 +19,7 @@
     <title>Invoices · Total Service Pro</title>
 
     <script src="supabase.js"></script>
+    <script src="tsp-parity.js"></script>
     <script>
         var _pendingSession = null;
         (function() {
@@ -189,12 +190,9 @@
                 allInvoices = data || [];
                 renderInvoices(allInvoices);
             } catch (e) {
-                console.warn('Could not load invoices from Supabase, using demo data');
-                allInvoices = [
-                    { id: 101, customer_name: "Desert Dermatology", total: 1240, status: "paid", created_at: "2025-05-22" },
-                    { id: 102, customer_name: "City Medical Center", total: 875, status: "sent", created_at: "2025-05-29" }
-                ];
-                renderInvoices(allInvoices);
+                console.warn('Could not load invoices', e);
+                allInvoices = [];
+                container.innerHTML = '<div class="empty" role="alert">Could not load invoices. ' + (e && e.message ? e.message : '') + '<br><button type="button" class="filter-btn" onclick="loadInvoices()">Retry</button></div>';
             }
         }
 
@@ -209,11 +207,13 @@
                 const statusClass = inv.status === 'paid' ? 'status-paid' : 
                                     inv.status === 'draft' ? 'status-draft' : 'status-sent';
                 const statusLabel = inv.status ? inv.status.charAt(0).toUpperCase() + inv.status.slice(1) : 'Unknown';
+                const number = tspDocNumber(inv);
+                const safeId = String(inv.id == null ? '' : inv.id).replace(/"/g, '');
 
                 return `
-                    <div class="invoice-card" data-status="${inv.status || 'unknown'}" onclick="viewInvoice(${inv.id})" style="cursor:pointer;">
+                    <div class="invoice-card" data-status="${inv.status || 'unknown'}" data-id="${safeId}" onclick="viewInvoice(this.dataset.id)" style="cursor:pointer;">
                         <div class="invoice-info">
-                            <div class="invoice-customer">${inv.customer_name || 'Unknown Customer'}</div>
+                            <div class="invoice-customer">${number ? number + ' · ' : ''}${inv.customer_name || 'Unknown Customer'}</div>
                             <div class="invoice-meta">
                                 ${inv.created_at ? new Date(inv.created_at).toLocaleDateString() : ''} 
                                 • <span class="status-badge ${statusClass}">${statusLabel}</span>
@@ -239,8 +239,8 @@
         }
 
         function viewInvoice(id) {
-            // For now open the form (future: prefill from ID)
-            navTo('invoice_form.html');
+            if (id == null || id === '') return;
+            navTo('invoice_form.html?id=' + encodeURIComponent(id));
         }
 
         function navTo(page) {

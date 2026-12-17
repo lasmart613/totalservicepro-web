@@ -323,6 +323,7 @@
 <div class="toast" id="toast"></div>
 
 <script src="supabase.js"></script>
+<script src="tsp-parity.js"></script>
 <script>
     // ── Extract _s param ──
     var _pendingSession = null;
@@ -379,6 +380,7 @@
     let orgData         = null;
     let selectedSpecialties = [];
     let currentTab      = 'info';
+    let privateBaseline = null;
 
     // ── Init ──
     async function init() {
@@ -393,12 +395,23 @@
         }
 
         try {
-            const { data } = await supabaseClient
+            let res = await supabaseClient
                 .from('organizations')
-                .select('*')
+                .select(TSP_ORG_LIST)
                 .eq('id', orgId)
                 .maybeSingle();
+            if (res.error && /fax|address_line2/i.test(res.error.message || '')) {
+                res = await supabaseClient
+                    .from('organizations')
+                    .select('id, name, address, city, state, zip, phone, email, website, is_active, logo_url, biz_type, specialties, supported_brands, facility_type, laser_models, type, contact_name')
+                    .eq('id', orgId)
+                    .maybeSingle();
+            }
+            if (res.error) throw res.error;
+            const data = res.data;
             if (!data) { showToast('Customer not found or access denied', 'error'); return; }
+            privateBaseline = await tspLoadOrgPrivateFields(supabaseClient, orgId);
+            if (privateBaseline) data.notes = privateBaseline.notes || '';
             orgData = data;
             populateForm(data);
             renderSpecialtyChips();
@@ -465,11 +478,19 @@
     async function loadEquipment() {
         const container = document.getElementById('equipmentList');
         try {
-            const { data } = await supabaseClient
+            let equipRes = await supabaseClient
                 .from('equipment')
-                .select('*')
-                .eq('organization_id', orgId)
+                .select('id, manufacturer, model, serial_number, equipment_type, status, next_pm_due, customer_organization_id, organization_id')
+                .eq('customer_organization_id', orgId)
                 .order('manufacturer');
+            if (equipRes.error && /customer_organization_id/i.test(equipRes.error.message || '')) {
+                equipRes = await supabaseClient
+                    .from('equipment')
+                    .select('id, manufacturer, model, serial_number, equipment_type, status, next_pm_due, organization_id')
+                    .eq('organization_id', orgId)
+                    .order('manufacturer');
+            }
+            const data = equipRes.data;
 
             container.innerHTML = '';
             document.getElementById('statEquip').textContent = data?.length || 0;
@@ -630,28 +651,43 @@
         if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
 
         try {
+            const faxEl = document.getElementById('custFax');
+            const line2El = document.getElementById('custAddressLine2');
+            const faxErr = tspFaxError(faxEl && faxEl.value);
+            if (faxErr) throw new Error(faxErr);
             const updates = {
                 name:         document.getElementById('custName').value.trim(),
                 biz_type:     document.getElementById('custBizType').value,
-                website:      document.getElementById('custWebsite').value.trim(),
-                notes:        document.getElementById('custNotes').value.trim(),
-                phone:        document.getElementById('custPhone').value.trim(),
-                email:        document.getElementById('custEmail').value.trim(),
-                address:      document.getElementById('custAddress').value.trim(),
-                address_line2: (document.getElementById('custAddressLine2') || { value: '' }).value.trim() || null,
-                fax:           (document.getElementById('custFax') || { value: '' }).value.trim() || null,
-                city:         document.getElementById('custCity').value.trim(),
-                state:        document.getElementById('custState').value.trim(),
-                zip:          document.getElementById('custZip').value.trim(),
+                website:      document.getElementById('custWebsite').value.trim() || null,
+                phone:        document.getElementById('custPhone').value.trim() || null,
+                email:        document.getElementById('custEmail').value.trim() || null,
+                address:      document.getElementById('custAddress').value.trim() || null,
+                address_line2: tspNormalizeLine2(line2El && line2El.value),
+                fax:           tspNormalizeFax(faxEl && faxEl.value),
+                city:         document.getElementById('custCity').value.trim() || null,
+                state:        document.getElementById('custState').value.trim() || null,
+                zip:          document.getElementById('custZip').value.trim() || null,
                 specialties:  selectedSpecialties,
                 updated_at:   new Date().toISOString()
             };
+            Object.assign(updates, tspNotesPatch(privateBaseline, document.getElementById('custNotes').value));
 
-            const { error } = await supabaseClient
+            let { error } = await supabaseClient
                 .from('organizations')
                 .update(updates)
                 .eq('id', orgId);
+            if (error && updates.notes !== undefined && /notes|42501|permission/i.test(error.message || '')) {
+                delete updates.notes;
+                delete updates.clear_notes;
+                ({ error } = await supabaseClient.from('organizations').update(updates).eq('id', orgId));
+            }
+            if (error && /fax|address_line2/i.test(error.message || '')) {
+                delete updates.fax;
+                delete updates.address_line2;
+                ({ error } = await supabaseClient.from('organizations').update(updates).eq('id', orgId));
+            }
             if (error) throw error;
+            if (updates.notes !== undefined && privateBaseline) privateBaseline.notes = updates.notes;
 
             document.getElementById('heroName').textContent    = updates.name;
             document.getElementById('headerTitle').textContent = updates.name;

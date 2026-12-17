@@ -16,6 +16,7 @@
         })();
     </script>
     <script src="supabase.js"></script>
+    <script src="tsp-parity.js"></script>
     <script>
         var supabaseClient = supabase.createClient(
             'https://yljztfajyvjzqikxdddf.supabase.co',
@@ -299,12 +300,18 @@
 
             // Upsert organization (company profile)
             let orgId = existingOrgId;
+            const faxErr = (window.tspFaxError || function () { return null; })(document.getElementById('companyFax') && document.getElementById('companyFax').value);
+            const techFaxErr = (window.tspFaxError || function () { return null; })(document.getElementById('techFax') && document.getElementById('techFax').value);
+            if (faxErr || techFaxErr) throw new Error(faxErr || techFaxErr);
+            let companyLine2 = null;
+            try { companyLine2 = window.tspNormalizeLine2 ? tspNormalizeLine2(document.getElementById('companyAddressLine2') && document.getElementById('companyAddressLine2').value) : null; }
+            catch (lineErr) { throw lineErr; }
             const orgData = {
                 name: companyName,
                 type: 'service_company',
                 address: document.getElementById('companyAddress').value.trim() || null,
-                address_line2: (document.getElementById('companyAddressLine2') || { value: '' }).value.trim() || null,
-                fax: (document.getElementById('companyFax') || { value: '' }).value.trim() || null,
+                address_line2: companyLine2,
+                fax: window.tspNormalizeFax ? tspNormalizeFax(document.getElementById('companyFax') && document.getElementById('companyFax').value) : null,
                 city: document.getElementById('companyCity').value.trim() || null,
                 state: document.getElementById('companyState').value.trim().toUpperCase() || null,
                 phone: document.getElementById('companyPhone').value.trim() || null,
@@ -322,6 +329,7 @@
                 firstName: fn,
                 lastName: ln,
                 phone: document.getElementById('techPhone').value.trim() || null,
+                fax: window.tspNormalizeFax ? tspNormalizeFax(document.getElementById('techFax') && document.getElementById('techFax').value) : null,
                 jobTitle: document.getElementById('jobTitle').value.trim() || null,
                 onboardingCompleted: true
             };
@@ -362,6 +370,8 @@
                     state: orgData.state,
                     phone: orgData.phone,
                     website: orgData.website,
+                    fax: orgData.fax,
+                    address_line2: orgData.address_line2,
                     supported_brands: orgData.supported_brands,
                     logo_url: logoUrl || null
                 };
@@ -443,7 +453,11 @@
         if (meta.last_name)  document.getElementById('lastName').value  = meta.last_name;
 
         // Load existing company profile if any (maybeSingle — won't throw if missing)
-        const { data: profile } = await supabaseClient.from('user_profiles').select('*, organizations(*)').eq('id', user.id).maybeSingle();
+        let profileRes = await supabaseClient.from('user_profiles').select('id, first_name, last_name, phone, fax, job_title, organization_id, onboarding_completed, organizations(id, name, address, address_line2, city, state, phone, fax, website, logo_url, supported_brands)').eq('id', user.id).maybeSingle();
+        if (profileRes.error && /fax|address_line2/i.test(profileRes.error.message || '')) {
+            profileRes = await supabaseClient.from('user_profiles').select('id, first_name, last_name, phone, job_title, organization_id, onboarding_completed, organizations(id, name, address, city, state, phone, website, logo_url, supported_brands)').eq('id', user.id).maybeSingle();
+        }
+        const profile = profileRes.data;
 
         // Already completed — skip straight to dashboard, don't show onboarding again
         if (profile?.onboarding_completed === true) {

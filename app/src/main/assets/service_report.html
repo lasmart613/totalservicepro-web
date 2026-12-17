@@ -42,6 +42,7 @@
         }
     </script>
     <script src="supabase.js"></script>
+    <script src="tsp-parity.js"></script>
     <script>
         // Create supabase client in head so session is ready before any body JS
         var supabaseClient = supabase.createClient(
@@ -225,6 +226,23 @@
     <div class="section">
         <div class="section-body">
             <div class="form-group" style="margin-bottom:10px">
+                <label>Equipment type</label>
+                <select id="srEquipmentType" onchange="onSrEquipmentTypeChange()">
+                    <option value="laser">Laser</option>
+                    <option value="lithotriptor">Lithotriptor</option>
+                    <option value="c_arm">C-arm</option>
+                    <option value="anesthesia">Anesthesia</option>
+                    <option value="beds">Beds / exam tables & chairs</option>
+                    <option value="defibrillator">Defibrillator</option>
+                    <option value="endoscope">Endoscope</option>
+                    <option value="infusion_pump">Infusion pump</option>
+                    <option value="patient_monitor">Patient monitor</option>
+                    <option value="sterile_processing">Sterile processing</option>
+                    <option value="ultrasound">Ultrasound</option>
+                    <option value="ventilator">Ventilator</option>
+                </select>
+            </div>
+            <div class="form-group" style="margin-bottom:10px">
                 <label>Manufacturer</label>
                 <select id="mfgSelect" onchange="onMfgChange()">
                     <option value="">— Select Manufacturer —</option>
@@ -303,32 +321,34 @@
             </div>
         </div>
 
+        <div id="srDynamicSections" style="display:none;"></div>
+
         <!-- Electrical Checklist -->
-        <div class="section">
+        <div class="section sr-laser-only">
             <div class="section-hdr" onclick="toggleSection(this)"><h3>⚡ Electrical Checklist</h3><span class="chevron">▼</span></div>
             <div class="section-body" id="checkElectrical"></div>
         </div>
 
         <!-- Mechanical & Optical Checklist -->
-        <div class="section">
+        <div class="section sr-laser-only">
             <div class="section-hdr" onclick="toggleSection(this)"><h3>🔧 Mechanical & Optical</h3><span class="chevron">▼</span></div>
             <div class="section-body" id="checkMechanical"></div>
         </div>
 
         <!-- Aesthetic Checklist -->
-        <div class="section">
+        <div class="section sr-laser-only">
             <div class="section-hdr" onclick="toggleSection(this)"><h3>🎨 Aesthetic Condition</h3><span class="chevron">▼</span></div>
             <div class="section-body" id="checkAesthetic"></div>
         </div>
 
         <!-- Performance Testing (model-specific) -->
-        <div class="section" id="perfSection">
+        <div class="section sr-laser-only" id="perfSection">
             <div class="section-hdr" onclick="toggleSection(this)"><h3>📊 Performance Testing</h3><span class="chevron">▼</span></div>
             <div class="section-body" id="perfBody"></div>
         </div>
 
         <!-- Model-Specific Parameters -->
-        <div class="section" id="paramSection" style="display:none;">
+        <div class="section sr-laser-only" id="paramSection" style="display:none;">
             <div class="section-hdr" onclick="toggleSection(this)"><h3>🔬 System Parameters</h3><span class="chevron">▼</span></div>
             <div class="section-body" id="paramBody"></div>
         </div>
@@ -364,6 +384,8 @@
         <div class="section">
             <div class="section-hdr" onclick="toggleSection(this)"><h3>💬 Comments</h3><span class="chevron">▼</span></div>
             <div class="section-body">
+                <div class="form-group"><label>Work performed</label><textarea id="workPerformed" placeholder="What was done on this visit"></textarea></div>
+                <div class="form-group"><label>Pending issues</label><textarea id="pendingIssues" placeholder="Left for the next visit"></textarea></div>
                 <div class="form-group"><textarea id="comments" placeholder="Parts needed, notes, observations..."></textarea></div>
             </div>
         </div>
@@ -467,42 +489,26 @@
     // Helper to create (or ensure) a customer organization record when a new name is used.
     // Called from the "＋ Use new customer" option and also defensively on saveReport.
     // Uses the values currently in the customer address/contact fields on the form.
+    let selectedCustomerOrgId = null;
     async function ensureCustomerOrganization(name) {
-        if (!name || !currentUser) return;
-        try {
-            const { data: existing } = await supabaseClient
-                .from('organizations')
-                .select('id')
-                .eq('name', name)
-                .eq('type', 'customer')
-                .maybeSingle();
-
-            if (!existing) {
-                const newOrg = {
-                    name: name,
-                    address: document.getElementById('custAddress')?.value.trim() || null,
-                    address_line2: document.getElementById('custAddressLine2')?.value.trim() || null,
-                    city: document.getElementById('custCity')?.value.trim() || null,
-                    state: document.getElementById('custState')?.value.trim() || null,
-                    phone: document.getElementById('custPhone')?.value.trim() || null,
-                    fax: document.getElementById('custFax')?.value.trim() || null,
-                    email: document.getElementById('custEmail')?.value.trim() || null,
-                    type: 'customer',
-                    is_active: true,
-                    created_by: currentUser.id   // Link to your user so RLS policies grant visibility to your service company
-                };
-                const { error: createErr } = await supabaseClient
-                    .from('organizations')
-                    .insert([newOrg]);
-                if (createErr) {
-                    console.warn('Could not create customer organization:', createErr);
-                } else {
-                    loadCustomers();
-                }
-            }
-        } catch (e) {
-            console.warn('ensureCustomerOrganization error (non-fatal):', e);
-        }
+        if (!name || !currentUser) return selectedCustomerOrgId;
+        const faxErr = tspFaxError(document.getElementById('custFax')?.value);
+        if (faxErr) throw new Error(faxErr);
+        if (selectedCustomerOrgId) return selectedCustomerOrgId;
+        const id = await tspCreateShopCustomerOrg(supabaseClient, {
+            serviceOrgId: isValidOrgId(currentUserOrgId) ? currentUserOrgId : undefined,
+            name: name,
+            address: document.getElementById('custAddress')?.value,
+            addressLine2: document.getElementById('custAddressLine2')?.value,
+            city: document.getElementById('custCity')?.value,
+            state: document.getElementById('custState')?.value,
+            phone: document.getElementById('custPhone')?.value,
+            fax: document.getElementById('custFax')?.value,
+            email: document.getElementById('custEmail')?.value
+        });
+        selectedCustomerOrgId = id;
+        loadCustomers();
+        return id;
     }
 
     // Ensure the serviced equipment (laser etc.) from SR is in the canonical Equipment table.
@@ -530,18 +536,31 @@
 
             // Insert - ensure model is never null (table has NOT NULL constraint)
             const safeModel = model || manufacturerOrName || serialNumber || 'Unknown Laser';
-            const { data: inserted, error } = await supabaseClient
-                .from('equipment')
-                .insert([{
-                    organization_id: orgId,
-                    manufacturer: manufacturerOrName || null,
-                    model: safeModel,
-                    serial_number: serialNumber || null,
-                    status: 'Active'
-                }])
-                .select('id')
-                .single();
-            if (error) throw error;
+            const equipType = tspEquipmentTypeOrNull(document.getElementById('srEquipmentType')?.value);
+            const row = {
+                organization_id: orgId,
+                customer_organization_id: selectedCustomerOrgId || null,
+                manufacturer: manufacturerOrName || null,
+                model: safeModel,
+                serial_number: (serialNumber && String(serialNumber).trim()) || null,
+                status: 'Active'
+            };
+            if (equipType) row.equipment_type = equipType;
+            let ins = await supabaseClient.from('equipment').insert([row]).select('id').maybeSingle();
+            if (ins.error && row.customer_organization_id && tspMissingColumn(ins.error, 'customer_organization_id')) {
+                delete row.customer_organization_id;
+                ins = await supabaseClient.from('equipment').insert([row]).select('id').maybeSingle();
+            }
+            if (ins.error && equipType && tspMissingColumn(ins.error, 'equipment_type')) {
+                delete row.equipment_type;
+                ins = await supabaseClient.from('equipment').insert([row]).select('id').maybeSingle();
+            }
+            if (ins.error && !row.serial_number && (ins.error.code === '23502' || /null value/i.test(ins.error.message || ''))) {
+                row.serial_number = '';
+                ins = await supabaseClient.from('equipment').insert([row]).select('id').maybeSingle();
+            }
+            if (ins.error) throw ins.error;
+            const inserted = ins.data;
             console.log('Auto-added missing equipment (laser) from SR:', manufacturerOrName, serialNumber);
             return inserted ? inserted.id : null;
         } catch (e) {
@@ -621,6 +640,140 @@
         document.getElementById('custEmail').value   = reach.email;
         if (document.getElementById('custContact')) document.getElementById('custContact').value = reach.contact;
         document.getElementById('custDropdown').classList.remove('open');
+        selectedCustomerOrgId = org && (org.id || org.customer_organization_id) || null;
+    }
+
+    let srDynamicItems = [];
+    function onSrEquipmentTypeChange() {
+        const type = tspEquipmentTypeOrNull(document.getElementById('srEquipmentType')?.value) || 'laser';
+        const laser = type === 'laser';
+        document.querySelectorAll('.sr-laser-only').forEach(function (el) { el.style.display = laser ? '' : 'none'; });
+        const dyn = document.getElementById('srDynamicSections');
+        if (laser) {
+            if (dyn) dyn.style.display = 'none';
+            srDynamicItems = [];
+            return;
+        }
+        document.getElementById('reportForm').style.display = 'block';
+        document.getElementById('submitBar').style.display = 'flex';
+        loadSrTemplateUI(type);
+    }
+
+    async function loadSrTemplateUI(type) {
+        const dyn = document.getElementById('srDynamicSections');
+        if (!dyn) return;
+        dyn.style.display = 'block';
+        dyn.innerHTML = '<p style="color:var(--txt3);padding:8px 0;">Loading checklist…</p>';
+        srDynamicItems = [];
+        const applied = await tspDetectSrTemplates(supabaseClient);
+        if (applied !== true) {
+            dyn.innerHTML = '<p style="padding:8px 0;">This equipment type uses a checklist template that is not on the database yet. Laser reports still use the built-in checklist.</p>';
+            return;
+        }
+        const templates = await supabaseClient.from('sr_templates').select('id, slug, name, equipment_type, status, is_default').eq('status', 'published');
+        if (templates.error) {
+            dyn.innerHTML = '<p style="padding:8px 0;">Could not load the checklist template.</p>';
+            return;
+        }
+        const rows = templates.data || [];
+        const picked = rows.find(function (t) { return t.equipment_type === type && t.is_default; })
+            || rows.find(function (t) { return t.equipment_type === type; })
+            || rows.find(function (t) { return t.equipment_type === 'general' && t.is_default; });
+        if (!picked) {
+            dyn.innerHTML = '<p style="padding:8px 0;">No published checklist for this equipment type yet.</p>';
+            return;
+        }
+        const links = await supabaseClient.from('sr_template_elements').select('element_id, sort_order').eq('template_id', picked.id).order('sort_order');
+        const ids = (links.data || []).map(function (r) { return r.element_id; }).filter(Boolean);
+        let elements = [];
+        if (ids.length) {
+            const els = await supabaseClient.from('sr_elements').select('id, slug, label, section, input_kind, unit, spec_hint').in('id', ids);
+            const byId = {};
+            (els.data || []).forEach(function (el) { byId[el.id] = el; });
+            elements = (links.data || []).map(function (link) { return byId[link.element_id]; }).filter(Boolean);
+        }
+        const sectionRes = await supabaseClient.from('sr_template_sections').select('section_key, label, sort_order').eq('template_id', picked.id).order('sort_order');
+        const sections = (sectionRes.data || []).map(function (s) { return { key: s.section_key, label: s.label }; });
+        if (!sections.length) {
+            const seen = {};
+            elements.forEach(function (el) {
+                if (!seen[el.section]) { seen[el.section] = true; sections.push({ key: el.section, label: el.section }); }
+            });
+        }
+        srDynamicItems = elements.map(function (el, i) {
+            return {
+                element_id: el.id, section: el.section, label: el.label, result: '',
+                value_numeric: null, unit: el.unit || null, input_kind: el.input_kind || 'pass_fail_na',
+                is_extra: false, sort_order: i, section_label: null, spec_hint: el.spec_hint || null
+            };
+        });
+        renderSrDynamic(sections);
+    }
+
+    function renderSrDynamic(sections) {
+        const dyn = document.getElementById('srDynamicSections');
+        if (!dyn) return;
+        const groups = sections.length ? sections : [{ key: 'checklist', label: 'Checklist' }];
+        dyn.innerHTML = groups.map(function (sec) {
+            const items = srDynamicItems.map(function (item, idx) { return { item: item, idx: idx }; }).filter(function (row) { return row.item.section === sec.key; });
+            const body = items.map(function (row) {
+                if (row.item.input_kind === 'numeric') {
+                    return '<div class="form-group"><label>' + row.item.label + (row.item.unit ? ' (' + row.item.unit + ')' : '') + '</label><input data-sr-idx="' + row.idx + '" data-sr-kind="numeric" value="' + (row.item.value_numeric == null ? '' : row.item.value_numeric) + '" oninput="setSrNumeric(this)"></div>';
+                }
+                const cur = row.item.result;
+                return '<div class="checklist-item"><div class="checklist-label">' + row.item.label + '</div><div class="checklist-btns">'
+                    + ['PASS','FAIL','N/A'].map(function (val) {
+                        return '<button type="button" class="cl-btn ' + val.toLowerCase().replace('/','') + (cur === val ? ' active' : '') + '" onclick="setSrResult(' + row.idx + ', this, \'' + val + '\')">' + val + '</button>';
+                    }).join('') + '</div></div>';
+            }).join('');
+            return '<div class="section"><div class="section-hdr"><h3>' + sec.label + '</h3></div><div class="section-body">' + body
+                + '<button type="button" class="btn btn-secondary" style="margin-top:8px;" onclick="addSrCustomItem(\'' + sec.key + '\', \'' + String(sec.label).replace(/'/g, '') + '\')">Add item</button></div></div>';
+        }).join('');
+        dyn.style.display = 'block';
+    }
+
+    function setSrResult(idx, btn, val) {
+        if (!srDynamicItems[idx]) return;
+        srDynamicItems[idx].result = val;
+        const btns = btn.parentElement.querySelectorAll('.cl-btn');
+        btns.forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+    }
+    function setSrNumeric(input) {
+        const idx = Number(input.getAttribute('data-sr-idx'));
+        if (!srDynamicItems[idx]) return;
+        const n = parseFloat(input.value);
+        srDynamicItems[idx].value_numeric = isFinite(n) ? n : null;
+        srDynamicItems[idx].result = input.value.trim();
+    }
+    function addSrCustomItem(section, label) {
+        const name = prompt('Item label');
+        if (!name || !name.trim()) return;
+        srDynamicItems.push({
+            element_id: null, section: section, section_label: label, label: name.trim(), result: '',
+            value_numeric: null, unit: null, input_kind: 'pass_fail_na', is_extra: true, sort_order: srDynamicItems.length
+        });
+        const sections = [];
+        const seen = {};
+        srDynamicItems.forEach(function (item) {
+            if (seen[item.section]) return;
+            seen[item.section] = true;
+            sections.push({ key: item.section, label: item.section_label || item.section });
+        });
+        renderSrDynamic(sections);
+    }
+    async function persistSrTemplateItems(reportId) {
+        const items = srDynamicItems.map(function (item) {
+            return {
+                element_id: item.element_id, section: item.section, label: item.label, result: item.result || null,
+                value_numeric: item.value_numeric, unit: item.unit, is_extra: !!item.is_extra, sort_order: item.sort_order,
+                section_label: item.section_label || null
+            };
+        });
+        const rpc = await supabaseClient.rpc('replace_service_report_items', { p_report_id: reportId, p_items: items });
+        if (!rpc.error) return;
+        const missing = /PGRST202|42883|Could not find the function|does not exist/i.test(rpc.error.message || '');
+        if (!missing) console.warn('service report items', rpc.error.message);
     }
 
     // Close dropdown when tapping outside
@@ -633,16 +786,25 @@
     async function loadTechCompanyInfo() {
         if (!currentUser) return;
         try {
-            const { data: profile } = await supabaseClient
+            let profileRes = await supabaseClient
                 .from('user_profiles')
-                .select('first_name, last_name, phone, email, job_title, organizations(name, address, city, state, phone, logo_url)')
+                .select('first_name, last_name, phone, fax, email, job_title, organizations(name, address, address_line2, city, state, phone, fax, logo_url)')
                 .eq('id', currentUser.id)
                 .maybeSingle();
+            if (profileRes.error && /fax|address_line2/i.test(profileRes.error.message || '')) {
+                profileRes = await supabaseClient
+                    .from('user_profiles')
+                    .select('first_name, last_name, phone, email, job_title, organizations(name, address, city, state, phone, logo_url)')
+                    .eq('id', currentUser.id)
+                    .maybeSingle();
+            }
+            const profile = profileRes.data;
             if (profile) {
                 const org = profile.organizations || {};
                 techCompanyCache = {
                     tech_name:        [profile.first_name, profile.last_name].filter(Boolean).join(' '),
                     tech_phone:       profile.phone || '',
+                    tech_fax:         profile.fax || '',
                     tech_email:       currentUser.email || '',
                     company_name:     org.name || '',
                     company_address:  org.address || '',
@@ -1331,7 +1493,7 @@
     /* ── COLLECT FORM DATA ── */
     function collectData() {
         const modelKey = document.getElementById('modelSelect').value;
-        const m = MODELS[modelKey];
+        const m = MODELS[modelKey] || { wavelengths: [], params: [] };
 
         // Checklists
         const collectCL = (containerId) => {
@@ -1425,7 +1587,10 @@
             model_type: modelKey,
             equipment_name: document.getElementById('equipName').value,
             sku: document.getElementById('sku').value,
-            serial_number: document.getElementById('serialNum').value,
+            serial_number: document.getElementById('serialNum').value.trim() || null,
+            equipment_type: tspEquipmentTypeOrNull(document.getElementById('srEquipmentType')?.value) || 'laser',
+            work_performed: document.getElementById('workPerformed')?.value.trim() || null,
+            pending_issues: document.getElementById('pendingIssues')?.value.trim() || null,
             service_type: serviceType,
             date_out: document.getElementById('dateOut').value || null,
             next_pm_due: document.getElementById('nextPm').value || null,
@@ -1446,11 +1611,11 @@
             organization_id: isValidOrgId(currentUserOrgId) ? currentUserOrgId : null,
             customer_name:    document.getElementById('custName')?.value.trim() || null,
             customer_address: document.getElementById('custAddress')?.value.trim() || null,
-            customer_address_line2: document.getElementById('custAddressLine2')?.value.trim() || null,
             customer_city:    document.getElementById('custCity')?.value.trim() || null,
             customer_state:   document.getElementById('custState')?.value.trim() || null,
             customer_phone:   document.getElementById('custPhone')?.value.trim() || null,
-            customer_fax:     document.getElementById('custFax')?.value.trim() || null,
+            customer_fax:     tspNormalizeFax(document.getElementById('custFax')?.value),
+            customer_address_line2: tspNormalizeLine2(document.getElementById('custAddressLine2')?.value),
             customer_email:   document.getElementById('custEmail')?.value.trim() || null,
             ticket_number:    document.getElementById('ticketNum')?.value.trim() || null,
             // Technician / company snapshot
@@ -1459,8 +1624,9 @@
             tech_email:           techCompanyCache.tech_email || null,
             tech_company_name:    techCompanyCache.company_name || null,
             tech_company_address: techCompanyCache.company_address || null,
-            tech_company_address_line2: techCompanyCache.company_address_line2 || null,
-            tech_company_fax: techCompanyCache.company_fax || null,
+            tech_company_address_line2: tspNormalizeLine2(techCompanyCache.company_address_line2),
+            tech_company_fax: tspNormalizeFax(techCompanyCache.company_fax),
+            tech_fax: tspNormalizeFax(techCompanyCache.tech_fax),
             tech_company_city:    techCompanyCache.company_city || null,
             tech_company_state:   techCompanyCache.company_state || null,
             tech_company_phone:   techCompanyCache.company_phone || null,
@@ -1478,6 +1644,14 @@
             } catch (e) {}
         }
         if (!currentUser) { showToast('Sign in to save reports', 'error'); return; }
+        const srType = tspEquipmentTypeOrNull(document.getElementById('srEquipmentType')?.value) || 'laser';
+        if (srType !== 'laser') {
+            const applied = await tspDetectSrTemplates(supabaseClient);
+            if (applied !== true || !srDynamicItems.length) {
+                showToast('Checklists for this equipment type are not on this database yet. Laser reports still save.', 'error');
+                return;
+            }
+        }
         const btn = document.getElementById('btnSubmit');
         const draftBtn = document.querySelector('.btn-draft');
         btn.disabled = true; if (draftBtn) draftBtn.disabled = true;
@@ -1507,23 +1681,25 @@
                 );
             }
             let error;
-            if (currentReportId) {
-                // Update existing report
-                ({ error } = await supabaseClient
-                    .from('service_reports')
-                    .update({ ...data, updated_at: new Date().toISOString() })
-                    .eq('id', currentReportId));
-            } else {
-                // Insert new report
-                const { data: inserted, error: insErr } = await supabaseClient
-                    .from('service_reports')
-                    .insert(data)
-                    .select('id')
-                    .maybeSingle();
-                error = insErr;
-                if (inserted) currentReportId = inserted.id; // remember for future saves
+            const payload = { ...data };
+            async function writeReport() {
+                if (currentReportId) {
+                    return supabaseClient.from('service_reports').update({ ...payload, updated_at: new Date().toISOString() }).eq('id', currentReportId);
+                }
+                return supabaseClient.from('service_reports').insert(payload).select('id').maybeSingle();
             }
+            let written = await writeReport();
+            for (let attempt = 0; written.error && attempt < 8; attempt++) {
+                const msg = written.error.message || '';
+                const col = (/Could not find the '([a-z0-9_]+)' column/i.exec(msg) || /column "?([a-z0-9_]+)"?/i.exec(msg) || [])[1];
+                if (!col || !(col in payload)) break;
+                delete payload[col];
+                written = await writeReport();
+            }
+            error = written.error;
+            if (!currentReportId && written.data) currentReportId = written.data.id;
             if (error) throw error;
+            if (srType !== 'laser' && currentReportId) await persistSrTemplateItems(currentReportId);
             if (status === 'draft') {
                 showToast('Draft saved!', 'success');
                 setTimeout(() => navTo('reports_list.html'), 1500);
@@ -1771,6 +1947,12 @@
             set('dateOut',     r.date_out);
             set('nextPm',      r.next_pm_due);
             set('comments',    r.comments);
+            set('workPerformed', r.work_performed);
+            set('pendingIssues', r.pending_issues);
+            if (r.equipment_type && document.getElementById('srEquipmentType')) {
+                document.getElementById('srEquipmentType').value = r.equipment_type;
+                if (r.equipment_type !== 'laser') onSrEquipmentTypeChange();
+            }
             if (r.ground_resistance != null) set('groundRes', r.ground_resistance);
             if (r.leakage_current  != null) set('leakageCur', r.leakage_current);
 

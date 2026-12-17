@@ -46,6 +46,7 @@
 </div>
 
 <script src="supabase.js"></script>
+<script src="tsp-parity.js"></script>
 <script src="service-company-gate.js"></script>
 <script>
     const supabaseClient = supabase.createClient(
@@ -93,29 +94,34 @@
             return;
         }
 
+        const { data: profile } = await supabaseClient.from('user_profiles').select('organization_id').eq('id', user.id).maybeSingle();
         let { data: userManuals } = await supabaseClient
             .from('user_manuals')
-            .select(`manual_id, manuals (id, brand, title, file_path)`)
+            .select(`manual_id, manuals (id, brand, title, file_path, published, is_incomplete)`)
             .eq('user_id', user.id);
+        if (profile && profile.organization_id != null) {
+            const orgRes = await supabaseClient
+                .from('organization_manuals')
+                .select('manual_id, manuals (id, brand, title, file_path, published, is_incomplete)')
+                .eq('organization_id', profile.organization_id);
+            if (!orgRes.error && orgRes.data) userManuals = (userManuals || []).concat(orgRes.data);
+        }
 
         let manuals = [];
 
         if (userManuals && userManuals.length > 0) {
+            const seen = new Set();
             manuals = userManuals
                 .map(row => row.manuals)
-                .filter((row) => row && row.published !== false);
+                .filter((row) => {
+                    if (!row || row.published === false) return false;
+                    const key = String(row.id);
+                    if (seen.has(key)) return false;
+                    seen.add(key);
+                    return true;
+                });
         } else {
-            let { data: allManuals, error: allErr } = await supabaseClient
-                .from('manuals')
-                .select('*')
-                .eq('published', true)
-                .order('brand')
-                .order('title');
-            if (allErr && /published/i.test(allErr.message || '') && /column|schema cache|does not exist/i.test(allErr.message || '')) {
-                const retry = await supabaseClient.from('manuals').select('*').order('brand').order('title');
-                allManuals = retry.data;
-            }
-            manuals = (allManuals || []).filter((row) => row && row.published !== false);
+            manuals = [];
         }
 
         if (manuals.length === 0) {

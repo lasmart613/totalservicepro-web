@@ -1,6 +1,6 @@
 # Total Service Pro — Google Play launch checklist
 
-Android package `com.photometrytools`. This build is `versionName` **0.5.2-beta**, `versionCode` **44**, `targetSdk` **36**. Web `APP_VERSION` stays **0.5.0-beta**. Nothing in this file is a Play Console upload.
+Android package `com.photometrytools`. This build is `versionName` **0.5.5-beta**, `versionCode` **47**, `targetSdk` **36**. Web `APP_VERSION` stays **0.5.0-beta**. Nothing in this file is a Play Console upload.
 
 Policy pages checked 11 Oct 2026:
 
@@ -40,7 +40,7 @@ What you can do:
 
 Google sign-in opens in the browser, then returns to the app. Maps links open the Maps app. The microphone is used only when you start voice mode.
 
-This is a beta (0.5.2-beta).
+This is a beta (0.5.5-beta).
 ```
 
 Do not paste the old README claims about AdMob or bundled Candela manuals. The current manifest has no ads SDK, and the manual library is the live catalog.
