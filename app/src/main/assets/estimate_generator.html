@@ -8,6 +8,7 @@
     <title>Estimate Generator · Total Service Pro</title>
     <!-- html2pdf.js 0.10.1, pinned in assets -->
     <script src="supabase.js"></script>
+    <script src="tsp-parity.js"></script>
     <script>
         var _pendingSession = null;
         (function() {
@@ -119,6 +120,13 @@
                     </div>
                 </div>
             </div>
+            <div class="form-group" style="margin-top:16px;">
+                <label>Saved clinic equipment</label>
+                <select id="clinicEquipment" onchange="onClinicEquipmentPick()">
+                    <option value="">Select a saved system, or enter it below</option>
+                </select>
+                <button type="button" class="btn-secondary" style="margin-top:8px;" onclick="saveClinicEquipment()">Save this equipment on the clinic</button>
+            </div>
             <div class="grid-2" style="margin-top:16px;">
                 <div>
                     <label>Equipment type</label>
@@ -127,7 +135,7 @@
                         <option value="lithotriptor">Lithotriptor</option>
                         <option value="c_arm">C-arm</option>
                         <option value="anesthesia">Anesthesia</option>
-                        <option value="beds">Beds</option>
+                        <option value="beds">Beds / exam tables & chairs</option>
                         <option value="defibrillator">Defibrillator</option>
                         <option value="endoscope">Endoscope</option>
                         <option value="infusion_pump">Infusion pump</option>
@@ -154,8 +162,14 @@
                     <input type="text" id="modelOther" placeholder="Model name" style="display:none;margin-top:6px;">
                 </div>
                 <div>
-                    <label>Serial # / Current Pulse Count</label>
-                    <input type="text" id="serial" placeholder="e.g. GL12345 – 145,000 pulses">
+                    <label>Serial #</label>
+                    <input type="text" id="serial" placeholder="e.g. GL12345">
+                </div>
+            </div>
+            <div class="grid-2" id="pulseCountWrap" style="margin-top:8px;">
+                <div>
+                    <label>Current pulse count</label>
+                    <input type="text" id="pulseCount" placeholder="Lasers only">
                 </div>
             </div>
         </div>
@@ -282,12 +296,21 @@
         if (String(type || 'laser') !== 'laser') return false;
         return own.length === 0;
     }
+    let selectedCustomerOrgId = null;
+    let clinicEquipmentRows = [];
     function onEstimateTypeChange() {
         const mfrSel = document.getElementById('manufacturer');
         const modelSel = document.getElementById('model');
         if (mfrSel) mfrSel.value = '';
         if (modelSel) modelSel.value = '';
         ['manufacturerOther', 'modelOther'].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
+        const pulse = document.getElementById('pulseCountWrap');
+        const type = document.getElementById('equipmentType')?.value || 'laser';
+        if (pulse) pulse.style.display = type === 'laser' ? '' : 'none';
+        if (type !== 'laser') {
+            const pulseInput = document.getElementById('pulseCount');
+            if (pulseInput) pulseInput.value = '';
+        }
         mergeStaticBiomed();
         populateManufacturerSelect();
         refreshEstimateModels();
@@ -549,45 +572,27 @@
             return;
         }
 
-        // === NEW: Auto-create customer in organizations if it doesn't exist ===
-        let orgId = null;
+        const faxErr = tspFaxError(document.getElementById('custFax')?.value);
+        if (faxErr) { alert(faxErr); return; }
+        let orgId = selectedCustomerOrgId;
         try {
-            // Check if customer already exists
-            const { data: existing } = await supabaseClient
-                .from('organizations')
-                .select('id')
-                .eq('name', customerName)
-                .eq('type', 'customer')
-                .maybeSingle();
-
-            if (existing) {
-                orgId = existing.id;
-            } else {
-                // Create new customer
-                const newOrg = {
+            if (!orgId) {
+                orgId = await tspCreateShopCustomerOrg(supabaseClient, {
                     name: customerName,
-                    address: document.getElementById('custAddress')?.value || null,
-                    address_line2: document.getElementById('custAddressLine2')?.value || null,
-                    city: document.getElementById('custCity')?.value || null,
-                    state: document.getElementById('custState')?.value || null,
-                    phone: document.getElementById('custPhone')?.value || null,
-                    fax: document.getElementById('custFax')?.value || null,
-                    email: document.getElementById('custEmail')?.value || null,
-                    type: 'customer',
-                    is_active: true,
-                    created_by: (await supabaseClient.auth.getUser()).data.user?.id || null  // so RLS makes it visible to your service company
-                };
-                const { data: created, error: createErr } = await supabaseClient
-                    .from('organizations')
-                    .insert([newOrg])
-                    .select('id')
-                    .single();
-
-                if (createErr) throw createErr;
-                orgId = created.id;
+                    address: document.getElementById('custAddress')?.value,
+                    addressLine2: document.getElementById('custAddressLine2')?.value,
+                    city: document.getElementById('custCity')?.value,
+                    state: document.getElementById('custState')?.value,
+                    phone: document.getElementById('custPhone')?.value,
+                    fax: document.getElementById('custFax')?.value,
+                    email: document.getElementById('custEmail')?.value,
+                    zip: document.getElementById('custZip')?.value
+                });
+                selectedCustomerOrgId = orgId;
             }
         } catch (e) {
-            console.warn('Could not create/lookup organization:', e);
+            alert(e.message || 'Could not save the customer');
+            return;
         }
 
         // Load user's organization for the estimate record
@@ -608,18 +613,32 @@
             customer_name: customerName,
             organization_id: userOrgId,
             device_model: [estimateManufacturer(), estimateModel()].filter(Boolean).join(' ') || null,
-            serial_pulses: document.getElementById('serial').value || null,
+            serial_pulses: document.getElementById('serial').value.trim() || null,
             services: Array.from(document.querySelectorAll('.service-type:checked')).map(cb => cb.value),
             issues: document.getElementById('issues').value || null,
             total: parseFloat(document.querySelector('.totals span')?.innerText.replace('$','') || 0),
-            estimate_data: {
-                manufacturer: estimateManufacturer(),
-                model: estimateModel(),
-                equipment_type: document.getElementById('equipmentType')?.value || 'laser',
-            }
+            customer_organization_id: orgId || null,
+            estimate_data: (function () {
+                const type = tspEquipmentTypeOrNull(document.getElementById('equipmentType')?.value) || 'laser';
+                const serial = document.getElementById('serial').value.trim() || null;
+                const pulse = type === 'laser' ? (document.getElementById('pulseCount')?.value.trim() || null) : null;
+                const picked = clinicEquipmentRows[Number(document.getElementById('clinicEquipment')?.value)];
+                return {
+                    manufacturer: estimateManufacturer(),
+                    model: estimateModel(),
+                    equipment_type: type,
+                    serial: serial,
+                    pulse_count: pulse,
+                    equipment_id: picked ? picked.id : null
+                };
+            })()
         };
 
-        const { error } = await supabase.from('service_estimates').insert([data]);
+        let { error } = await supabase.from('service_estimates').insert([data]);
+        if (error && /customer_organization_id|column/i.test(error.message || '')) {
+            delete data.customer_organization_id;
+            ({ error } = await supabase.from('service_estimates').insert([data]));
+        }
         if (error) {
             alert('Save failed: ' + error.message);
         } else {
@@ -761,6 +780,70 @@
         if (document.getElementById('custEmail'))   document.getElementById('custEmail').value   = reach.email;
         const dropdown = document.getElementById('custDropdown');
         if (dropdown) dropdown.classList.remove('open');
+        selectedCustomerOrgId = org && (org.id || org.customer_organization_id) || null;
+        loadClinicEquipment(selectedCustomerOrgId);
+    }
+
+    async function loadClinicEquipment(orgId) {
+        const sel = document.getElementById('clinicEquipment');
+        if (!sel) return;
+        sel.innerHTML = '<option value="">Select a saved system, or enter it below</option>';
+        clinicEquipmentRows = [];
+        if (!orgId) return;
+        let res = await supabaseClient.from('equipment')
+            .select('id, equipment_type, manufacturer, model, serial_number')
+            .eq('customer_organization_id', orgId);
+        if (res.error && /customer_organization_id/i.test(res.error.message || '')) {
+            res = await supabaseClient.from('equipment')
+                .select('id, equipment_type, manufacturer, model, serial_number')
+                .eq('organization_id', orgId);
+        }
+        clinicEquipmentRows = res.data || [];
+        clinicEquipmentRows.forEach(function (row, i) {
+            const opt = document.createElement('option');
+            opt.value = String(i);
+            opt.textContent = [row.manufacturer, row.model].filter(Boolean).join(' ') + (row.serial_number ? ' · SN ' + row.serial_number : '');
+            sel.appendChild(opt);
+        });
+    }
+
+    function onClinicEquipmentPick() {
+        const sel = document.getElementById('clinicEquipment');
+        const row = clinicEquipmentRows[Number(sel && sel.value)];
+        if (!row) return;
+        const type = tspEquipmentTypeOrNull(row.equipment_type) || 'laser';
+        const typeSel = document.getElementById('equipmentType');
+        if (typeSel) { typeSel.value = type; onEstimateTypeChange(); }
+        const serial = document.getElementById('serial');
+        if (serial) serial.value = row.serial_number || '';
+    }
+
+    async function saveClinicEquipment() {
+        if (!selectedCustomerOrgId) { alert('Pick or add the clinic first.'); return; }
+        const type = tspEquipmentTypeOrNull(document.getElementById('equipmentType')?.value);
+        const manufacturer = estimateManufacturer();
+        const model = estimateModel();
+        if (!manufacturer || !model) { alert('Manufacturer and model are required.'); return; }
+        const serial = document.getElementById('serial').value.trim() || null;
+        const row = {
+            customer_organization_id: selectedCustomerOrgId,
+            manufacturer: manufacturer,
+            model: model,
+            serial_number: serial
+        };
+        if (type) row.equipment_type = type;
+        let ins = await supabaseClient.from('equipment').insert([row]).select('id').maybeSingle();
+        if (ins.error && type && tspMissingColumn(ins.error, 'equipment_type')) {
+            delete row.equipment_type;
+            ins = await supabaseClient.from('equipment').insert([row]).select('id').maybeSingle();
+        }
+        if (ins.error && !serial && (ins.error.code === '23502' || /null value/i.test(ins.error.message || ''))) {
+            row.serial_number = '';
+            ins = await supabaseClient.from('equipment').insert([row]).select('id').maybeSingle();
+        }
+        if (ins.error) { alert(ins.error.message || 'Could not save equipment'); return; }
+        await loadClinicEquipment(selectedCustomerOrgId);
+        alert('Equipment saved on this clinic.');
     }
 
     // Close dropdown on outside click

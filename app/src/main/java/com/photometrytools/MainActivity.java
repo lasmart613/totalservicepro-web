@@ -633,7 +633,7 @@ public class MainActivity extends AppCompatActivity {
         // Without these, window.open returns null and the page reports a blocked pop-up.
         settings.setSupportMultipleWindows(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
-        settings.setUserAgentString(settings.getUserAgentString() + " TSPAndroid/0.5.2-beta");
+        settings.setUserAgentString(settings.getUserAgentString() + " TSPAndroid/0.5.5-beta");
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
         CookieManager cookies = CookieManager.getInstance();
@@ -1712,6 +1712,14 @@ public class MainActivity extends AppCompatActivity {
             Log.i(TAG, "grok-tts status=" + status + " kind=" + kind);
             if ("audio".equals(kind)) {
                 runOnUiThread(() -> playGrokAudio(body, text, gen));
+                return;
+            }
+            if ("forbidden".equals(kind)) {
+                runOnUiThread(() -> {
+                    if (gen == speechGeneration) {
+                        Toast.makeText(MainActivity.this, GrokSpeech.FORBIDDEN_NOTICE, Toast.LENGTH_LONG).show();
+                    }
+                });
                 return;
             }
             if ("invalid_voice".equals(kind) && !omitVoice) {

@@ -240,6 +240,7 @@
 </div>
 
 <script src="supabase.js"></script>
+<script src="tsp-parity.js"></script>
 <script src="service-company-gate.js"></script>
 <script>
     const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inlsanp0ZmFqeXZqenFpa3hkZGRmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk2MjMzMDYsImV4cCI6MjA4NTE5OTMwNn0.O3qRONKT4XdEoSZTPg0Lg_tLyThMxRAMWjGwHy5W5JM';
@@ -369,7 +370,7 @@
 
         const [manualsRes, profileRes] = await Promise.all([
             // Row '*' includes free_at_add (sticky free add) once 000942 is applied.
-            supabaseClient.from('user_manuals').select('*, manuals(is_incomplete)').eq('user_id', user.id),
+            supabaseClient.from('user_manuals').select('*, manuals(is_incomplete, published)').eq('user_id', user.id),
             supabaseClient.from('user_profiles').select('manual_slots, organization_id').eq('id', user.id).single()
         ]);
 
@@ -379,13 +380,26 @@
             const plain = await supabaseClient.from('user_manuals').select('manual_id').eq('user_id', user.id);
             rows = plain.data || [];
         }
+        currentOrgId = profileRes.data?.organization_id ?? null;
+        if (currentOrgId != null) {
+            const orgRes = await supabaseClient.from('organization_manuals').select('*, manuals(is_incomplete, published)').eq('organization_id', currentOrgId);
+            if (!orgRes.error && orgRes.data) {
+                const seen = new Set(rows.map(r => String(r.manual_id)));
+                orgRes.data.forEach(function (row) {
+                    const manual = Array.isArray(row.manuals) ? row.manuals[0] : row.manuals;
+                    if (manual && manual.published === false) return;
+                    if (row.manual_id == null || seen.has(String(row.manual_id))) return;
+                    seen.add(String(row.manual_id));
+                    rows.push(row);
+                });
+            }
+        }
         userManualIds = new Set(rows.map(r => r.manual_id));
         freeManualIds = new Set(rows.filter(r => {
             const m = Array.isArray(r.manuals) ? r.manuals[0] : r.manuals;
             return r.free_at_add === true || (m && m.is_incomplete === true);
         }).map(r => r.manual_id));
         if (profileRes.data?.manual_slots) FREE_LIMIT = profileRes.data.manual_slots;
-        currentOrgId = profileRes.data?.organization_id ?? null;
     }
 
     function updateAuthUI() {
@@ -569,10 +583,28 @@
         }
 
         try {
-            await supabaseClient.from('user_manuals').insert({
-                user_id: user.id,
-                manual_id: currentManual.id
+            const { data: { session } } = await supabaseClient.auth.getSession();
+            if (!session?.access_token) throw new Error('Please log in first');
+            const resp = await fetch(EDGE_FN_URL, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': 'Bearer ' + SUPABASE_ANON_KEY,
+                    'apikey': SUPABASE_ANON_KEY
+                },
+                body: JSON.stringify({
+                    action: 'add',
+                    manual_id: currentManual.id,
+                    access_token: session.access_token,
+                    source: 'android'
+                })
             });
+            const json = await resp.json().catch(function () { return {}; });
+            if (!resp.ok) {
+                if (resp.status === 404 || json.error === 'not_found') throw new Error('That manual is not available.');
+                if (resp.status === 403 && (json.library_full || json.error === 'library_full')) throw new Error(json.error || 'Your manual library is full.');
+                throw new Error(json.error || 'Could not add this manual.');
+            }
 
             userManualIds.add(currentManual.id);
             if (isManualIncomplete(currentManual)) freeManualIds.add(currentManual.id);

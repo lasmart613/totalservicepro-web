@@ -7,6 +7,14 @@
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="tsp.css">
     <script src="supabase.js"></script>
+    <script src="tsp-parity.js"></script>
+    <script>
+        var supabaseClient = supabase.createClient(
+            'https://yljztfajyvjzqikxdddf.supabase.co',
+            'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inlsanp0ZmFqeXZqenFpa3hkZGRmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk2MjMzMDYsImV4cCI6MjA4NTE5OTMwNn0.O3qRONKT4XdEoSZTPg0Lg_tLyThMxRAMWjGwHy5W5JM',
+            { auth: { persistSession: true, storageKey: 'tsp-auth-token', storage: window.localStorage, autoRefreshToken: true, detectSessionInUrl: false } }
+        );
+    </script>
     <style>
         .form-container { max-width: 820px; margin: 0 auto; padding: 20px; }
         .section { background: var(--surface2); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 20px; }
@@ -89,6 +97,13 @@
         </div>
 
         <div class="form-group">
+            <label>Clinic equipment</label>
+            <select id="clinicEquipment" onchange="onClinicEquipmentPick()">
+                <option value="">Select a saved system, or describe the work below</option>
+            </select>
+        </div>
+
+        <div class="form-group">
             <label>Description / Line Items</label>
             <textarea id="description" rows="4" placeholder="Service performed, parts, etc."></textarea>
         </div>
@@ -116,7 +131,9 @@
 </div>
 
 <script>
-    const supabase = supabaseClient; // assumes global from auth bootstrap if present
+    const supabase = supabaseClient;
+    let selectedCustomerOrgId = null;
+    let clinicEquipmentRows = [];
 
     let serviceOrgId = null;
     let custSearchTimeout = null;
@@ -241,58 +258,91 @@
         var line2El = document.getElementById('custAddressLine2');
         if (line2El && typeof org !== 'undefined' && org) line2El.value = org.address_line2 || '';
         document.getElementById('custDropdown').classList.remove('open');
+        selectedCustomerOrgId = org && (org.id || org.customer_organization_id) || null;
+        loadClinicEquipment(selectedCustomerOrgId);
+    }
+
+    async function loadClinicEquipment(orgId) {
+        const sel = document.getElementById('clinicEquipment');
+        if (!sel) return;
+        sel.innerHTML = '<option value="">Select a saved system, or describe the work below</option>';
+        clinicEquipmentRows = [];
+        if (!orgId) return;
+        let res = await supabase.from('equipment')
+            .select('id, equipment_type, manufacturer, model, serial_number')
+            .eq('customer_organization_id', orgId);
+        if (res.error && /customer_organization_id/i.test(res.error.message || '')) {
+            res = await supabase.from('equipment')
+                .select('id, equipment_type, manufacturer, model, serial_number')
+                .eq('organization_id', orgId);
+        }
+        clinicEquipmentRows = res.data || [];
+        clinicEquipmentRows.forEach(function (row, i) {
+            const opt = document.createElement('option');
+            opt.value = String(i);
+            const sn = row.serial_number ? ' · SN ' + row.serial_number : '';
+            opt.textContent = [row.manufacturer, row.model].filter(Boolean).join(' ') + sn;
+            sel.appendChild(opt);
+        });
+    }
+
+    function onClinicEquipmentPick() {
+        const sel = document.getElementById('clinicEquipment');
+        const row = clinicEquipmentRows[Number(sel && sel.value)];
+        const desc = document.getElementById('description');
+        if (!row || !desc || desc.value.trim()) return;
+        desc.value = [row.manufacturer, row.model, row.serial_number].filter(Boolean).join(' ');
+    }
+
+    async function loadInvoiceFromQuery() {
+        const id = new URLSearchParams(window.location.search).get('id');
+        if (!id) return;
+        const { data, error } = await supabase.from('service_invoices').select('id, invoice_number, customer_name, invoice_date, due_date, description, subtotal, tax, total, status, invoice_data, customer_organization_id').eq('id', id).maybeSingle();
+        if (error || !data) return;
+        const set = (elId, value) => { const el = document.getElementById(elId); if (el && value != null) el.value = value; };
+        set('customer', data.customer_name || '');
+        set('invoiceDate', data.invoice_date ? String(data.invoice_date).slice(0, 10) : '');
+        set('dueDate', data.due_date ? String(data.due_date).slice(0, 10) : '');
+        set('description', data.description || '');
+        set('subtotal', data.subtotal);
+        set('tax', data.tax);
+        set('total', data.total);
+        selectedCustomerOrgId = data.customer_organization_id || null;
+        if (selectedCustomerOrgId) loadClinicEquipment(selectedCustomerOrgId);
+        const title = document.querySelector('h1');
+        const number = tspDocNumber(data);
+        if (title) title.textContent = number ? 'Invoice ' + number : 'Invoice';
     }
 
     async function saveInvoice() {
         const customerName = document.getElementById('customer').value.trim();
         if (!customerName) { alert('Customer name is required'); return; }
+        const faxErr = tspFaxError(document.getElementById('custFax')?.value);
+        if (faxErr) { alert(faxErr); return; }
 
-        // Auto-create customer logic + get user's organization
-        let customerOrgId = null;
+        let customerOrgId = selectedCustomerOrgId;
         let userOrgId = null;
         try {
-            const { data: { user } } = await supabase.auth.getUser();
-            if (user) {
-                const { data: profile } = await supabase
-                    .from('user_profiles')
-                    .select('organization_id')
-                    .eq('id', user.id)
-                    .maybeSingle();
-                userOrgId = profile?.organization_id || null;
-            }
-
-            // Check/create customer org as before...
-            const { data: existing } = await supabase
-                .from('organizations')
-                .select('id')
-                .eq('name', customerName)
-                .eq('type', 'customer')
-                .maybeSingle();
-
-            if (existing) {
-                customerOrgId = existing.id;
-            } else {
-                const newOrg = {
+            userOrgId = await tspServiceOrgId(supabase);
+            if (!customerOrgId) {
+                customerOrgId = await tspCreateShopCustomerOrg(supabase, {
+                    serviceOrgId: userOrgId,
                     name: customerName,
-                    address: document.getElementById('custAddress')?.value || null,
-                    city: document.getElementById('custCity')?.value || null,
-                    state: document.getElementById('custState')?.value || null,
-                    phone: document.getElementById('custPhone')?.value || null,
-                    fax: document.getElementById('custFax')?.value || null,
-                    address_line2: document.getElementById('custAddressLine2')?.value || null,
-                    email: document.getElementById('custEmail')?.value || null,
-                    type: 'customer',
-                    is_active: true,
-                    created_by: (await supabase.auth.getUser()).data.user?.id || null  // so RLS makes it visible to your service company
-                };
-                const { data: created } = await supabase
-                    .from('organizations')
-                    .insert([newOrg])
-                    .select('id')
-                    .single();
-                customerOrgId = created?.id || null;
+                    address: document.getElementById('custAddress')?.value,
+                    city: document.getElementById('custCity')?.value,
+                    state: document.getElementById('custState')?.value,
+                    phone: document.getElementById('custPhone')?.value,
+                    fax: document.getElementById('custFax')?.value,
+                    addressLine2: document.getElementById('custAddressLine2')?.value,
+                    email: document.getElementById('custEmail')?.value,
+                    zip: document.getElementById('custZip')?.value
+                });
+                selectedCustomerOrgId = customerOrgId;
             }
-        } catch(e) {}
+        } catch(e) {
+            alert(e.message || 'Could not save the customer');
+            return;
+        }
 
         const invoiceData = {
             customer_name: customerName,
@@ -304,11 +354,25 @@
             tax: parseFloat(document.getElementById('tax').value) || 0,
             total: parseFloat(document.getElementById('total').value) || 0,
             status: 'draft',
-            created_at: new Date().toISOString()
+            created_at: new Date().toISOString(),
+            customer_organization_id: customerOrgId || null,
+            invoice_data: {
+                invoice_number: null,
+                equipment_id: (function () {
+                    const sel = document.getElementById('clinicEquipment');
+                    const row = clinicEquipmentRows[Number(sel && sel.value)];
+                    return row ? row.id : null;
+                })()
+            }
         };
 
         try {
-            const { error } = await supabase.from('service_invoices').insert([invoiceData]);
+            let { error } = await supabase.from('service_invoices').insert([invoiceData]);
+            if (error && /customer_organization_id|invoice_data|column/i.test(error.message || '')) {
+                delete invoiceData.customer_organization_id;
+                delete invoiceData.invoice_data;
+                ({ error } = await supabase.from('service_invoices').insert([invoiceData]));
+            }
             if (error) throw error;
             alert('Invoice saved!');
             window.location.href = 'invoices_list.html';
@@ -326,6 +390,7 @@
 
     window.onload = function() {
         loadCustomers();
+        loadInvoiceFromQuery();
         // Optional: prefill from URL params if coming from estimate conversion
     }
 </script>
