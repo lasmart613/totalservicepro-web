@@ -244,27 +244,27 @@ const BUCKET_COPY: Record<
   service_company: {
     subject: 'Welcome to Medical Repair Network — tools for your service company',
     heading: 'Welcome to Medical Repair Network',
-    intro: 'Your service company is ready. Pick a tool below to open it. Each button records which features you want to use first.',
+    intro: 'Your service company is ready. Click an item below to get started or learn more.',
   },
   parts_supplier: {
     subject: 'Welcome to Medical Repair Network — tools for parts suppliers',
     heading: 'Welcome to Medical Repair Network',
-    intro: 'Your parts supplier account is ready. Pick a tool below to open it. Each button records which features you want to use first.',
+    intro: 'Your parts supplier account is ready. Click an item below to get started or learn more.',
   },
   customer: {
     subject: 'Welcome to Medical Repair Network — tools for clinic owners',
     heading: 'Welcome to Medical Repair Network',
-    intro: 'Your clinic account is ready. Pick a tool below to open it. Each button records which features you want to use first.',
+    intro: 'Your clinic account is ready. Click an item below to get started or learn more.',
   },
   laser_rental: {
     subject: 'Welcome to Medical Repair Network — tools for laser rental fleets',
     heading: 'Welcome to Medical Repair Network',
-    intro: 'Your rental fleet account is ready. Pick a tool below to open it. Each button records which features you want to use first.',
+    intro: 'Your rental fleet account is ready. Click an item below to get started or learn more.',
   },
   laser_reseller: {
     subject: 'Welcome to Medical Repair Network — tools for laser resellers',
     heading: 'Welcome to Medical Repair Network',
-    intro: 'Your reseller account is ready. Pick a tool below to open it. Each button records which features you want to use first.',
+    intro: 'Your reseller account is ready. Click an item below to get started or learn more.',
   },
 };
 

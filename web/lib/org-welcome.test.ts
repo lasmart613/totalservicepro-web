@@ -503,6 +503,13 @@ test('all five HTML templates include the expected buttons and never invite a re
     assert.equal(welcomeEmailContainsReplyInvite(mail.html, mail.text), false, bucket);
     assert.doesNotMatch(mail.html + mail.text, /Just reply to this email if you have a question/i);
     assert.doesNotMatch(mail.html + mail.text, /reply to this email/i);
+    assert.equal(mail.html.includes('Click an item below to get started or learn more.'), true, `${bucket} html cta`);
+    assert.equal(mail.text.includes('Click an item below to get started or learn more.'), true, `${bucket} text cta`);
+    assert.doesNotMatch(mail.html + mail.text, /records which features/i);
+    assert.doesNotMatch(mail.html + mail.text, /Pick a tool below/i);
+    assert.doesNotMatch(mail.html + mail.text, /records which features you want/i);
+    assert.doesNotMatch(mail.html + mail.text, /button records/i);
+    assert.doesNotMatch(mail.html + mail.text, /which features you want to use first/i);
     for (const label of expected[bucket]) {
       const escaped = label.replace(/&/g, '&amp;');
       assert.equal(mail.html.includes(escaped), true, `${bucket} html ${label}`);
