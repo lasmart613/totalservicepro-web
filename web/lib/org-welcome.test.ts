@@ -20,6 +20,8 @@ import {
   welcomeDestinationPath,
   welcomeEmailContainsReplyInvite,
   welcomeFeaturesForBucket,
+  welcomeInterestAbsoluteUrl,
+  welcomeInterestCanonicalOrigin,
 } from './org-welcome.ts';
 import {
   maybeSendOrgWelcome,
@@ -569,7 +571,7 @@ test('GET interest validation writes nothing; POST logs the click and redirects 
     { admin: db.admin, hasServiceRole: () => true, env: { ORG_WELCOME_LINK_SECRET: SECRET } }
   );
   assert.equal(post.status, 303);
-  assert.equal(new URL(post.headers.get('location') || '', 'https://repairplanet.net').pathname, '/invoices');
+  assert.equal(post.headers.get('location'), 'https://repairplanet.net/invoices');
   assert.equal(db.t.org_feature_interests.length, 1);
   assert.equal(db.t.org_feature_interests[0].feature_key, 'invoices');
 
@@ -582,8 +584,106 @@ test('GET interest validation writes nothing; POST logs the click and redirects 
     { admin: db.admin, hasServiceRole: () => true, env: { ORG_WELCOME_LINK_SECRET: SECRET } }
   );
   assert.equal(bad.status, 303);
-  assert.match(bad.headers.get('location') || '', /\/login|\/hub/);
+  assert.equal(bad.headers.get('location'), 'https://repairplanet.net/login');
   assert.equal(db.t.org_feature_interests.length, 1);
+});
+
+test('POST interest 303 stays on repairplanet.net when req.url is a Netlify deploy host', async () => {
+  const db = fakeAdmin({
+    org_welcome_emails: [
+      {
+        id: WELCOME_ID,
+        organization_id: 77,
+        org_type: 'service_company',
+        recipient_email: 'owner@kilo.test',
+        trigger: 'founder',
+        status: 'dry_run',
+      },
+    ],
+  });
+  const token = signOrgWelcomeToken(
+    { welcome_id: WELCOME_ID, org_id: 77, feature_key: 'invoices' },
+    undefined,
+    { ORG_WELCOME_LINK_SECRET: SECRET }
+  );
+  const netlifyPostUrl =
+    'https://6b2d8a86e60b1e1c432022ec--totalservicepro.netlify.app/api/welcome/interest?redirect=https://evil.example&next=/login&dest=https://evil.example';
+  const env = { ORG_WELCOME_LINK_SECRET: SECRET };
+
+  const valid = await runWelcomeInterestPost(
+    new NextRequest(netlifyPostUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'user-agent': 'TestAgent' },
+      body: JSON.stringify({ t: token, redirect: 'https://evil.example', next: '/login', dest: 'https://evil.example' }),
+    }),
+    { admin: db.admin, hasServiceRole: () => true, env }
+  );
+  assert.equal(valid.status, 303);
+  const validLocation = valid.headers.get('location') || '';
+  assert.equal(validLocation, 'https://repairplanet.net/invoices');
+  assert.equal(new URL(validLocation).origin, 'https://repairplanet.net');
+  assert.doesNotMatch(validLocation, /netlify\.app/i);
+  assert.equal(db.t.org_feature_interests.length, 1);
+
+  const invalid = await runWelcomeInterestPost(
+    new NextRequest(netlifyPostUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ t: 'nope', redirect: 'https://evil.example', next: '/hub', dest: '/invoices' }),
+    }),
+    { admin: db.admin, hasServiceRole: () => true, env }
+  );
+  assert.equal(invalid.status, 303);
+  const invalidLocation = invalid.headers.get('location') || '';
+  assert.equal(invalidLocation, 'https://repairplanet.net/login');
+  assert.equal(new URL(invalidLocation).origin, 'https://repairplanet.net');
+  assert.doesNotMatch(invalidLocation, /netlify\.app/i);
+  assert.equal(db.t.org_feature_interests.length, 1);
+
+  const signedInInvalid = await runWelcomeInterestPost(
+    new NextRequest(netlifyPostUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer unused' },
+      body: JSON.stringify({ t: 'nope' }),
+    }),
+    { admin: db.admin, hasServiceRole: () => true, env }
+  );
+  assert.equal(signedInInvalid.status, 303);
+  assert.equal(signedInInvalid.headers.get('location'), 'https://repairplanet.net/hub');
+  assert.doesNotMatch(signedInInvalid.headers.get('location') || '', /netlify\.app/i);
+});
+
+test('welcome interest redirects use NEXT_PUBLIC_SITE_URL only when it is a non-netlify http(s) origin', () => {
+  assert.equal(welcomeInterestCanonicalOrigin({}), 'https://repairplanet.net');
+  assert.equal(
+    welcomeInterestCanonicalOrigin({ NEXT_PUBLIC_SITE_URL: 'https://repairplanet.net/' }),
+    'https://repairplanet.net'
+  );
+  assert.equal(
+    welcomeInterestCanonicalOrigin({
+      NEXT_PUBLIC_SITE_URL: 'https://6b2d8a86e60b1e1c432022ec--totalservicepro.netlify.app',
+    }),
+    'https://repairplanet.net'
+  );
+  assert.equal(
+    welcomeInterestCanonicalOrigin({ NEXT_PUBLIC_SITE_URL: 'https://deploy-preview-425--totalservicepro.netlify.app' }),
+    'https://repairplanet.net'
+  );
+  assert.equal(welcomeInterestCanonicalOrigin({ NEXT_PUBLIC_SITE_URL: 'javascript:alert(1)' }), 'https://repairplanet.net');
+  assert.equal(welcomeInterestCanonicalOrigin({ NEXT_PUBLIC_SITE_URL: 'not a url' }), 'https://repairplanet.net');
+  assert.equal(
+    welcomeInterestCanonicalOrigin({ NEXT_PUBLIC_SITE_URL: 'https://preview.example.test' }),
+    'https://preview.example.test'
+  );
+  assert.equal(welcomeInterestAbsoluteUrl('/invoices', {}), 'https://repairplanet.net/invoices');
+  assert.equal(welcomeInterestAbsoluteUrl('https://evil.example', {}), 'https://repairplanet.net/hub');
+  assert.equal(welcomeInterestAbsoluteUrl('//evil.example', {}), 'https://repairplanet.net/hub');
+  assert.equal(
+    welcomeInterestAbsoluteUrl('/login', {
+      NEXT_PUBLIC_SITE_URL: 'https://6b2d8a86e60b1e1c432022ec--totalservicepro.netlify.app',
+    }),
+    'https://repairplanet.net/login'
+  );
 });
 
 test('open-redirect feature keys never leave the allow-list', async () => {
@@ -702,6 +802,12 @@ test('welcome triggers are wired at founder, claims, onboarding, and company, an
     /postOrgWelcome/
   );
   assert.match(subnav, /\/admin\/god\/welcome-interests/);
+  const interestApi = readFileSync(join(here, 'org-welcome-api.ts'), 'utf8');
+  const interestPage = readFileSync(join(here, '../app/welcome/interest/page.tsx'), 'utf8');
+  assert.match(interestApi, /welcomeInterestAbsoluteUrl/);
+  assert.doesNotMatch(interestApi, /new URL\([^)]*req\.url/);
+  assert.match(interestPage, /welcomeInterestAbsoluteUrl\('\/hub'\)/);
+  assert.doesNotMatch(interestPage, /redirect\('\/hub'\)/);
 });
 
 test('migration 000985 matches organizations.id bigint and locks both tables to service role', () => {

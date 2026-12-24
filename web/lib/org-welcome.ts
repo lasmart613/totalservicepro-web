@@ -7,6 +7,7 @@
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { directoryEmailKey, escHtml, stripBidi } from './directory-review.ts';
+import { safeRedirectPath } from './safe-redirect.ts';
 import { PRODUCTION_SITE_ORIGIN } from './site-origin.ts';
 
 export const ORG_WELCOME_LINK_SECRET_MIN = 32;
@@ -235,6 +236,41 @@ export function verifyOrgWelcomeToken(
 export function orgWelcomeInterestUrl(token: string, origin = PRODUCTION_SITE_ORIGIN): string {
   const base = String(origin || PRODUCTION_SITE_ORIGIN).replace(/\/$/, '');
   return `${base}${ORG_WELCOME_INTEREST_PATH}?t=${encodeURIComponent(token)}`;
+}
+
+function isNetlifyAppHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === 'netlify.app' || host.endsWith('.netlify.app');
+}
+
+/**
+ * Canonical origin for welcome-interest redirects.
+ * Uses NEXT_PUBLIC_SITE_URL only when it is a valid http(s) origin that is
+ * not a *.netlify.app host. Otherwise falls back to https://repairplanet.net.
+ * Never uses req.url, Host, or deploy-preview URLs.
+ */
+export function welcomeInterestCanonicalOrigin(env?: EnvLike): string {
+  const raw = String(envOf(env).NEXT_PUBLIC_SITE_URL || '').trim();
+  if (!raw) return PRODUCTION_SITE_ORIGIN;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return PRODUCTION_SITE_ORIGIN;
+    if (url.username || url.password) return PRODUCTION_SITE_ORIGIN;
+    if (!url.hostname || isNetlifyAppHost(url.hostname)) return PRODUCTION_SITE_ORIGIN;
+    return url.origin;
+  } catch {
+    return PRODUCTION_SITE_ORIGIN;
+  }
+}
+
+/**
+ * Absolute welcome-interest redirect. Destination paths stay on the
+ * same-origin allow-list; off-site or unsafe values fall back to /hub.
+ */
+export function welcomeInterestAbsoluteUrl(path: unknown, env?: EnvLike): string {
+  const origin = welcomeInterestCanonicalOrigin(env);
+  const safe = safeRedirectPath(typeof path === 'string' ? path : '', origin, '/hub');
+  return new URL(safe, origin).toString();
 }
 
 const BUCKET_COPY: Record<

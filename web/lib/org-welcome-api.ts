@@ -25,6 +25,7 @@ import {
   welcomeFeatureByKey,
   welcomeContactFirstName,
   welcomeFeaturesForBucket,
+  welcomeInterestAbsoluteUrl,
   type OrgWelcomeBucket,
 } from '@/lib/org-welcome';
 
@@ -578,11 +579,14 @@ export async function runWelcomeInterestPost(req: NextRequest, deps: WelcomeInte
     token = form?.get('t') ?? form?.get('token');
   }
   const result = await confirmWelcomeInterest(req, token, deps);
+  const env = envOf(deps.env);
+  // Resolve against the canonical public origin. req.url on Netlify is the
+  // internal deploy host and would drop repairplanet.net session cookies.
   if (!result.ok) {
-    return NextResponse.redirect(new URL(result.redirect, req.url), 303);
+    return NextResponse.redirect(welcomeInterestAbsoluteUrl(result.redirect, env), 303);
   }
   const dest = result.destPath.startsWith('/') ? result.destPath : '/hub';
-  return NextResponse.redirect(new URL(dest, req.url), 303);
+  return NextResponse.redirect(welcomeInterestAbsoluteUrl(dest, env), 303);
 }
 
 export async function welcomeInterestAutoSubmitEligible(
