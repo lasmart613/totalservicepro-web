@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { LISTING_CLAIM_REFUSALS, verifyDirectoryListingInvite } from '@/lib/directory-review';
 import { maybeSendOrgWelcomeSafe } from '@/lib/org-welcome-api';
+import { welcomeContactFirstName } from '@/lib/org-welcome';
 
 
 type Rpc = (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { message?: string } | null }>;
@@ -60,6 +61,8 @@ export async function runDirectoryClaim(req: NextRequest, deps: DirectoryClaimDe
     await maybeSendOrgWelcomeSafe({
       organizationId: r.organization_id as string | number,
       recipientEmail: user.email,
+      contactName: welcomeContactFirstName(typeof body.firstName === 'string' ? body.firstName : null),
+      userId: user.id,
       trigger: 'directory_claim',
     });
   }

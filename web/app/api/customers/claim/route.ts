@@ -7,6 +7,7 @@ import { openCustomerInvite } from '@/lib/customer-invite';
 import { CLAIM_REFUSED_MESSAGE, type ClaimErrorCode } from '@/lib/claim-error';
 import { asClaimSignupMeta, claimSignupMetadataClearPatch } from '@/lib/claim-signup-metadata';
 import { maybeSendOrgWelcomeSafe } from '@/lib/org-welcome-api';
+import { welcomeContactFirstName } from '@/lib/org-welcome';
 
 /**
  * POST /api/customers/claim
@@ -219,7 +220,7 @@ export async function runCustomerClaim(
 
     const { data: org } = await writer
       .from('organizations')
-      .select('id, name, email, type')
+      .select('id, name, email, type, contact_name')
       .eq('id', payload.orgId)
       .maybeSingle();
 
@@ -293,6 +294,8 @@ export async function runCustomerClaim(
       orgType: org.type,
       recipientEmail: user.email,
       companyName: org.name,
+      contactName: welcomeContactFirstName(first, (org as { contact_name?: string | null }).contact_name),
+      userId: user.id,
       trigger: 'clinic_claim',
       admin: writer,
     });

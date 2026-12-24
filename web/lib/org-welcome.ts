@@ -149,6 +149,17 @@ export function orgWelcomeTestRecipient(env?: EnvLike): string | null {
   return raw;
 }
 
+/** First token of the first non-empty contact/profile/org name, or null. */
+export function welcomeContactFirstName(...values: unknown[]): string | null {
+  for (const value of values) {
+    const raw = stripBidi(value).trim();
+    if (!raw) continue;
+    const first = raw.split(/\s+/)[0];
+    if (first) return first;
+  }
+  return null;
+}
+
 export function isForbiddenWelcomeRecipient(email: string | null | undefined, env?: EnvLike): boolean {
   const key = directoryEmailKey(email);
   if (!key || !key.includes('@')) return true;

@@ -23,6 +23,7 @@ import {
   verifyOrgWelcomeToken,
   welcomeDestinationPath,
   welcomeFeatureByKey,
+  welcomeContactFirstName,
   welcomeFeaturesForBucket,
   type OrgWelcomeBucket,
 } from '@/lib/org-welcome';
@@ -46,6 +47,7 @@ export type MaybeSendOrgWelcomeInput = {
   companyName?: string | null;
   contactName?: string | null;
   trigger: OrgWelcomeTrigger;
+  userId?: string | null;
   admin?: AdminLike;
   env?: Record<string, string | undefined>;
   sendEmail?: (mail: { to: string[]; subject: string; html: string; text: string; from: string }) => Promise<{
@@ -74,10 +76,16 @@ function isUniqueViolation(error: { code?: string; message?: string } | null | u
 async function loadOrg(
   admin: AdminLike,
   organizationId: string | number
-): Promise<{ id: string | number; name: string | null; type: string | null; email: string | null } | null> {
+): Promise<{
+  id: string | number;
+  name: string | null;
+  type: string | null;
+  email: string | null;
+  contact_name: string | null;
+} | null> {
   const { data } = await admin
     .from('organizations')
-    .select('id, name, type, email')
+    .select('id, name, type, email, contact_name')
     .eq('id', organizationId)
     .maybeSingle();
   if (!data?.id) return null;
@@ -86,18 +94,27 @@ async function loadOrg(
     name: data.name ?? null,
     type: data.type ?? null,
     email: data.email ?? null,
+    contact_name: data.contact_name ?? null,
   };
+}
+
+async function loadProfileFirstName(admin: AdminLike, userId: string | null | undefined): Promise<string | null> {
+  if (!userId) return null;
+  const { data } = await admin.from('user_profiles').select('first_name').eq('id', userId).maybeSingle();
+  return typeof data?.first_name === 'string' ? data.first_name : null;
 }
 
 async function existingWelcome(admin: AdminLike, organizationId: string | number) {
   const { data, error } = await admin
     .from('org_welcome_emails')
-    .select('id, status')
+    .select('id, status, recipient_email, org_type')
     .eq('organization_id', organizationId)
     .maybeSingle();
   if (error) return { error, row: null };
   return { error: null, row: data ?? null };
 }
+
+const REUSABLE_WELCOME_STATUSES = new Set(['dry_run', 'skipped', 'failed', 'pending']);
 
 async function insertWelcome(
   admin: AdminLike,
@@ -147,19 +164,45 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
     if (prior.error && /org_welcome_emails|schema cache|does not exist/i.test(String(prior.error.message || ''))) {
       return { ok: true, status: 'skipped', skip_reason: 'table_missing' };
     }
-    if (prior.row) {
+    const priorStatus = prior.row ? String(prior.row.status || '') : '';
+    if (prior.row && priorStatus === 'sent') {
       return { ok: true, status: 'skipped', skip_reason: 'already_recorded', welcome_id: String(prior.row.id) };
     }
+    if (prior.row && !isOrgWelcomeEnabled(env)) {
+      return {
+        ok: true,
+        status: priorStatus || 'dry_run',
+        skip_reason: 'already_recorded',
+        welcome_id: String(prior.row.id),
+      };
+    }
+    const reuseId =
+      prior.row && REUSABLE_WELCOME_STATUSES.has(priorStatus) ? String(prior.row.id) : prior.row ? String(prior.row.id) : null;
 
     const org = await loadOrg(admin, orgId);
     const orgType = String(input.orgType || org?.type || '');
     const bucket = mapOrgTypeToWelcomeBucket(orgType);
-    const recipientRaw = String(input.recipientEmail || org?.email || '')
+    const recipientRaw = String(input.recipientEmail || org?.email || prior.row?.recipient_email || '')
       .trim()
       .toLowerCase();
     const companyName = input.companyName ?? org?.name ?? null;
+    const profileFirst = await loadProfileFirstName(admin, input.userId);
+    const contactName = welcomeContactFirstName(input.contactName, profileFirst, org?.contact_name);
 
     const writeSkip = async (status: string, skip_reason: string) => {
+      if (reuseId) {
+        await admin
+          .from('org_welcome_emails')
+          .update({
+            org_type: bucket || orgType || 'unknown',
+            recipient_email: recipientRaw || 'unknown',
+            trigger: input.trigger,
+            status,
+            skip_reason,
+          })
+          .eq('id', reuseId);
+        return { ok: true, status, skip_reason, welcome_id: reuseId };
+      }
       const inserted = await insertWelcome(admin, {
         organization_id: orgId,
         org_type: bucket || orgType || 'unknown',
@@ -191,18 +234,41 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
       return writeSkip('skipped', 'missing_resend');
     }
 
-    const pending = await insertWelcome(admin, {
-      organization_id: orgId,
-      org_type: bucket,
-      recipient_email: recipientRaw,
-      trigger: input.trigger,
-      status: 'pending',
-    });
-    if (pending.duplicate) {
-      return { ok: true, status: 'skipped', skip_reason: 'already_recorded' };
-    }
-    if (!pending.id) {
-      return { ok: true, status: 'skipped', skip_reason: 'insert_failed' };
+    let welcomeId = reuseId;
+    if (welcomeId) {
+      await admin
+        .from('org_welcome_emails')
+        .update({
+          org_type: bucket,
+          recipient_email: recipientRaw,
+          trigger: input.trigger,
+          status: 'pending',
+          skip_reason: null,
+        })
+        .eq('id', welcomeId);
+    } else {
+      const pending = await insertWelcome(admin, {
+        organization_id: orgId,
+        org_type: bucket,
+        recipient_email: recipientRaw,
+        trigger: input.trigger,
+        status: 'pending',
+      });
+      if (pending.duplicate) {
+        const again = await existingWelcome(admin, orgId);
+        if (again.row && String(again.row.status) === 'sent') {
+          return { ok: true, status: 'skipped', skip_reason: 'already_recorded', welcome_id: String(again.row.id) };
+        }
+        if (again.row && isOrgWelcomeEnabled(env) && REUSABLE_WELCOME_STATUSES.has(String(again.row.status || ''))) {
+          welcomeId = String(again.row.id);
+        } else {
+          return { ok: true, status: 'skipped', skip_reason: 'already_recorded' };
+        }
+      } else if (!pending.id) {
+        return { ok: true, status: 'skipped', skip_reason: 'insert_failed' };
+      } else {
+        welcomeId = pending.id;
+      }
     }
 
     const testTo = orgWelcomeTestRecipient(env);
@@ -212,14 +278,14 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
       key: f.key,
       label: f.label,
       href: orgWelcomeInterestUrl(
-        signOrgWelcomeToken({ welcome_id: pending.id!, org_id: orgId, feature_key: f.key }, undefined, env),
+        signOrgWelcomeToken({ welcome_id: welcomeId!, org_id: orgId, feature_key: f.key }, undefined, env),
         PRODUCTION_SITE_ORIGIN
       ),
     }));
     const mail = buildOrgWelcomeEmail({
       bucket,
       companyName,
-      contactName: input.contactName,
+      contactName,
       links,
     });
     const from = orgWelcomeFromAddress(env);
@@ -238,19 +304,19 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
           resend_id: sent.id ?? null,
           sent_at: sent.ok ? new Date().toISOString() : null,
         })
-        .eq('id', pending.id);
+        .eq('id', welcomeId);
       return {
         ok: true,
         status: sent.ok ? 'sent' : 'failed',
         skip_reason: sent.ok ? (testTo ? 'test_recipient' : null) : 'send_failed',
-        welcome_id: pending.id,
+        welcome_id: welcomeId,
       };
     } catch {
       await admin
         .from('org_welcome_emails')
         .update({ status: 'failed', skip_reason: 'send_failed' })
-        .eq('id', pending.id);
-      return { ok: true, status: 'failed', skip_reason: 'send_failed', welcome_id: pending.id };
+        .eq('id', welcomeId);
+      return { ok: true, status: 'failed', skip_reason: 'send_failed', welcome_id: welcomeId };
     }
   } catch (e) {
     console.error('org welcome send', e);
@@ -270,7 +336,9 @@ function bearer(req: NextRequest): string {
   return (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
 }
 
-async function userFromBearer(token: string): Promise<{ id: string; email?: string | null } | null> {
+async function userFromBearer(
+  token: string
+): Promise<{ id: string; email?: string | null; user_metadata?: Record<string, unknown> | null } | null> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
   const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
   if (!url || !anon || !token) return null;
@@ -279,7 +347,9 @@ async function userFromBearer(token: string): Promise<{ id: string; email?: stri
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data } = await c.auth.getUser(token);
-  return data.user ? { id: data.user.id, email: data.user.email } : null;
+  return data.user
+    ? { id: data.user.id, email: data.user.email, user_metadata: (data.user.user_metadata || null) as Record<string, unknown> | null }
+    : null;
 }
 
 export async function callerOwnsOrg(
@@ -320,7 +390,9 @@ export async function callerIsOrgMember(
 }
 
 export type OrgWelcomeRouteDeps = {
-  getUser?: (token: string) => Promise<{ id: string; email?: string | null } | null>;
+  getUser?: (
+    token: string
+  ) => Promise<{ id: string; email?: string | null; user_metadata?: Record<string, unknown> | null } | null>;
   admin?: AdminLike;
   hasServiceRole?: () => boolean;
   send?: typeof maybeSendOrgWelcome;
@@ -344,11 +416,15 @@ export async function runOrgWelcomeTrigger(req: NextRequest, deps: OrgWelcomeRou
   const owns = await callerOwnsOrg(admin, user.id, organizationId as string | number);
   if (!owns) return NextResponse.json({ error: 'Not allowed' }, { status: 403 });
   const org = await loadOrg(admin, organizationId as string | number);
+  const metaFirst =
+    user.user_metadata && typeof user.user_metadata.first_name === 'string' ? user.user_metadata.first_name : null;
   await maybeSendOrgWelcomeSafe({
     organizationId: organizationId as string | number,
     orgType: org?.type,
     recipientEmail: user.email,
     companyName: org?.name,
+    contactName: welcomeContactFirstName(metaFirst, org?.contact_name),
+    userId: user.id,
     trigger: 'org_welcome',
     admin,
   });
@@ -555,7 +631,7 @@ export async function runGodWelcomeInterests(req: NextRequest, deps: GodWelcomeI
         rows: [],
         by_feature: {},
         by_org_type: {},
-        hint: 'Apply web/supabase/migrations/20261224_000984_org_welcome_emails.sql on a non-production database first.',
+        hint: 'Apply web/supabase/migrations/20261224_000985_org_welcome_emails.sql on a non-production database first.',
       });
     }
     const welcomes = (welcomesRes.data || []) as WelcomeRow[];

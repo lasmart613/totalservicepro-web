@@ -18,6 +18,7 @@ import {
   type FounderOrgRow,
 } from '@/lib/signup-trial';
 import { maybeSendOrgWelcomeSafe } from '@/lib/org-welcome-api';
+import { welcomeContactFirstName } from '@/lib/org-welcome';
 
 /**
  * POST /api/org/founder
@@ -325,6 +326,11 @@ export async function runOrgFounder(req: NextRequest, deps: FounderDeps = {}) {
       organizationId,
       orgType,
       recipientEmail: user.email,
+      contactName: welcomeContactFirstName(
+        profile.firstName,
+        user.user_metadata && typeof user.user_metadata.first_name === 'string' ? user.user_metadata.first_name : null
+      ),
+      userId: user.id,
       trigger: 'founder',
       admin,
     });

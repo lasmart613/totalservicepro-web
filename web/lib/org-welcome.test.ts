@@ -13,6 +13,7 @@ import {
   isOrgWelcomeEnabled,
   mapOrgTypeToWelcomeBucket,
   orgWelcomeFromAddress,
+  welcomeContactFirstName,
   orgWelcomeInterestUrl,
   signOrgWelcomeToken,
   verifyOrgWelcomeToken,
@@ -96,6 +97,12 @@ function fakeAdmin(seed: Record<string, Row[]> = {}) {
   return { t, admin: { from: (table: string) => builder(table) } };
 }
 
+test('contact greeting uses the first name and otherwise falls back later', () => {
+  assert.equal(welcomeContactFirstName('Alex Rivera', 'Org Contact'), 'Alex');
+  assert.equal(welcomeContactFirstName('', '  Pat  '), 'Pat');
+  assert.equal(welcomeContactFirstName(null, undefined, ''), null);
+});
+
 test('org types map onto the five welcome buckets, including legacy aliases', () => {
   assert.equal(mapOrgTypeToWelcomeBucket('service_company'), 'service_company');
   assert.equal(mapOrgTypeToWelcomeBucket('service'), 'service_company');
@@ -164,6 +171,86 @@ test('hard send gate defaults OFF and writes dry_run without sending', async () 
   assert.equal(mails.length, 0);
   assert.equal(db.t.org_welcome_emails.length, 1);
   assert.equal(db.t.org_welcome_emails[0].status, 'dry_run');
+});
+
+test('dry_run does not lock the org out: enabling send upgrades the row, then sent stays idempotent', async () => {
+  const db = fakeAdmin();
+  const mails: unknown[] = [];
+  const dry = await maybeSendOrgWelcome({
+    organizationId: 77,
+    orgType: 'service_company',
+    recipientEmail: 'owner@kilo.test',
+    companyName: 'Kilo Laser',
+    contactName: 'Alex Rivera',
+    trigger: 'founder',
+    admin: db.admin,
+    env: { ORG_WELCOME_LINK_SECRET: SECRET },
+    sendEmail: async (m) => {
+      mails.push(m);
+      return { ok: true, id: 're_dry' };
+    },
+  });
+  assert.equal(dry.status, 'dry_run');
+  assert.equal(mails.length, 0);
+  const againOff = await maybeSendOrgWelcome({
+    organizationId: 77,
+    orgType: 'service_company',
+    recipientEmail: 'owner@kilo.test',
+    trigger: 'org_welcome',
+    admin: db.admin,
+    env: { ORG_WELCOME_LINK_SECRET: SECRET },
+    sendEmail: async (m) => {
+      mails.push(m);
+      return { ok: true };
+    },
+  });
+  assert.equal(againOff.skip_reason, 'already_recorded');
+  assert.equal(db.t.org_welcome_emails.length, 1);
+  assert.equal(db.t.org_welcome_emails[0].status, 'dry_run');
+  assert.equal(mails.length, 0);
+
+  const enabled = {
+    ORG_WELCOME_EMAIL_ENABLED: 'true',
+    ORG_WELCOME_LINK_SECRET: SECRET,
+    RESEND_API_KEY: 're_test',
+  };
+  const upgraded = await maybeSendOrgWelcome({
+    organizationId: 77,
+    orgType: 'service_company',
+    recipientEmail: 'owner@kilo.test',
+    companyName: 'Kilo Laser',
+    contactName: 'Alex Rivera',
+    trigger: 'org_welcome',
+    admin: db.admin,
+    env: enabled,
+    sendEmail: async (m) => {
+      mails.push(m);
+      return { ok: true, id: 're_live' };
+    },
+  });
+  assert.equal(upgraded.status, 'sent');
+  assert.equal(mails.length, 1);
+  assert.equal(db.t.org_welcome_emails.length, 1);
+  assert.equal(db.t.org_welcome_emails[0].status, 'sent');
+  assert.equal(db.t.org_welcome_emails[0].resend_id, 're_live');
+  assert.equal(db.t.org_welcome_emails[0].skip_reason, null);
+  assert.match(String((mails[0] as { html: string }).html), /Hi Alex,/);
+
+  const afterSent = await maybeSendOrgWelcome({
+    organizationId: 77,
+    orgType: 'service_company',
+    recipientEmail: 'owner@kilo.test',
+    trigger: 'directory_claim',
+    admin: db.admin,
+    env: enabled,
+    sendEmail: async (m) => {
+      mails.push(m);
+      return { ok: true, id: 're_dup' };
+    },
+  });
+  assert.equal(afterSent.skip_reason, 'already_recorded');
+  assert.equal(mails.length, 1);
+  assert.equal(db.t.org_welcome_emails[0].status, 'sent');
 });
 
 test('enabled send fails closed when the link secret is missing or short', async () => {
@@ -501,10 +588,10 @@ test('welcome triggers are wired at founder, claims, onboarding, and company, an
   assert.match(subnav, /\/admin\/god\/welcome-interests/);
 });
 
-test('migration 000984 matches organizations.id bigint and locks both tables to service role', () => {
-  const sql = readFileSync(join(here, '../supabase/migrations/20261224_000984_org_welcome_emails.sql'), 'utf8');
+test('migration 000985 matches organizations.id bigint and locks both tables to service role', () => {
+  const sql = readFileSync(join(here, '../supabase/migrations/20261224_000985_org_welcome_emails.sql'), 'utf8');
   const rollback = readFileSync(
-    join(here, '../supabase/migrations/20261224_000984_org_welcome_emails_rollback.sql'),
+    join(here, '../supabase/migrations/20261224_000985_org_welcome_emails_rollback.sql'),
     'utf8'
   );
   assert.match(sql, /organization_id bigint NOT NULL REFERENCES public\.organizations\(id\)/);
