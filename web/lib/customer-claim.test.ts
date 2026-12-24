@@ -177,7 +177,15 @@ test('a first claim goes through claim_clinic_owner_invite with the token invite
       args: { p_invite_id: INVITE_ID, p_user_id: 'new-user', p_first_name: 'Ada', p_last_name: 'Clinic' },
     },
   ]);
-  assert.deepEqual(result.tableWrites, []);
+  assert.equal(
+    result.tableWrites.every((w) => w === 'insert:org_welcome_emails' || w === 'update:org_welcome_emails'),
+    true,
+    `claim must not write memberships or profiles; welcome log writes are allowed: ${result.tableWrites.join(',')}`
+  );
+  assert.equal(
+    result.tableWrites.some((w) => /user_profiles|organization_memberships|organizations/.test(w)),
+    false
+  );
 });
 
 test('an idempotent re-claim reports alreadyLinked', async () => {

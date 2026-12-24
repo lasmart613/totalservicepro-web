@@ -77,6 +77,8 @@ async function ensureServiceCreatorLinked(supabase: any, orgId: any, _orgType?: 
     const { postFounderOrganization } = await import('@/lib/org-founder-client');
     const linked = await postFounderOrganization(token, { organizationId: orgId });
     if (!linked.ok) console.warn('ensureServiceCreatorLinked', linked.error);
+    const { postOrgWelcome } = await import('@/lib/org-welcome-client');
+    await postOrgWelcome(token, orgId);
     const { data: { user } } = await supabase.auth.getUser();
     if (user?.email) await claimPendingInvitations?.(supabase, user.id, user.email || '');
   } catch (e) {

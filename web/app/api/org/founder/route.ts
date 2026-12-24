@@ -17,6 +17,7 @@ import {
   markTrialOnInsert,
   type FounderOrgRow,
 } from '@/lib/signup-trial';
+import { maybeSendOrgWelcomeSafe } from '@/lib/org-welcome-api';
 
 /**
  * POST /api/org/founder
@@ -319,6 +320,14 @@ export async function runOrgFounder(req: NextRequest, deps: FounderDeps = {}) {
         { status: 500 }
       );
     }
+
+    await maybeSendOrgWelcomeSafe({
+      organizationId,
+      orgType,
+      recipientEmail: user.email,
+      trigger: 'founder',
+      admin,
+    });
 
     return NextResponse.json({
       ok: true,

@@ -6,6 +6,7 @@ import { isOwnerOrgType } from '@/lib/org-types';
 import { openCustomerInvite } from '@/lib/customer-invite';
 import { CLAIM_REFUSED_MESSAGE, type ClaimErrorCode } from '@/lib/claim-error';
 import { asClaimSignupMeta, claimSignupMetadataClearPatch } from '@/lib/claim-signup-metadata';
+import { maybeSendOrgWelcomeSafe } from '@/lib/org-welcome-api';
 
 /**
  * POST /api/customers/claim
@@ -286,6 +287,15 @@ export async function runCustomerClaim(
         { status: 500 }
       );
     }
+
+    await maybeSendOrgWelcomeSafe({
+      organizationId: org.id,
+      orgType: org.type,
+      recipientEmail: user.email,
+      companyName: org.name,
+      trigger: 'clinic_claim',
+      admin: writer,
+    });
 
     return NextResponse.json({
       ok: true,
