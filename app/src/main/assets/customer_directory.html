@@ -7,6 +7,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Customers · TSP</title>
     <script src="supabase.js"></script>
+    <script src="tsp-parity.js"></script>
     <script>
         var _pendingSession = null;
         (function() {
@@ -168,16 +169,33 @@
 
     async function loadCustomers() {
         try {
-            const {data:orgs,error}=await supabaseClient.from('organizations').select('*').eq('type','customer').eq('is_active',true).order('name');
-            if(error) throw error;
-            const {data:equip}=await supabaseClient.from('equipment').select('organization_id').neq('status','Decommissioned');
-            const {data:tickets}=await supabaseClient.from('service_tickets').select('organization_id,status').not('status','in','("Completed","Cancelled")');
-            const {data:lastService}=await supabaseClient.from('service_tickets').select('organization_id,service_date').eq('status','Completed').order('service_date',{ascending:false});
+            const serviceOrgId = await tspServiceOrgId(supabaseClient);
+            const ids = await tspLinkedCustomerIds(supabaseClient, serviceOrgId);
+            const orgs = await tspSelectOrgs(supabaseClient, ids);
+            let equip = [];
+            if (ids.length) {
+                let equipRes = await supabaseClient.from('equipment').select('customer_organization_id, organization_id').in('customer_organization_id', ids).neq('status','Decommissioned');
+                if (equipRes.error && /customer_organization_id/i.test(equipRes.error.message || '')) {
+                    equipRes = await supabaseClient.from('equipment').select('organization_id').in('organization_id', ids).neq('status','Decommissioned');
+                }
+                equip = equipRes.data || [];
+            }
+            const {data:tickets}=await supabaseClient.from('service_tickets').select('organization_id, customer_organization_id, status').not('status','in','("Completed","Cancelled")');
+            const {data:lastService}=await supabaseClient.from('service_tickets').select('organization_id, customer_organization_id, service_date').eq('status','Completed').order('service_date',{ascending:false});
             const equipMap={},ticketMap={},lastSvcMap={};
-            (equip||[]).forEach(e=>{equipMap[e.organization_id]=(equipMap[e.organization_id]||0)+1;});
-            (tickets||[]).forEach(t=>{ticketMap[t.organization_id]=(ticketMap[t.organization_id]||0)+1;});
-            (lastService||[]).forEach(t=>{if(!lastSvcMap[t.organization_id])lastSvcMap[t.organization_id]=t.service_date;});
-            allCustomers=(orgs||[]).map(org=>({...org,equipCount:equipMap[org.id]||0,ticketCount:ticketMap[org.id]||0,lastService:lastSvcMap[org.id]||null}));
+            (equip||[]).forEach(e=>{
+                const key = e.customer_organization_id || e.organization_id;
+                if (key != null) equipMap[key]=(equipMap[key]||0)+1;
+            });
+            (tickets||[]).forEach(t=>{
+                const key = t.customer_organization_id || t.organization_id;
+                if (key != null) ticketMap[key]=(ticketMap[key]||0)+1;
+            });
+            (lastService||[]).forEach(t=>{
+                const key = t.customer_organization_id || t.organization_id;
+                if (key != null && !lastSvcMap[key]) lastSvcMap[key]=t.service_date;
+            });
+            allCustomers=(orgs||[]).filter(org=>org.is_active!==false).map(org=>({...org,equipCount:equipMap[org.id]||0,ticketCount:ticketMap[org.id]||0,lastService:lastSvcMap[org.id]||null}));
             updateStats(); applyFilters();
         } catch(e) { showSkeletons(false); showToast('Load failed: '+e.message,'error'); }
     }
@@ -227,11 +245,23 @@
     async function saveNewCustomer() {
         const name=document.getElementById('newName').value.trim();
         if(!name){showToast('Business name is required','error');return;}
+        const faxErr = tspFaxError(document.getElementById('newFax').value);
+        if (faxErr) { showToast(faxErr, 'error'); return; }
         try {
-            const{data,error}=await supabaseClient.from('organizations').insert([{name,type:'customer',created_by:(await supabaseClient.auth.getUser()).data.user?.id||null,biz_type:document.getElementById('newBizType').value||null,phone:document.getElementById('newPhone').value.trim()||null,fax:document.getElementById('newFax').value.trim()||null,email:document.getElementById('newEmail').value.trim()||null,address:document.getElementById('newAddress').value.trim()||null,address_line2:document.getElementById('newAddressLine2').value.trim()||null,city:document.getElementById('newCity').value.trim()||null,state:document.getElementById('newState').value.trim().toUpperCase()||null,website:document.getElementById('newWebsite').value.trim()||null}]).select().single();
-            if(error)throw error;
+            const id = await tspCreateShopCustomerOrg(supabaseClient, {
+                name: name,
+                bizType: document.getElementById('newBizType').value || null,
+                phone: document.getElementById('newPhone').value,
+                fax: document.getElementById('newFax').value,
+                email: document.getElementById('newEmail').value,
+                address: document.getElementById('newAddress').value,
+                addressLine2: document.getElementById('newAddressLine2').value,
+                city: document.getElementById('newCity').value,
+                state: document.getElementById('newState').value.trim().toUpperCase(),
+                website: document.getElementById('newWebsite').value
+            });
             showToast('✓ '+name+' added','success'); closeAddModal();
-            setTimeout(()=>navigateTo(`customer_profile.html?id=${data.id}`),800);
+            setTimeout(()=>navigateTo(`customer_profile.html?id=${id}`),800);
         } catch(e){showToast('Save failed: '+e.message,'error');}
     }
 

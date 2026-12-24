@@ -3,6 +3,7 @@
 <head>
     <!-- Centralized theme system -->
     <script src="theme.js"></script>
+    <script src="tsp-parity.js"></script>
     <script>
         var _pendingSession=null,_sessionRestored=false;
         (function(){try{const p=new URLSearchParams(window.location.search),enc=p.get('_s');if(enc){const s=JSON.parse(atob(enc));if(s&&s.access_token){_pendingSession=s;localStorage.setItem('tsp-auth-token',JSON.stringify({currentSession:s,expiresAt:s.expires_at}));const u=new URL(window.location.href);u.searchParams.delete('_s');window.history.replaceState({},'',u.toString());return}}const raw=localStorage.getItem('tsp-auth-token');if(raw){const p2=JSON.parse(raw),ss=(p2&&p2.currentSession)?p2.currentSession:(p2&&p2.access_token)?p2:null;if(ss&&ss.access_token)_pendingSession=ss;}}catch(e){}})();
@@ -301,10 +302,12 @@
 
     /* ── LOAD LISTINGS ── */
     async function loadListings() {
+        const LISTING_PUBLIC = 'id, seller_id, title, description, category, condition, manufacturer, model, part_number, wavelength, price, price_type, currency, photos, images, city, state, zip, status, views, created_at, updated_at, created_by, organization_id, listing_type, year_manufactured, qty, quantity, details:details_public';
+        const LISTING_LEGACY = 'id, seller_id, title, description, category, condition, manufacturer, model, part_number, wavelength, price, price_type, currency, photos, images, city, state, zip, status, views, created_at, updated_at, created_by, organization_id, listing_type, year_manufactured, qty, quantity, details';
         let query = supabaseClient
             .from('marketplace_listings')
             // 000935: serial_number / notes / details are private columns; select('*') is refused.
-            .select('id, seller_id, title, description, category, condition, manufacturer, model, part_number, wavelength, price, price_type, currency, photos, images, city, state, status, views, created_at, listing_type')
+            .select(LISTING_PUBLIC)
             .order('created_at', { ascending: false });
 
         if (showingMine && currentUser) {
@@ -320,13 +323,22 @@
             query = query.or(`title.ilike.%${searchVal}%,manufacturer.ilike.%${searchVal}%,model.ilike.%${searchVal}%,part_number.ilike.%${searchVal}%,description.ilike.%${searchVal}%`);
         }
 
-        const { data, error } = await query.limit(50);
-        if (error) { console.log('TSP: listings error:', error.message); return; }
-        listings = data || [];
+        let result = await query.limit(50);
+        if (result.error && /details_public/i.test(result.error.message || '')) {
+            query = supabaseClient.from('marketplace_listings').select(LISTING_LEGACY).order('created_at', { ascending: false });
+            if (showingMine && currentUser) query = query.eq('seller_id', currentUser.id);
+            else query = query.eq('status', 'active');
+            if (filterCat !== 'all') query = query.eq('category', filterCat);
+            if (filterCond !== 'all') query = query.eq('condition', filterCond);
+            if (searchVal) query = query.or(`title.ilike.%${searchVal}%,manufacturer.ilike.%${searchVal}%,model.ilike.%${searchVal}%,part_number.ilike.%${searchVal}%,description.ilike.%${searchVal}%`);
+            result = await query.limit(50);
+        }
+        if (result.error) { console.log('TSP: listings error:', result.error.message); return; }
+        listings = result.data || [];
         renderListings();
     }
 
-    function renderListings() {
+    async function renderListings() {
         const container = document.getElementById('listingsContainer');
         const empty = document.getElementById('emptyState');
         if (!listings.length) {
@@ -335,9 +347,14 @@
             return;
         }
         empty.style.display = 'none';
-        container.innerHTML = listings.map(l => {
-            const photos = l.photos || [];
-            const firstPhoto = photos.length ? getPublicUrl(photos[0]) : '';
+        const stored = listings.map(l => {
+            const photos = (l.photos && l.photos.length) ? l.photos : (l.images || []);
+            return tspListingStoredUrl(SB_URL, photos[0] || '');
+        });
+        let signed = {};
+        try { signed = await tspSignStorageUrls(supabaseClient, stored); } catch (e) { signed = {}; }
+        container.innerHTML = listings.map((l, i) => {
+            const firstPhoto = signed[stored[i]] || '';
             const price = l.price_type === 'contact' ? 'Contact' : l.price ? `$${Number(l.price).toLocaleString()}` : 'Free';
             const obo = l.price_type === 'obo' ? ' OBO' : '';
             const loc = [l.city, l.state].filter(Boolean).join(', ');
@@ -361,9 +378,7 @@
     }
 
     function getPublicUrl(path) {
-        if (!path) return '';
-        if (path.startsWith('http')) return path;
-        return `${SB_URL}/storage/v1/object/public/marketplace-images/${path}`;
+        return tspListingStoredUrl(SB_URL, path);
     }
 
     /* ── FILTERS ── */
@@ -419,17 +434,20 @@
         }
         container.innerHTML = html;
     }
-    function handlePhotos(e) {
-        const files = Array.from(e.target.files);
+    async function handlePhotos(e) {
+        const files = Array.from(e.target.files || []);
         const remaining = 6 - uploadedPhotos.length;
-        files.slice(0, remaining).forEach(file => {
-            const reader = new FileReader();
-            reader.onload = ev => {
-                uploadedPhotos.push({ file, preview: ev.target.result });
-                renderPhotoSlots();
-            };
-            reader.readAsDataURL(file);
-        });
+        for (const file of files.slice(0, remaining)) {
+            const check = await tspInspectImage(file);
+            if (!check.ok) { showToast(check.error || 'Use a PNG, JPEG, or WebP photo.', 'error'); continue; }
+            const preview = await new Promise(function (resolve) {
+                const reader = new FileReader();
+                reader.onload = function (ev) { resolve(ev.target.result); };
+                reader.readAsDataURL(file);
+            });
+            uploadedPhotos.push({ file: file, preview: preview, image: check });
+        }
+        renderPhotoSlots();
         e.target.value = '';
     }
     function removePhoto(i) {
@@ -448,12 +466,14 @@
         try {
             // Upload photos
             const photoPaths = [];
-            for (const p of uploadedPhotos) {
-                const ext = p.file.name.split('.').pop();
-                const path = `${currentUser.id}/${Date.now()}_${Math.random().toString(36).slice(2)}.${ext}`;
-                const { error } = await supabaseClient.storage.from('marketplace-images').upload(path, p.file, { cacheControl: '3600', upsert: false });
+            for (let n = 0; n < uploadedPhotos.length; n++) {
+                const p = uploadedPhotos[n];
+                const checked = p.image || await tspInspectImage(p.file);
+                if (!checked.ok) { showToast(checked.error || 'Use a PNG, JPEG, or WebP photo.', 'error'); continue; }
+                const path = `${currentUser.id}/listings/${Date.now()}_${n}.${checked.ext}`;
+                const { error } = await supabaseClient.storage.from('marketplace-images').upload(path, p.file, { cacheControl: '3600', upsert: false, contentType: checked.contentType });
                 if (error) { console.log('TSP: upload error:', error.message); continue; }
-                photoPaths.push(path);
+                photoPaths.push(tspListingStoredUrl(SB_URL, path));
             }
 
             btn.textContent = 'Posting...';
@@ -473,10 +493,22 @@
                 state: document.getElementById('c_state').value.trim().toUpperCase() || null,
                 description: document.getElementById('c_desc').value.trim() || null,
                 photos: photoPaths,
+                images: photoPaths,
+                created_by: currentUser.id,
                 status: 'active'
             };
+            try {
+                const orgId = await tspServiceOrgId(supabaseClient);
+                if (orgId) listing.organization_id = orgId;
+            } catch (e) {}
 
-            const { error } = await supabaseClient.from('marketplace_listings').insert(listing);
+            let { error } = await supabaseClient.from('marketplace_listings').insert(listing);
+            if (error && /organization_id|images|created_by|column/i.test(error.message || '')) {
+                delete listing.organization_id;
+                delete listing.images;
+                delete listing.created_by;
+                ({ error } = await supabaseClient.from('marketplace_listings').insert(listing));
+            }
             if (error) throw error;
 
             showToast('Listing posted!', 'success');

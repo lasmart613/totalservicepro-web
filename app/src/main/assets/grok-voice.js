@@ -189,6 +189,20 @@
         return status === 503 && code === 'usage_unavailable';
     }
 
+    /**
+     * 403 from grok-assistant / grok-tts. repair_ai_forbidden is the service-company
+     * gate. manual_not_accessible means the manual is not in the library.
+     * library_full is the manual-add cap (also honored if a voice call returns it).
+     */
+    function edgeDenialMessage(status, body) {
+        var code = body && (body.error || body.code);
+        if (status !== 403) return null;
+        if (code === 'repair_ai_forbidden') return (body && body.message) || 'Repair AI is for service companies.';
+        if (code === 'manual_not_accessible') return (body && body.message) || 'This manual is not in your library.';
+        if (code === 'library_full' || (body && body.library_full)) return (body && (body.message || body.error)) || 'Your manual library is full.';
+        return null;
+    }
+
     /** grok-tts rejected the voice. Retry once with voice_id omitted. */
     function isInvalidVoiceId(status, body) {
         var code = body && (body.error || body.code);
@@ -292,6 +306,7 @@
         isGrokVoiceLimit: isGrokVoiceLimit,
         isUsageUnavailable: isUsageUnavailable,
         isInvalidVoiceId: isInvalidVoiceId,
+        edgeDenialMessage: edgeDenialMessage,
         normalizeCitationTarget: normalizeCitationTarget,
         topCitation: topCitation,
         isOpenCommand: isOpenCommand

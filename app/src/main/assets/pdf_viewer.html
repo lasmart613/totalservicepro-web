@@ -329,16 +329,21 @@
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + (session?.access_token || ''),
+                'Authorization': 'Bearer ' + SUPABASE_KEY,
                 'apikey': SUPABASE_KEY
             },
             body: JSON.stringify({
                 storage_path: path,
-                manual_id: new URLSearchParams(window.location.search).get('manual_id') || undefined
+                manual_id: new URLSearchParams(window.location.search).get('manual_id') || undefined,
+                access_token: session?.access_token || undefined
             })
         });
 
         const data = await res.json();
+        if (res.status === 404 || data.error === 'not_found') {
+            showError('This manual is not available.');
+            return;
+        }
 
         const mustAdd = data.requires_add === true || data.in_library === false || data.suggest_add === true;
         if (mustAdd) {

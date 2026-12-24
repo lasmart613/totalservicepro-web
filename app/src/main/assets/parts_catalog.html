@@ -27,6 +27,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Parts Catalog</title>
     <script src="supabase.js"></script>
+    <script src="tsp-parity.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -1040,16 +1041,24 @@
         const imgEl = document.getElementById('newPartImage');
         const imgFile = imgEl && imgEl.files && imgEl.files[0];
         if (imgFile && uid) {
-            const ext = (imgFile.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
-            const path = 'parts/' + uid + '/' + Date.now() + '.' + ext;
-            const buckets = ['marketplace-images', 'equipment-photos', 'equipment', 'logos'];
-            for (const b of buckets) {
-                const up = await supabaseClient.storage.from(b).upload(path, imgFile, { upsert: true, contentType: imgFile.type || 'image/' + ext });
-                if (!up.error) {
-                    imageUrl = supabaseClient.storage.from(b).getPublicUrl(path).data.publicUrl;
-                    break;
-                }
+            if (imgFile.size > 5 * 1024 * 1024) { errEl.textContent = 'Photo must be 5 MB or smaller.'; return; }
+            const { data: { session } } = await supabaseClient.auth.getSession();
+            const token = session && session.access_token;
+            if (!token) { errEl.textContent = 'Sign in required'; return; }
+            const body = new FormData();
+            body.append('file', imgFile);
+            const origin = (location.protocol === 'https:' || location.protocol === 'http:') ? location.origin : 'https://repairplanet.net';
+            const res = await fetch(origin + '/api/parts/photos', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer ' + token },
+                body: body
+            });
+            const json = await res.json().catch(function () { return {}; });
+            if (!res.ok || !json.urls || !json.urls[0]) {
+                errEl.textContent = json.error || "Couldn't upload this photo.";
+                return;
             }
+            imageUrl = json.urls[0];
         }
 
         const insert = {

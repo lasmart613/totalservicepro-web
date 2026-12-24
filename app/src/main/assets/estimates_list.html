@@ -19,6 +19,7 @@
     <title>Estimates · Total Service Pro</title>
 
     <script src="supabase.js"></script>
+    <script src="tsp-parity.js"></script>
     <script>
         var _pendingSession = null;
         (function() {
@@ -197,14 +198,9 @@
                 allEstimates = data || [];
                 renderEstimates(allEstimates);
             } catch (e) {
-                console.warn('Could not load from Supabase, using demo data', e);
-                // Demo data
-                allEstimates = [
-                    { id: 1, customer_name: "Desert Dermatology", total: 1240, status: "completed", created_at: "2025-05-20" },
-                    { id: 2, customer_name: "City Medical Center", total: 875, status: "pending", created_at: "2025-05-28" },
-                    { id: 3, customer_name: "Laser Clinic Pro", total: 2100, status: "draft", created_at: "2025-05-30" }
-                ];
-                renderEstimates(allEstimates);
+                console.warn('Could not load estimates', e);
+                allEstimates = [];
+                container.innerHTML = '<div class="empty" role="alert">Could not load estimates. ' + (e && e.message ? e.message : '') + '<br><button type="button" class="filter-btn" onclick="loadEstimates()">Retry</button></div>';
             }
         }
 
@@ -221,17 +217,19 @@
                 const statusLabel = est.status ? est.status.charAt(0).toUpperCase() + est.status.slice(1) : 'Unknown';
 
                 let actions = `
-                    <button class="btn-small btn-view" onclick="viewEstimate(${est.id})">View</button>
+                    <button class="btn-small btn-view" onclick="event.stopPropagation(); viewEstimate(this.closest('.estimate-card').dataset.id)">View</button>
                 `;
 
                 if (est.status === 'completed') {
                     actions += `<button class="btn-small btn-convert" onclick="convertToInvoice(${est.id})">Convert to Invoice</button>`;
                 }
 
+                const number = tspDocNumber(est);
+                const safeId = String(est.id == null ? '' : est.id).replace(/"/g, '');
                 return `
-                    <div class="estimate-card" data-status="${est.status || 'unknown'}" onclick="viewEstimate(${est.id})" style="cursor:pointer;">
+                    <div class="estimate-card" data-status="${est.status || 'unknown'}" data-id="${safeId}" onclick="viewEstimate(this.dataset.id)" style="cursor:pointer;">
                         <div class="estimate-info">
-                            <div class="estimate-customer">${est.customer_name || 'Unknown Customer'}</div>
+                            <div class="estimate-customer">${number ? number + ' · ' : ''}${est.customer_name || 'Unknown Customer'}</div>
                             <div class="estimate-meta">
                                 ${est.created_at ? new Date(est.created_at).toLocaleDateString() : ''} 
                                 • <span class="status-badge ${statusClass}">${statusLabel}</span>
@@ -260,13 +258,8 @@
         }
 
         function viewEstimate(id) {
-            navTo('estimate_generator.html'); // TODO: support preloading specific estimate
-        }
-
-        function viewEstimate(id) {
-            // For now, just go to generator (could be enhanced to load specific estimate)
-            alert('Viewing/editing full estimate coming soon. For now opening the generator.');
-            navTo('estimate_generator.html');
+            if (id == null || id === '') return;
+            navTo('estimate_generator.html?id=' + encodeURIComponent(id));
         }
 
         async function convertToInvoice(estimateId) {
