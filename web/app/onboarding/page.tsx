@@ -726,7 +726,7 @@ export default function Onboarding() {
         throw new Error(founderLink.error || 'Could not link your organization.');
       }
       if (founderLink.organizationId != null) orgId = founderLink.organizationId;
-      if (orgId != null) await postOrgWelcome(founderToken, orgId);
+      if (createdNewOrg && orgId != null) await postOrgWelcome(founderToken, orgId);
 
       let { error: profErr } = await supabase
         .from('user_profiles')

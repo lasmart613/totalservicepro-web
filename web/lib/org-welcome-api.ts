@@ -114,7 +114,23 @@ async function existingWelcome(admin: AdminLike, organizationId: string | number
   return { error: null, row: data ?? null };
 }
 
-const REUSABLE_WELCOME_STATUSES = new Set(['dry_run', 'skipped', 'failed', 'pending']);
+const CLAIMABLE_WELCOME_STATUSES = ['dry_run', 'skipped', 'failed'] as const;
+
+async function claimWelcomeForSend(
+  admin: AdminLike,
+  organizationId: string | number,
+  patch: Record<string, unknown>
+): Promise<string | null> {
+  const { data, error } = await admin
+    .from('org_welcome_emails')
+    .update(patch)
+    .eq('organization_id', organizationId)
+    .in('status', [...CLAIMABLE_WELCOME_STATUSES])
+    .select('id')
+    .maybeSingle();
+  if (error || data?.id == null) return null;
+  return String(data.id);
+}
 
 async function insertWelcome(
   admin: AdminLike,
@@ -165,7 +181,7 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
       return { ok: true, status: 'skipped', skip_reason: 'table_missing' };
     }
     const priorStatus = prior.row ? String(prior.row.status || '') : '';
-    if (prior.row && priorStatus === 'sent') {
+    if (prior.row && (priorStatus === 'sent' || priorStatus === 'pending')) {
       return { ok: true, status: 'skipped', skip_reason: 'already_recorded', welcome_id: String(prior.row.id) };
     }
     if (prior.row && !isOrgWelcomeEnabled(env)) {
@@ -176,8 +192,7 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
         welcome_id: String(prior.row.id),
       };
     }
-    const reuseId =
-      prior.row && REUSABLE_WELCOME_STATUSES.has(priorStatus) ? String(prior.row.id) : prior.row ? String(prior.row.id) : null;
+    const reuseId = prior.row ? String(prior.row.id) : null;
 
     const org = await loadOrg(admin, orgId);
     const orgType = String(input.orgType || org?.type || '');
@@ -217,9 +232,14 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
       return { ok: true, status, skip_reason, welcome_id: inserted.id };
     };
 
+    const testTo = orgWelcomeTestRecipient(env);
+    const to = testTo || recipientRaw;
+
     if (!bucket) return writeSkip('skipped', 'unknown_org_type');
     if (!recipientRaw) return writeSkip('skipped', 'missing_recipient');
-    if (isForbiddenWelcomeRecipient(recipientRaw, env)) return writeSkip('skipped', 'blocked_recipient');
+    if (isForbiddenWelcomeRecipient(recipientRaw, env) || isForbiddenWelcomeRecipient(to, env)) {
+      return writeSkip('skipped', 'blocked_recipient');
+    }
 
     if (!isOrgWelcomeEnabled(env)) {
       return writeSkip('dry_run', 'send_disabled');
@@ -234,18 +254,18 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
       return writeSkip('skipped', 'missing_resend');
     }
 
-    let welcomeId = reuseId;
-    if (welcomeId) {
-      await admin
-        .from('org_welcome_emails')
-        .update({
-          org_type: bucket,
-          recipient_email: recipientRaw,
-          trigger: input.trigger,
-          status: 'pending',
-          skip_reason: null,
-        })
-        .eq('id', welcomeId);
+    let welcomeId: string | null = null;
+    if (reuseId) {
+      welcomeId = await claimWelcomeForSend(admin, orgId, {
+        org_type: bucket,
+        recipient_email: recipientRaw,
+        trigger: input.trigger,
+        status: 'pending',
+        skip_reason: null,
+      });
+      if (!welcomeId) {
+        return { ok: true, status: 'skipped', skip_reason: 'already_recorded', welcome_id: reuseId };
+      }
     } else {
       const pending = await insertWelcome(admin, {
         organization_id: orgId,
@@ -255,13 +275,14 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
         status: 'pending',
       });
       if (pending.duplicate) {
-        const again = await existingWelcome(admin, orgId);
-        if (again.row && String(again.row.status) === 'sent') {
-          return { ok: true, status: 'skipped', skip_reason: 'already_recorded', welcome_id: String(again.row.id) };
-        }
-        if (again.row && isOrgWelcomeEnabled(env) && REUSABLE_WELCOME_STATUSES.has(String(again.row.status || ''))) {
-          welcomeId = String(again.row.id);
-        } else {
+        welcomeId = await claimWelcomeForSend(admin, orgId, {
+          org_type: bucket,
+          recipient_email: recipientRaw,
+          trigger: input.trigger,
+          status: 'pending',
+          skip_reason: null,
+        });
+        if (!welcomeId) {
           return { ok: true, status: 'skipped', skip_reason: 'already_recorded' };
         }
       } else if (!pending.id) {
@@ -270,9 +291,6 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
         welcomeId = pending.id;
       }
     }
-
-    const testTo = orgWelcomeTestRecipient(env);
-    const to = testTo || recipientRaw;
     const features = welcomeFeaturesForBucket(bucket);
     const links = features.map((f) => ({
       key: f.key,

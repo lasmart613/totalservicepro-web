@@ -316,6 +316,94 @@ test('test recipient override routes the send and duplicate org is idempotent', 
   assert.equal(mails.length, 1);
 });
 
+test('blocked ORG_WELCOME_EMAIL_TEST_RECIPIENT is skipped and never sends', async () => {
+  const db = fakeAdmin();
+  const mails: unknown[] = [];
+  const result = await maybeSendOrgWelcome({
+    organizationId: 77,
+    orgType: 'service_company',
+    recipientEmail: 'owner@kilo.test',
+    trigger: 'founder',
+    admin: db.admin,
+    env: {
+      ORG_WELCOME_EMAIL_ENABLED: 'true',
+      ORG_WELCOME_LINK_SECRET: SECRET,
+      RESEND_API_KEY: 're_test',
+      ORG_WELCOME_EMAIL_TEST_RECIPIENT: 'LarrySmart+review@gmail.com',
+    },
+    sendEmail: async (m) => {
+      mails.push(m);
+      return { ok: true, id: 're_blocked_test' };
+    },
+  });
+  assert.equal(result.status, 'skipped');
+  assert.equal(result.skip_reason, 'blocked_recipient');
+  assert.equal(mails.length, 0);
+
+  const googlemail = fakeAdmin();
+  const googlemailResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    recipientEmail: 'owner@kilo.test',
+    trigger: 'founder',
+    admin: googlemail.admin,
+    env: {
+      ORG_WELCOME_EMAIL_ENABLED: 'true',
+      ORG_WELCOME_LINK_SECRET: SECRET,
+      RESEND_API_KEY: 're_test',
+      ORG_WELCOME_EMAIL_TEST_RECIPIENT: 'larry.smart@googlemail.com',
+    },
+    sendEmail: async (m) => {
+      mails.push(m);
+      return { ok: true };
+    },
+  });
+  assert.equal(googlemailResult.skip_reason, 'blocked_recipient');
+  assert.equal(mails.length, 0);
+});
+
+test('concurrent enabled upgrades of one dry_run row send exactly once', async () => {
+  const db = fakeAdmin({
+    org_welcome_emails: [
+      {
+        id: WELCOME_ID,
+        organization_id: 77,
+        org_type: 'service_company',
+        recipient_email: 'owner@kilo.test',
+        trigger: 'founder',
+        status: 'dry_run',
+        skip_reason: 'send_disabled',
+      },
+    ],
+  });
+  const mails: unknown[] = [];
+  const enabled = {
+    ORG_WELCOME_EMAIL_ENABLED: 'true',
+    ORG_WELCOME_LINK_SECRET: SECRET,
+    RESEND_API_KEY: 're_test',
+  };
+  const send = (id: string) =>
+    maybeSendOrgWelcome({
+      organizationId: 77,
+      orgType: 'service_company',
+      recipientEmail: 'owner@kilo.test',
+      companyName: 'Kilo Laser',
+      trigger: 'org_welcome',
+      admin: db.admin,
+      env: enabled,
+      sendEmail: async (m) => {
+        mails.push(m);
+        return { ok: true, id };
+      },
+    });
+  const [a, b] = await Promise.all([send('re_a'), send('re_b')]);
+  const statuses = [a, b].map((r) => r.status === 'sent' ? 'sent' : r.skip_reason);
+  assert.equal(mails.length, 1);
+  assert.equal(statuses.filter((s) => s === 'sent').length, 1);
+  assert.equal(statuses.filter((s) => s === 'already_recorded').length, 1);
+  assert.equal(db.t.org_welcome_emails.length, 1);
+  assert.equal(db.t.org_welcome_emails[0].status, 'sent');
+});
+
 test('blocked recipient and missing Resend key skip without sending', async () => {
   const blocked = fakeAdmin();
   const mails: unknown[] = [];
@@ -578,13 +666,22 @@ test('welcome triggers are wired at founder, claims, onboarding, and company, an
   const company = readFileSync(join(here, '../app/company/page.tsx'), 'utf8');
   const subnav = readFileSync(join(here, '../components/god/GodSubnav.tsx'), 'utf8');
   assert.match(founder, /maybeSendOrgWelcomeSafe/);
+  assert.match(founder, /if \(createdInRequest\) \{\s*await maybeSendOrgWelcomeSafe/);
   assert.match(directoryClaim, /maybeSendOrgWelcomeSafe/);
   assert.match(clinicClaim, /maybeSendOrgWelcomeSafe/);
   assert.doesNotMatch(directoryReview, /maybeSendOrgWelcome/);
   assert.doesNotMatch(godTables, /maybeSendOrgWelcome/);
   assert.doesNotMatch(customerForm, /maybeSendOrgWelcome/);
-  assert.match(onboarding, /postOrgWelcome/);
-  assert.match(company, /postOrgWelcome/);
+  assert.match(onboarding, /createdNewOrg && orgId != null\) await postOrgWelcome/);
+  assert.match(company, /newOrgData\?\.id/);
+  assert.match(company, /postOrgWelcome\(welcomeSession\.session\.access_token, newOrgData\.id\)/);
+  assert.doesNotMatch(
+    readFileSync(join(here, '../app/company/page.tsx'), 'utf8').slice(
+      company.indexOf('async function ensureServiceCreatorLinked'),
+      company.indexOf('function CompanyProfile')
+    ),
+    /postOrgWelcome/
+  );
   assert.match(subnav, /\/admin\/god\/welcome-interests/);
 });
 
