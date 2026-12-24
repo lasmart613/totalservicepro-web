@@ -239,43 +239,82 @@ export function orgWelcomeInterestUrl(token: string, origin = PRODUCTION_SITE_OR
 
 const BUCKET_COPY: Record<
   OrgWelcomeBucket,
-  { subject: string; heading: string; intro: string }
+  { subject: string; heading: string; intro: string; tsp: string }
 > = {
   service_company: {
     subject: 'Welcome to Medical Repair Network — tools for your service company',
     heading: 'Welcome to Medical Repair Network',
     intro: 'Your service company is ready. Click an item below to get started or learn more.',
+    tsp: 'Your Medical Repair Network account includes Total Service Pro to manage service schedules, reports, estimates, invoices, and customer operations.',
   },
   parts_supplier: {
     subject: 'Welcome to Medical Repair Network — tools for parts suppliers',
     heading: 'Welcome to Medical Repair Network',
     intro: 'Your parts supplier account is ready. Click an item below to get started or learn more.',
+    tsp: 'Your Medical Repair Network account includes Total Service Pro alongside the parts marketplace and supplier tools to manage listings, requests, and storefront operations.',
   },
   customer: {
     subject: 'Welcome to Medical Repair Network — tools for clinic owners',
     heading: 'Welcome to Medical Repair Network',
     intro: 'Your clinic account is ready. Click an item below to get started or learn more.',
+    tsp: 'Your Medical Repair Network account includes Total Service Pro to track your lasers, service history, repair requests, and equipment operations.',
   },
   laser_rental: {
     subject: 'Welcome to Medical Repair Network — tools for laser rental fleets',
     heading: 'Welcome to Medical Repair Network',
     intro: 'Your rental fleet account is ready. Click an item below to get started or learn more.',
+    tsp: 'Your Medical Repair Network account includes Total Service Pro to manage rental fleet equipment, service schedules, and marketplace listings.',
   },
   laser_reseller: {
     subject: 'Welcome to Medical Repair Network — tools for laser resellers',
     heading: 'Welcome to Medical Repair Network',
     intro: 'Your reseller account is ready. Click an item below to get started or learn more.',
+    tsp: 'Your Medical Repair Network account includes Total Service Pro to manage inventory, service history, and marketplace listings.',
   },
 };
+
+export const ORG_WELCOME_LOGO_URL = 'https://repairplanet.net/apple-icon.png';
+export const ORG_WELCOME_LOGO_ALT = 'Medical Repair Network — RepairPlanet';
 
 function buttonHtml(label: string, href: string): string {
   const safeLabel = escHtml(label);
   const safeHref = escHtml(href);
   return (
     `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 10px 0">` +
-    `<tr><td align="left" bgcolor="#e0b04a" style="border-radius:8px">` +
-    `<a href="${safeHref}" style="display:inline-block;background:#e0b04a;color:#1a1404;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold;font-family:Arial,sans-serif;font-size:15px">${safeLabel}</a>` +
+    `<tr><td align="left" bgcolor="#e8c547" style="border-radius:8px">` +
+    `<a href="${safeHref}" style="display:inline-block;background:#e8c547;color:#111827;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold;font-family:Arial,sans-serif;font-size:15px">${safeLabel}</a>` +
     `</td></tr></table>`
+  );
+}
+
+function brandedHeaderHtml(): string {
+  return (
+    `<tr><td bgcolor="#111827" style="background:#111827;padding:16px 20px 0 20px">` +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">` +
+    `<tr>` +
+    `<td width="52" valign="middle" style="padding:0 12px 16px 0">` +
+    `<img src="${ORG_WELCOME_LOGO_URL}" width="44" height="44" alt="${escHtml(ORG_WELCOME_LOGO_ALT)}" style="display:block;border:0;border-radius:10px;">` +
+    `</td>` +
+    `<td valign="middle" style="padding:0 0 16px 0;font-family:Arial,sans-serif">` +
+    `<div style="color:#2DD4BF;font-size:11px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;line-height:1.3">MEDICAL REPAIR NETWORK</div>` +
+    `<div style="color:#ffffff;font-size:20px;font-weight:bold;line-height:1.3">RepairPlanet</div>` +
+    `<div style="color:#e8c547;font-size:13px;line-height:1.3">Total Service Pro</div>` +
+    `</td></tr></table>` +
+    `</td></tr>` +
+    `<tr><td bgcolor="#e8c547" height="3" style="background:#e8c547;height:3px;font-size:0;line-height:0">&nbsp;</td></tr>`
+  );
+}
+
+function brandedFooterHtml(): string {
+  return (
+    `<tr><td bgcolor="#f9fafb" style="background:#f9fafb;border-top:1px solid #e5e7eb;padding:16px 24px;font-family:Arial,sans-serif">` +
+    `<p style="margin:0 0 8px 0;font-size:12px;color:#4b5563">` +
+    `<a href="https://medicalrepairnetwork.com" style="color:#111827;text-decoration:none;font-weight:bold">Medical Repair Network</a>` +
+    ` · ` +
+    `<a href="https://repairplanet.net" style="color:#111827;text-decoration:none;font-weight:bold">RepairPlanet</a>` +
+    `</p>` +
+    `<p style="margin:0;font-size:12px;color:#6b7280">These links expire in 90 days. If you did not create this account, you can ignore this email.</p>` +
+    `</td></tr>`
   );
 }
 
@@ -297,19 +336,23 @@ export function buildOrgWelcomeEmail(opts: {
     `<body style="margin:0;padding:0;background:#f3f4f6">` +
     `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f3f4f6">` +
     `<tr><td align="center" style="padding:24px 12px">` +
-    `<table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;background:#ffffff;border-radius:12px">` +
-    `<tr><td style="padding:28px 24px;font-family:Arial,sans-serif;color:#1f2937;font-size:16px;line-height:1.5">` +
+    `<table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;width:100%;background:#ffffff;border-radius:12px;overflow:hidden">` +
+    brandedHeaderHtml() +
+    `<tr><td style="padding:28px 24px;font-family:Arial,sans-serif;color:#1f2937;font-size:16px;line-height:1.5;background:#ffffff">` +
     `<p style="margin:0 0 12px 0">${greetHtml}</p>` +
     `<h1 style="margin:0 0 12px 0;font-size:22px;line-height:1.3;color:#111827">${escHtml(copy.heading)}</h1>` +
     `<p style="margin:0 0 8px 0"><strong>${escHtml(company)}</strong> is set up on Medical Repair Network.</p>` +
+    `<p style="margin:0 0 12px 0">${escHtml(copy.tsp)}</p>` +
     `<p style="margin:0 0 20px 0">${escHtml(copy.intro)}</p>` +
     buttons +
-    `<p style="margin:20px 0 0 0;font-size:12px;color:#6b7280">These links expire in 90 days. If you did not create this account, you can ignore this email.</p>` +
-    `</td></tr></table></td></tr></table></body></html>`;
+    `</td></tr>` +
+    brandedFooterHtml() +
+    `</table></td></tr></table></body></html>`;
   const textLines = [
     greetText,
     '',
     `${company} is set up on Medical Repair Network.`,
+    copy.tsp,
     copy.intro,
     '',
     ...opts.links.map((l) => `${l.label}: ${l.href}`),

@@ -510,6 +510,18 @@ test('all five HTML templates include the expected buttons and never invite a re
     assert.doesNotMatch(mail.html + mail.text, /records which features you want/i);
     assert.doesNotMatch(mail.html + mail.text, /button records/i);
     assert.doesNotMatch(mail.html + mail.text, /which features you want to use first/i);
+    assert.equal(mail.html.includes('https://repairplanet.net/apple-icon.png'), true, `${bucket} logo url`);
+    assert.equal(mail.html.includes('width="44"'), true, `${bucket} logo width`);
+    assert.equal(mail.html.includes('height="44"'), true, `${bucket} logo height`);
+    assert.equal(mail.html.includes('alt="Medical Repair Network — RepairPlanet"'), true, `${bucket} logo alt`);
+    assert.equal(mail.html.includes('Medical Repair Network'), true, `${bucket} mrn brand`);
+    assert.equal(mail.html.includes('RepairPlanet'), true, `${bucket} repairplanet brand`);
+    assert.equal(mail.html.includes('Total Service Pro'), true, `${bucket} html tsp`);
+    assert.equal(mail.text.includes('Total Service Pro'), true, `${bucket} text tsp`);
+    assert.equal(mail.html.includes('https://repairplanet.net'), true, `${bucket} repairplanet link`);
+    assert.equal(mail.html.includes('https://medicalrepairnetwork.com'), true, `${bucket} mrn link`);
+    assert.doesNotMatch(mail.html, /<svg/i);
+    assert.doesNotMatch(mail.html, /<style/i);
     for (const label of expected[bucket]) {
       const escaped = label.replace(/&/g, '&amp;');
       assert.equal(mail.html.includes(escaped), true, `${bucket} html ${label}`);
