@@ -15,6 +15,9 @@ import {
   parseJsonField,
 } from '@/lib/billing/save-helpers';
 import { buildInvoicePaymentPatch, existingPaidAmount } from '@/lib/billing/apply-invoice-payment';
+import { recordedCheckNumberText, withManualPaymentCheckNumber } from '@/lib/billing/invoice-check-number';
+import { requestInvoicePaymentAck } from '@/lib/billing/invoice-payment-ack';
+import { RecordPaymentCheckNumberField } from '@/components/invoices/RecordPaymentCheckNumber';
 import { canVoidInvoice, isVoidInvoiceStatus } from '@/lib/billing/void-invoice';
 import { getOrgRole, voidInvoiceRole } from '@/lib/org-role';
 import {
@@ -50,6 +53,8 @@ type InvoiceRow = {
   invoice_data?: any;
   organization_id?: any;
   created_by?: string | null;
+  payment_method?: string | null;
+  check_number?: string | null;
 };
 
 function docNumber(inv: InvoiceRow): string {
@@ -71,6 +76,7 @@ export default function InvoicesListPage() {
   const [payRow, setPayRow] = useState<InvoiceRow | null>(null);
   const [payAmt, setPayAmt] = useState('');
   const [payMethod, setPayMethod] = useState('Check');
+  const [payCheckNumber, setPayCheckNumber] = useState('');
   const [paying, setPaying] = useState(false);
   const [callerRole, setCallerRole] = useState('');
   const [voidRow, setVoidRow] = useState<InvoiceRow | null>(null);
@@ -302,7 +308,7 @@ export default function InvoicesListPage() {
     }
   }
 
-  async function applyManualPayment(inv: InvoiceRow, addAmount: number, method: string) {
+  async function applyManualPayment(inv: InvoiceRow, addAmount: number, method: string, checkNumber?: string) {
     setPaying(true);
     try {
       const patch = buildInvoicePaymentPatch({
@@ -310,7 +316,9 @@ export default function InvoicesListPage() {
         addAmount,
         method,
       });
-      const payload: Record<string, unknown> = { ...patch };
+      const built = withManualPaymentCheckNumber(patch, checkNumber);
+      if (!built.ok) throw new Error(built.error);
+      const payload: Record<string, unknown> = { ...built.payload };
       let lastErr: { message?: string } | null = null;
       for (let i = 0; i < 8; i++) {
         const { error } = await supabase.from('service_invoices').update(payload).eq('id', inv.id);
@@ -320,6 +328,7 @@ export default function InvoicesListPage() {
         }
         lastErr = error;
         const col = error.message?.match(/Could not find the '([^']+)' column/i)?.[1];
+        if (col === 'check_number') break;
         if (col && col in payload) {
           delete payload[col];
           continue;
@@ -329,6 +338,15 @@ export default function InvoicesListPage() {
       if (lastErr) throw new Error(lastErr.message);
       toast.success(patch.status === 'paid' ? 'Invoice marked paid.' : 'Partial payment recorded.');
       setPayRow(null);
+      if (patch.status === 'paid') {
+        try {
+          const { data } = await supabase.auth.getSession();
+          const access = data.session?.access_token;
+          if (access) await requestInvoicePaymentAck(access, inv.id);
+        } catch {
+          /* payment is already saved; the receipt stays unsent when the gate is closed */
+        }
+      }
       await init();
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : 'Could not record payment');
@@ -478,6 +496,7 @@ export default function InvoicesListPage() {
               const dateStr =
                 formatOrgDocumentDate(inv.invoice_date || inv.created_at, docZone, locale) || '—';
               const alreadyPaid = st === 'paid' || isVoidInvoiceStatus(st);
+              const checkText = recordedCheckNumberText(inv.payment_method, inv.check_number);
               const voidable = canVoidInvoice({
                 status: inv.status,
                 amount_paid: existingPaidAmount(inv),
@@ -503,6 +522,11 @@ export default function InvoicesListPage() {
                       >
                         {invoiceStatusLabel(st)}
                       </span>
+                      {checkText ? (
+                        <span>
+                          {t('Check number')} {checkText}
+                        </span>
+                      ) : null}
                     </div>
                   </Link>
                   <div className="font-bold text-[var(--gold)] text-lg flex-shrink-0 text-right">
@@ -545,6 +569,7 @@ export default function InvoicesListPage() {
                           const remain = split.stripeAmount || split.remainingOwed;
                           setPayAmt(remain ? String(remain) : '');
                           setPayMethod('Check');
+                          setPayCheckNumber('');
                         }}
                       >
                         Record payment
@@ -629,13 +654,19 @@ export default function InvoicesListPage() {
               <option>Stripe</option>
               <option>{t('Other')}</option>
             </select>
+            <RecordPaymentCheckNumberField
+              method={payMethod}
+              value={payCheckNumber}
+              onChange={setPayCheckNumber}
+              label={t('Check number')}
+            />
             <div className="flex gap-2">
               <button type="button" className="btn btn-secondary flex-1" onClick={() => setPayRow(null)}>{t('Cancel')}</button>
               <button
                 type="button"
                 className="btn btn-primary flex-1"
                 disabled={paying}
-                onClick={() => applyManualPayment(payRow, Number(payAmt) || 0, payMethod)}
+                onClick={() => applyManualPayment(payRow, Number(payAmt) || 0, payMethod, payCheckNumber)}
               >
                 {paying ? t('Saving…') : t('Save')}
               </button>

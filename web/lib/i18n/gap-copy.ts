@@ -1607,6 +1607,16 @@ export const GAP_STRINGS: Record<string, Record<Loc, string>> = {
     'Cheque',
     'شيك',
   ),
+  'Check number': row(
+    'شماره چک',
+    'Número de cheque',
+    'Numéro de chèque',
+    'מספר המחאה',
+    'Numero assegno',
+    'Schecknummer',
+    'Número do cheque',
+    'رقم الشيك',
+  ),
   'Credit Card': row(
     'کارت اعتباری',
     'Tarjeta de crédito',
