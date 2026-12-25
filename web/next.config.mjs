@@ -47,6 +47,14 @@ const nextConfig = {
       { source: '/service_schedule.html', destination: '/service-schedule', permanent: false },
       { source: '/marketplace.html', destination: '/marketplace', permanent: false },
       { source: '/index.html', destination: '/', permanent: false },
+      // Repair-company registration lives at /signup/company. /signup/provider
+      // is a guessed alias that otherwise 404s, including language prefixes.
+      { source: '/signup/provider', destination: '/signup/company', permanent: true },
+      {
+        source: '/:locale(fa|es|fr|he|it|de|pt|ar)/signup/provider',
+        destination: '/:locale/signup/company',
+        permanent: true,
+      },
     ];
   },
   async headers() {
