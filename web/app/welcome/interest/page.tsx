@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { welcomeInterestAbsoluteUrl } from '@/lib/org-welcome';
 import { readWelcomeInterest } from '@/lib/org-welcome-api';
 import { WelcomeInterestClient } from './WelcomeInterestClient';
 
@@ -19,7 +20,7 @@ export default async function WelcomeInterestPage({
   const token = Array.isArray(raw) ? raw[0] : raw;
   const view = await readWelcomeInterest(token);
   if (!view.ok) {
-    redirect('/hub');
+    redirect(welcomeInterestAbsoluteUrl('/hub'));
   }
   return (
     <WelcomeInterestClient token={String(token)} featureLabel={view.featureLabel} orgId={view.orgId} />
