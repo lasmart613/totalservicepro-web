@@ -91,13 +91,7 @@ export default async function TutorialSlugPage({
   }
 
   const steps = tutorial.steps ?? [];
-  const chapterHrefs = [
-    '#open-service-schedule',
-    '#read-calendar-views',
-    '#create-service-call',
-    '#open-ticket',
-    '#check-in-and-report',
-  ];
+  const chapterHrefs = steps.map((step) => `#${step.id}`);
 
   return (
     <article className="tutorial-article">

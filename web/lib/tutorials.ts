@@ -1,8 +1,12 @@
 /**
  * Public RepairPlanet tutorials catalog.
- * Audience buckets match ORG_WELCOME_FEATURES. Media URLs stay same-origin
- * so a draft page can ship before QA drops MP4 / WebVTT / PNG captures.
+ * Audience buckets match ORG_WELCOME_FEATURES. Walkthrough MP4 / WebVTT /
+ * poster files live in the public tutorial-media bucket. video.src stays
+ * null until a clip is uploaded so the player can fall back to the
+ * placeholder card instead of a 404.
  */
+
+import { EXTRA_TUTORIALS } from './tutorial-guides.ts';
 
 export const TUTORIAL_AUDIENCE_IDS = [
   'service_company',
@@ -29,12 +33,23 @@ export type TutorialVideoChapter = {
   title: string;
 };
 
+export type TutorialMediaFiles = {
+  /** Public URL for walkthrough.mp4 */
+  video: string;
+  /** Public URL for captions.vtt */
+  captions: string;
+  /** Public URL for poster.jpg */
+  poster: string;
+};
+
 export type TutorialVideo = {
   src?: string | null;
   poster?: string | null;
   captionsSrc?: string | null;
   durationLabel: string;
   chapters: TutorialVideoChapter[];
+  /** Expected tutorial-media objects for this slug. */
+  media: TutorialMediaFiles;
 };
 
 export type TutorialScreenshot = {
@@ -69,17 +84,53 @@ export type Tutorial = {
 
 export const TUTORIALS_HUB_PATH = '/tutorials';
 export const TUTORIALS_CANONICAL_ORIGIN = 'https://repairplanet.net';
+export const TUTORIAL_MEDIA_ORIGIN =
+  'https://yljztfajyvjzqikxdddf.supabase.co/storage/v1/object/public/tutorial-media';
+
+export const TUTORIAL_MEDIA_FILES = {
+  video: 'walkthrough.mp4',
+  captions: 'captions.vtt',
+  poster: 'poster.jpg',
+} as const;
 
 const SAFE_MEDIA_PATH =
   /^\/[A-Za-z0-9._~!$&'()*+,;=:@/-]+\.(webp|png|jpe?g|gif|mp4|webm|vtt)$/i;
+const SAFE_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SAFE_MEDIA_FILE = /^(walkthrough\.mp4|captions\.vtt|poster\.jpg|step-\d{2}-[a-z0-9-]+\.png)$/;
 
-/** Same-origin path only. Empty / null is allowed for draft slots. */
+/** Public tutorial-media object URL for a slug + filename. */
+export function tutorialMediaUrl(slug: string, filename: string): string {
+  const safeSlug = String(slug || '').trim();
+  const safeFile = String(filename || '').trim();
+  if (!SAFE_SLUG.test(safeSlug) || !SAFE_MEDIA_FILE.test(safeFile)) {
+    throw new Error(`Invalid tutorial media path: ${safeSlug}/${safeFile}`);
+  }
+  return `${TUTORIAL_MEDIA_ORIGIN}/${safeSlug}/${safeFile}`;
+}
+
+export function tutorialMediaFiles(slug: string): TutorialMediaFiles {
+  return {
+    video: tutorialMediaUrl(slug, TUTORIAL_MEDIA_FILES.video),
+    captions: tutorialMediaUrl(slug, TUTORIAL_MEDIA_FILES.captions),
+    poster: tutorialMediaUrl(slug, TUTORIAL_MEDIA_FILES.poster),
+  };
+}
+
+function isTutorialMediaBucketUrl(src: string): boolean {
+  if (!src.startsWith(`${TUTORIAL_MEDIA_ORIGIN}/`)) return false;
+  const rest = src.slice(TUTORIAL_MEDIA_ORIGIN.length + 1);
+  const [slug, filename, extra] = rest.split('/');
+  return !extra && SAFE_SLUG.test(slug || '') && SAFE_MEDIA_FILE.test(filename || '');
+}
+
+/** Same-origin path or the public tutorial-media bucket. Empty / null is allowed. */
 export function isSafeTutorialMediaUrl(value: unknown): boolean {
   if (value == null || value === '') return true;
   if (typeof value !== 'string') return false;
   const src = value.trim();
-  if (!src.startsWith('/') || src.startsWith('//')) return false;
   if (src.includes('..') || src.includes('\\') || src.includes('?') || src.includes('#')) return false;
+  if (isTutorialMediaBucketUrl(src)) return true;
+  if (!src.startsWith('/') || src.startsWith('//')) return false;
   if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return false;
   return SAFE_MEDIA_PATH.test(src);
 }
@@ -218,133 +269,36 @@ const SERVICE_SCHEDULE_STEPS: TutorialStep[] = [
   },
 ];
 
-export const TUTORIALS: Tutorial[] = [
-  {
-    slug: 'service-schedule-tickets',
-    title: 'Service Schedule & Tickets',
-    summary:
-      'Schedule shop calls on the Service Schedule calendar, create a New Service Call, open the ticket, assign an FSE, then check in and start the service report.',
-    appPath: '/service-schedule',
-    appCtaLabel: 'Open Service Schedule →',
-    status: 'published',
-    audiences: ['service_company'],
-    readMinutes: 7,
-    watchLabel: '4 min watch',
-    video: {
-      src: null,
-      poster: '/landing/schedule.webp',
-      captionsSrc: null,
-      durationLabel: '4:30',
-      chapters: [
-        { time: '0:00', title: 'Open Service Schedule' },
-        { time: '0:35', title: 'Month, Week, Day, and Agenda' },
-        { time: '1:20', title: 'Create a New Service Call' },
-        { time: '2:25', title: 'Open the ticket and assign the FSE' },
-        { time: '3:30', title: 'Check in and start the service report' },
-      ],
-    },
-    steps: SERVICE_SCHEDULE_STEPS,
+const SERVICE_SCHEDULE_TUTORIAL: Tutorial = {
+  slug: 'service-schedule-tickets',
+  title: 'Service Schedule & Tickets',
+  summary:
+    'Schedule shop calls on the Service Schedule calendar, create a New Service Call, open the ticket, assign an FSE, then check in and start the service report.',
+  appPath: '/service-schedule',
+  appCtaLabel: 'Open Service Schedule →',
+  status: 'published',
+  audiences: ['service_company'],
+  readMinutes: 7,
+  watchLabel: '1 min watch',
+  video: {
+    src: null,
+    poster: '/landing/schedule.webp',
+    captionsSrc: null,
+    durationLabel: '0:55',
+    chapters: [
+      { time: '0:00', title: 'Open Service Schedule' },
+      { time: '0:10', title: 'Read Month, Week, Day, and Agenda' },
+      { time: '0:20', title: 'Create a New Service Call' },
+      { time: '0:30', title: 'Open the service ticket' },
+      { time: '0:40', title: 'Assign or reassign the FSE' },
+      { time: '0:50', title: 'Check in and start the service report' },
+    ],
+    media: tutorialMediaFiles('service-schedule-tickets'),
   },
-  {
-    slug: 'service-reports',
-    title: 'Service Reports',
-    summary: 'Write, complete, and review service reports for shop visits and clinic history.',
-    appPath: '/reports',
-    appCtaLabel: 'Open Service Reports →',
-    status: 'coming_soon',
-    audiences: ['service_company', 'customer', 'laser_rental', 'laser_reseller'],
-    readMinutes: 6,
-    watchLabel: 'Coming soon',
-  },
-  {
-    slug: 'estimates',
-    title: 'Estimates & Quotes',
-    summary: 'Build estimates from a ticket or from Estimates, then send them for clinic review.',
-    appPath: '/estimates',
-    appCtaLabel: 'Open Estimates →',
-    status: 'coming_soon',
-    audiences: ['service_company', 'customer', 'laser_rental'],
-    readMinutes: 6,
-    watchLabel: 'Coming soon',
-  },
-  {
-    slug: 'invoices',
-    title: 'Invoices & Payments',
-    summary: 'Create invoices, track payment status, and open the customer pay link.',
-    appPath: '/invoices',
-    appCtaLabel: 'Open Invoices →',
-    status: 'coming_soon',
-    audiences: ['service_company'],
-    readMinutes: 6,
-    watchLabel: 'Coming soon',
-  },
-  {
-    slug: 'customers-crm',
-    title: 'Customers (CRM) & Find Clinics',
-    summary: 'Keep shop customers, locations, and equipment together, then find clinics that need service.',
-    appPath: '/customers',
-    appCtaLabel: 'Open Customers →',
-    status: 'coming_soon',
-    audiences: ['service_company'],
-    readMinutes: 6,
-    watchLabel: 'Coming soon',
-  },
-  {
-    slug: 'service-manuals',
-    title: 'Service & Operator Manuals',
-    summary: 'Find service and operator manuals in the signed-in library for the systems you work on.',
-    appPath: '/manuals',
-    appCtaLabel: 'Open Manuals →',
-    status: 'coming_soon',
-    audiences: ['service_company', 'customer', 'laser_rental', 'laser_reseller'],
-    readMinutes: 5,
-    watchLabel: 'Coming soon',
-  },
-  {
-    slug: 'parts-marketplace-pos',
-    title: 'Parts Marketplace, Catalog & Purchase Orders',
-    summary: 'Search parts, manage supplier listings, and raise purchase orders for the shop.',
-    appPath: '/marketplace',
-    appCtaLabel: 'Open Marketplace →',
-    status: 'coming_soon',
-    audiences: ['service_company', 'parts_supplier', 'customer', 'laser_reseller'],
-    readMinutes: 7,
-    watchLabel: 'Coming soon',
-  },
-  {
-    slug: 'clinic-equipment-service-requests',
-    title: 'Clinic Equipment & Service Requests',
-    summary: 'Track clinic lasers and other equipment, then request service from a repair company.',
-    appPath: '/my-lasers',
-    appCtaLabel: 'Open My Lasers →',
-    status: 'coming_soon',
-    audiences: ['customer', 'laser_rental', 'laser_reseller'],
-    readMinutes: 6,
-    watchLabel: 'Coming soon',
-  },
-  {
-    slug: 'laser-rentals-resellers',
-    title: 'Laser Rentals & Used Equipment Resellers',
-    summary: 'Follow accepted bids, rental fleet work, and used-system listings for rental and reseller teams.',
-    appPath: '/accepted-bids',
-    appCtaLabel: 'Open Accepted Bids →',
-    status: 'coming_soon',
-    audiences: ['laser_rental', 'laser_reseller'],
-    readMinutes: 6,
-    watchLabel: 'Coming soon',
-  },
-  {
-    slug: 'directory-listings',
-    title: 'Directory Listings & Claiming Your Profile',
-    summary: 'Find a listing on the RepairPlanet directory and claim the profile for your company.',
-    appPath: '/directory',
-    appCtaLabel: 'Open Directory →',
-    status: 'coming_soon',
-    audiences: ['service_company', 'parts_supplier', 'customer', 'laser_rental', 'laser_reseller'],
-    readMinutes: 5,
-    watchLabel: 'Coming soon',
-  },
-];
+  steps: SERVICE_SCHEDULE_STEPS,
+};
+
+export const TUTORIALS: Tutorial[] = [SERVICE_SCHEDULE_TUTORIAL, ...EXTRA_TUTORIALS];
 
 export function getTutorial(slug: string): Tutorial | null {
   const key = String(slug || '').trim();
@@ -388,7 +342,14 @@ export function filterTutorials(opts: {
 export function tutorialMediaUrls(tutorial: Tutorial): string[] {
   const urls: string[] = [];
   if (tutorial.video) {
-    for (const value of [tutorial.video.src, tutorial.video.poster, tutorial.video.captionsSrc]) {
+    for (const value of [
+      tutorial.video.src,
+      tutorial.video.poster,
+      tutorial.video.captionsSrc,
+      tutorial.video.media?.video,
+      tutorial.video.media?.captions,
+      tutorial.video.media?.poster,
+    ]) {
       if (value) urls.push(value);
     }
   }

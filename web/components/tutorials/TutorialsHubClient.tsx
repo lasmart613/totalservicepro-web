@@ -35,8 +35,8 @@ export function TutorialsHubClient() {
     () => filterTutorials({ audience, query, tutorials: TUTORIALS }),
     [audience, query],
   );
-  const featured = visible.find((item) => item.status === 'published') ?? null;
-  const planned = visible.filter((item) => item.status !== 'published');
+  const featured = visible.find((item) => item.slug === 'service-schedule-tickets') ?? visible[0] ?? null;
+  const rest = visible.filter((item) => item.slug !== featured?.slug);
 
   return (
     <div className="tutorials-page">
@@ -44,8 +44,8 @@ export function TutorialsHubClient() {
         <p className="tut-kicker">RepairPlanet · Total Service Pro</p>
         <h1>RepairPlanet & Total Service Pro Tutorials</h1>
         <p>
-          Short walkthroughs for the signed-in app. Start with the live Service Schedule & Tickets
-          guide, then open the matching screen in Total Service Pro.
+          Walkthroughs for the signed-in app. Open a guide, then jump to the matching screen in
+          Total Service Pro.
         </p>
       </header>
 
@@ -100,21 +100,21 @@ export function TutorialsHubClient() {
         </article>
       ) : null}
 
-      {planned.length > 0 ? (
-        <section aria-labelledby="tut-planned-heading">
-          <h2 id="tut-planned-heading">More tutorials</h2>
+      {rest.length > 0 ? (
+        <section aria-labelledby="tut-more-heading">
+          <h2 id="tut-more-heading">All tutorials</h2>
           <ul className="tut-grid">
-            {planned.map((item) => (
+            {rest.map((item) => (
               <li key={item.slug}>
                 <article className="tut-card">
-                  <p className="tut-badge">Coming soon</p>
+                  <p className="tut-badge is-live">Live guide</p>
                   <h3>
                     <Link href={tutorialPath(item.slug)}>{item.title}</Link>
                   </h3>
                   <p>{item.summary}</p>
                   <AudienceTags tutorial={item} />
-                  <Link href={item.appPath} className="tut-app-link">
-                    {item.appCtaLabel}
+                  <Link href={tutorialPath(item.slug)} className="tut-app-link">
+                    Read the guide
                   </Link>
                 </article>
               </li>

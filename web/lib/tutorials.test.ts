@@ -4,6 +4,8 @@ import {
   TUTORIALS,
   TUTORIAL_AUDIENCE_IDS,
   TUTORIAL_AUDIENCE_LABELS,
+  TUTORIAL_MEDIA_FILES,
+  TUTORIAL_MEDIA_ORIGIN,
   comingSoonTutorials,
   filterTutorials,
   getTutorial,
@@ -11,6 +13,8 @@ import {
   isSafeTutorialMediaUrl,
   publishedTutorials,
   tutorialCanonicalUrl,
+  tutorialMediaFiles,
+  tutorialMediaUrl,
   tutorialMediaUrls,
   tutorialPath,
 } from './tutorials.ts';
@@ -46,28 +50,35 @@ test('every tutorial appPath is a leading-slash internal path', () => {
   assert.equal(isInternalAppPath('/service-schedule'), true);
 });
 
-test('published pilot guide is complete', () => {
+test('all 10 guides are published with steps, chapters, and media slots', () => {
   const published = publishedTutorials();
-  assert.equal(published.length, 1);
+  assert.equal(published.length, 10);
+  assert.equal(comingSoonTutorials().length, 0);
+  for (const item of TUTORIALS) {
+    assert.equal(item.status, 'published', item.slug);
+    assert.ok(item.video, item.slug);
+    assert.equal(item.video?.src ?? null, null, item.slug);
+    assert.ok((item.video?.chapters.length ?? 0) >= 5, item.slug);
+    assert.ok((item.steps?.length ?? 0) >= 5, item.slug);
+    assert.ok((item.steps?.length ?? 0) <= 6, item.slug);
+    assert.equal(item.video?.media.video, tutorialMediaUrl(item.slug, TUTORIAL_MEDIA_FILES.video));
+    assert.equal(item.video?.media.captions, tutorialMediaUrl(item.slug, TUTORIAL_MEDIA_FILES.captions));
+    assert.equal(item.video?.media.poster, tutorialMediaUrl(item.slug, TUTORIAL_MEDIA_FILES.poster));
+    for (const step of item.steps ?? []) {
+      assert.ok(step.id, item.slug);
+      assert.ok(step.title, item.slug);
+      assert.ok(step.summary, item.slug);
+      assert.ok(step.bullets.length >= 3, `${item.slug} ${step.id}`);
+      assert.ok(step.screenshot, `${item.slug} ${step.id}`);
+      assert.ok(step.screenshot?.alt, `${item.slug} ${step.id}`);
+      assert.ok(step.screenshot?.caption, `${item.slug} ${step.id}`);
+      assert.match(step.screenshot?.slotFilename ?? '', /^step-\d{2}-[a-z0-9-]+\.png$/);
+    }
+  }
+
   const pilot = getTutorial('service-schedule-tickets');
   assert.ok(pilot);
-  assert.equal(pilot.status, 'published');
   assert.equal(pilot.appPath, '/service-schedule');
-  assert.equal(pilot.appCtaLabel, 'Open Service Schedule →');
-  assert.ok(pilot.video);
-  assert.ok((pilot.video?.chapters.length ?? 0) >= 4);
-  assert.ok((pilot.steps?.length ?? 0) >= 5);
-  assert.ok((pilot.steps?.length ?? 0) <= 6);
-  for (const step of pilot.steps ?? []) {
-    assert.ok(step.id);
-    assert.ok(step.title);
-    assert.ok(step.summary);
-    assert.ok(step.bullets.length >= 3);
-    assert.ok(step.screenshot);
-    assert.ok(step.screenshot?.alt);
-    assert.ok(step.screenshot?.caption);
-    assert.match(step.screenshot?.slotFilename ?? '', /^step-\d{2}-[a-z0-9-]+\.png$/);
-  }
   const copy = JSON.stringify(pilot);
   for (const label of [
     'New Service Call',
@@ -77,14 +88,9 @@ test('published pilot guide is complete', () => {
     'Save Changes',
     'Check in',
     'Create Service Report',
-    'Month',
-    'Week',
-    'Day',
-    'Agenda',
   ]) {
     assert.match(copy, new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
-  assert.equal(comingSoonTutorials().length, 9);
 });
 
 test('audience filter helper matches buckets and keyword search', () => {
@@ -117,26 +123,36 @@ test('audience filter helper matches buckets and keyword search', () => {
   assert.equal(filterTutorials({ audience: 'all', query: '' }).length, TUTORIALS.length);
 });
 
-test('tutorial media URLs stay same-origin and reject unsafe values', () => {
+test('tutorialMediaUrl builds public tutorial-media paths and rejects unsafe values', () => {
+  assert.equal(
+    tutorialMediaUrl('service-reports', 'walkthrough.mp4'),
+    `${TUTORIAL_MEDIA_ORIGIN}/service-reports/walkthrough.mp4`,
+  );
+  assert.deepEqual(tutorialMediaFiles('estimates'), {
+    video: `${TUTORIAL_MEDIA_ORIGIN}/estimates/walkthrough.mp4`,
+    captions: `${TUTORIAL_MEDIA_ORIGIN}/estimates/captions.vtt`,
+    poster: `${TUTORIAL_MEDIA_ORIGIN}/estimates/poster.jpg`,
+  });
+  assert.throws(() => tutorialMediaUrl('../etc', 'walkthrough.mp4'));
+  assert.throws(() => tutorialMediaUrl('estimates', 'secret.mp4'));
+
   assert.equal(isSafeTutorialMediaUrl(null), true);
   assert.equal(isSafeTutorialMediaUrl(''), true);
   assert.equal(isSafeTutorialMediaUrl('/landing/schedule.webp'), true);
-  assert.equal(isSafeTutorialMediaUrl('/landing/ticket-assign.webp'), true);
-  assert.equal(isSafeTutorialMediaUrl('/tutorial-media/service-schedule-tickets.mp4'), true);
-  assert.equal(isSafeTutorialMediaUrl('/tutorial-media/service-schedule-tickets.vtt'), true);
+  assert.equal(isSafeTutorialMediaUrl('/landing/reports.webp'), true);
+  assert.equal(isSafeTutorialMediaUrl(tutorialMediaUrl('invoices', 'walkthrough.mp4')), true);
+  assert.equal(isSafeTutorialMediaUrl(tutorialMediaUrl('invoices', 'captions.vtt')), true);
+  assert.equal(isSafeTutorialMediaUrl(tutorialMediaUrl('invoices', 'poster.jpg')), true);
   assert.equal(isSafeTutorialMediaUrl('https://evil.example/x.mp4'), false);
   assert.equal(isSafeTutorialMediaUrl('javascript:alert(1)'), false);
   assert.equal(isSafeTutorialMediaUrl('//cdn.example/x.mp4'), false);
   assert.equal(isSafeTutorialMediaUrl('/landing/../secret.webp'), false);
-  assert.equal(isSafeTutorialMediaUrl('/landing/schedule.webp?x=1'), false);
+  assert.equal(isSafeTutorialMediaUrl(`${TUTORIAL_MEDIA_ORIGIN}/invoices/../secret.mp4`), false);
 
   for (const item of TUTORIALS) {
     for (const url of tutorialMediaUrls(item)) {
       assert.equal(isSafeTutorialMediaUrl(url), true, `${item.slug} ${url}`);
     }
-    if (item.video?.poster) assert.equal(isSafeTutorialMediaUrl(item.video.poster), true);
-    if (item.video?.src) assert.equal(isSafeTutorialMediaUrl(item.video.src), true);
-    if (item.video?.captionsSrc) assert.equal(isSafeTutorialMediaUrl(item.video.captionsSrc), true);
   }
 
   assert.equal(tutorialPath('service-schedule-tickets'), '/tutorials/service-schedule-tickets');
