@@ -1,15 +1,20 @@
+'use client';
+
+import { useState } from 'react';
 import type { TutorialScreenshot } from '@/lib/tutorials';
 import { isSafeTutorialMediaUrl } from '@/lib/tutorials';
 
 export function TutorialScreenshotFrame({ shot }: { shot: TutorialScreenshot }) {
-  const src = shot.src && isSafeTutorialMediaUrl(shot.src) ? shot.src : null;
+  const wired = shot.src && isSafeTutorialMediaUrl(shot.src) ? shot.src : null;
+  const [failed, setFailed] = useState(false);
+  const src = wired && !failed ? wired : null;
 
   return (
     <figure className="tut-shot">
       <div className="tut-shot-frame">
         {src ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={src} alt={shot.alt} />
+          <img src={src} alt={shot.alt} onError={() => setFailed(true)} />
         ) : (
           <div className="tut-shot-placeholder" role="img" aria-label={shot.alt}>
             <span>Screenshot slot</span>

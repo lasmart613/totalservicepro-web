@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   TUTORIALS,
   TUTORIAL_AUDIENCE_IDS,
   TUTORIAL_AUDIENCE_LABELS,
   TUTORIAL_MEDIA_FILES,
   TUTORIAL_MEDIA_ORIGIN,
+  WAVE1_STEP_SCREENSHOTS,
+  WAVE1_TUTORIAL_SLUGS,
   comingSoonTutorials,
   filterTutorials,
   getTutorial,
@@ -57,7 +62,14 @@ test('all 10 guides are published with steps, chapters, and media slots', () => 
   for (const item of TUTORIALS) {
     assert.equal(item.status, 'published', item.slug);
     assert.ok(item.video, item.slug);
-    assert.equal(item.video?.src ?? null, null, item.slug);
+    if ((WAVE1_TUTORIAL_SLUGS as readonly string[]).includes(item.slug)) {
+      assert.equal(item.video?.src, tutorialMediaUrl(item.slug, TUTORIAL_MEDIA_FILES.video), item.slug);
+      assert.equal(item.video?.captionsSrc, tutorialMediaUrl(item.slug, TUTORIAL_MEDIA_FILES.captions), item.slug);
+      assert.equal(item.video?.poster, tutorialMediaUrl(item.slug, TUTORIAL_MEDIA_FILES.poster), item.slug);
+    } else {
+      assert.equal(item.video?.src ?? null, null, item.slug);
+      assert.equal(item.video?.captionsSrc ?? null, null, item.slug);
+    }
     assert.ok((item.video?.chapters.length ?? 0) >= 5, item.slug);
     assert.ok((item.steps?.length ?? 0) >= 5, item.slug);
     assert.ok((item.steps?.length ?? 0) <= 6, item.slug);
@@ -157,4 +169,41 @@ test('tutorialMediaUrl builds public tutorial-media paths and rejects unsafe val
 
   assert.equal(tutorialPath('service-schedule-tickets'), '/tutorials/service-schedule-tickets');
   assert.equal(tutorialCanonicalUrl('/tutorials'), 'https://repairplanet.net/tutorials');
+});
+
+test('Wave 1 slugs wire live media and the first four step screenshots', () => {
+  for (const slug of WAVE1_TUTORIAL_SLUGS) {
+    const item = getTutorial(slug);
+    assert.ok(item, slug);
+    assert.equal(item.video?.src, tutorialMediaUrl(slug, 'walkthrough.mp4'));
+    assert.equal(item.video?.captionsSrc, tutorialMediaUrl(slug, 'captions.vtt'));
+    assert.equal(item.video?.poster, tutorialMediaUrl(slug, 'poster.jpg'));
+    const files = WAVE1_STEP_SCREENSHOTS[slug];
+    assert.equal(files.length, 4);
+    files.forEach((filename, index) => {
+      const step = item.steps?.[index];
+      assert.ok(step, `${slug} step ${index + 1}`);
+      assert.equal(step.screenshot?.src, tutorialMediaUrl(slug, filename), `${slug} ${filename}`);
+      assert.equal(step.screenshot?.slotFilename, filename);
+      assert.ok(step.screenshot?.alt);
+    });
+    for (const step of item.steps?.slice(4) ?? []) {
+      assert.equal(step.screenshot?.src ?? null, null, `${slug} extra step ${step.id}`);
+    }
+  }
+
+  for (const item of TUTORIALS) {
+    if ((WAVE1_TUTORIAL_SLUGS as readonly string[]).includes(item.slug)) continue;
+    assert.equal(item.video?.src ?? null, null, item.slug);
+  }
+});
+
+test('tutorial video player sets crossOrigin anonymous for caption tracks', () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const player = readFileSync(join(here, '../components/tutorials/TutorialVideoPlayer.tsx'), 'utf8');
+  assert.match(player, /crossOrigin="anonymous"/);
+  assert.match(player, /controls/);
+  assert.match(player, /playsInline/);
+  assert.match(player, /preload="metadata"/);
+  assert.match(player, /<track kind="captions"/);
 });

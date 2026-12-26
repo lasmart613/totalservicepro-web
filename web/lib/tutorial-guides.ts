@@ -11,6 +11,10 @@ function tutorialMediaFiles(slug: string) {
   };
 }
 
+function mediaUrl(slug: string, filename: string) {
+  return `${MEDIA_ORIGIN}/${slug}/${filename}`;
+}
+
 function shot(
   n: number,
   name: string,
@@ -26,19 +30,28 @@ function shot(
   };
 }
 
-function chapters(titles: string[]): TutorialVideoChapter[] {
-  const stamps = ['0:00', '0:10', '0:20', '0:30', '0:40', '0:50'];
-  return titles.map((title, index) => ({ time: stamps[index] || '0:55', title }));
+function chapters(titles: string[], durationSec = 55): TutorialVideoChapter[] {
+  const last = Math.max(durationSec - 2, 0);
+  return titles.map((title, index) => {
+    const sec = titles.length <= 1 ? 0 : Math.round((index * last) / (titles.length - 1));
+    return { time: `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`, title };
+  });
 }
 
-function video(slug: string, poster: string, titles: string[]) {
+function video(
+  slug: string,
+  poster: string,
+  titles: string[],
+  live?: { durationLabel: string },
+) {
+  const media = tutorialMediaFiles(slug);
   return {
-    src: null,
-    poster,
-    captionsSrc: null,
-    durationLabel: '0:55',
-    chapters: chapters(titles),
-    media: tutorialMediaFiles(slug),
+    src: live ? media.video : null,
+    poster: live ? media.poster : poster,
+    captionsSrc: live ? media.captions : null,
+    durationLabel: live?.durationLabel ?? '0:55',
+    chapters: chapters(titles, live ? Number(live.durationLabel.split(':')[1]) : 55),
+    media,
   };
 }
 
@@ -343,7 +356,13 @@ const MANUAL_STEPS: TutorialStep[] = [
       'Operators Manuals covers operators, IFU, and user manuals, separate from the service shelf.',
       'The page shows Loading bookshelf... until the catalog is ready.',
     ],
-    screenshot: shot(1, 'open-manuals', 'Manuals library with Service Manuals and Operators Manuals shelves', 'Manuals library shelves.'),
+    screenshot: shot(
+      1,
+      'catalog',
+      'Public service manuals catalog listing makes such as Draeger, GE, Coherent, and Samsung',
+      'Service manuals catalog.',
+      mediaUrl('service-manuals', 'step-01-catalog.png'),
+    ),
   },
   {
     id: 'search-manuals',
@@ -355,7 +374,13 @@ const MANUAL_STEPS: TutorialStep[] = [
       'Use Room, including All, and Wavelength when those rails are shown.',
       'If nothing matches, the page shows No manuals match. Click Clear filters to reset.',
     ],
-    screenshot: shot(2, 'search-manuals', 'Search manuals field and manufacturer filters', 'Search manuals and catalog filters.'),
+    screenshot: shot(
+      2,
+      'search',
+      'Search manuals field with Title, make, model, or PDF text',
+      'Search manuals.',
+      mediaUrl('service-manuals', 'step-02-search.png'),
+    ),
   },
   {
     id: 'browse-or-library',
@@ -367,7 +392,13 @@ const MANUAL_STEPS: TutorialStep[] = [
       'Slots used is shown as used of limit, or unlimited on a paid plan.',
       'If the library is empty, the page says Switch to Browse All and tap a book to add it.',
     ],
-    screenshot: shot(3, 'browse-library', 'Browse All and My Library tabs on the manuals page', 'Browse All and My Library.'),
+    screenshot: shot(
+      3,
+      'results',
+      'Manuals search results after filtering the catalog',
+      'Manuals search results.',
+      mediaUrl('service-manuals', 'step-03-results.png'),
+    ),
   },
   {
     id: 'add-to-library',
@@ -380,7 +411,13 @@ const MANUAL_STEPS: TutorialStep[] = [
       'Incomplete documents are free and do not use a library slot.',
     ],
     tip: 'If the library is full, the page still says Your saved manuals still open. Upgrade if you need more slots.',
-    screenshot: shot(4, 'add-library', 'Add to company library confirmation on a manual', 'Add to company library confirmation.'),
+    screenshot: shot(
+      4,
+      'detail',
+      'Manual detail and Add to company library confirmation',
+      'Manual detail.',
+      mediaUrl('service-manuals', 'step-04-detail.png'),
+    ),
   },
   {
     id: 'open-manual',
@@ -409,10 +446,10 @@ const PARTS_STEPS: TutorialStep[] = [
     ],
     screenshot: shot(
       1,
-      'open-marketplace',
-      'Marketplace hub with Parts, Used systems, and My Listings cards',
-      'Marketplace hub. Live cards include Parts, Wanted, Used systems, and Consumables.',
-      '/landing/marketplace.webp',
+      'listings',
+      'Marketplace hub with Parts, Wanted, Used systems, Consumables, Service Requests, and My Bids cards',
+      'Marketplace hub.',
+      mediaUrl('parts-marketplace-pos', 'step-01-listings.png'),
     ),
   },
   {
@@ -427,10 +464,10 @@ const PARTS_STEPS: TutorialStep[] = [
     ],
     screenshot: shot(
       2,
-      'parts-for-sale',
-      'Parts for sale search and filters with listing cards',
-      'Parts for sale. The landing still uses an older Parts Marketplace title; the live heading is Parts for sale.',
-      '/landing/parts.webp',
+      'filter',
+      'Parts for sale filters for Brand, Category, Condition, Price, and Availability',
+      'Parts filters.',
+      mediaUrl('parts-marketplace-pos', 'step-02-filter.png'),
     ),
   },
   {
@@ -443,7 +480,13 @@ const PARTS_STEPS: TutorialStep[] = [
       'Search parts..., filter All Manufacturers, and use Show vendors or Hide vendors.',
       'Open View details on a part. Use + Add Part when your role can add catalog rows.',
     ],
-    screenshot: shot(3, 'parts-catalog', 'Parts Catalog search, manufacturer filter, and Add Part', 'Parts Catalog reference list.'),
+    screenshot: shot(
+      3,
+      'detail',
+      'Parts listing or catalog detail view',
+      'Part detail.',
+      mediaUrl('parts-marketplace-pos', 'step-03-detail.png'),
+    ),
   },
   {
     id: 'create-listing',
@@ -455,7 +498,13 @@ const PARTS_STEPS: TutorialStep[] = [
       'Fill the fields for that listing type and add photos.',
       'Open My Listings later to manage what you posted.',
     ],
-    screenshot: shot(4, 'create-listing', 'Create New Listing form with Parts for Sale selected', 'Create New Listing for a parts post.'),
+    screenshot: shot(
+      4,
+      'specs',
+      'Part specs on a listing or catalog detail',
+      'Part specs.',
+      mediaUrl('parts-marketplace-pos', 'step-04-specs.png'),
+    ),
   },
   {
     id: 'purchase-orders',
@@ -627,10 +676,10 @@ const DIRECTORY_STEPS: TutorialStep[] = [
     ],
     screenshot: shot(
       1,
-      'open-directory',
+      'directory',
       'Company directory with search and type filters',
-      'Company directory. The landing still uses an older Directory title; the live heading is Company directory.',
-      '/landing/directory.webp',
+      'Company directory.',
+      mediaUrl('directory-listings', 'step-01-directory.png'),
     ),
   },
   {
@@ -645,10 +694,10 @@ const DIRECTORY_STEPS: TutorialStep[] = [
     ],
     screenshot: shot(
       2,
-      'filter-directory',
-      'Directory filters All listed Repair companies Laser clinics Resellers Rental companies Parts Suppliers',
-      'Directory type filters.',
-      '/landing/directory.webp',
+      'search-filter',
+      'Company directory search field and type filters',
+      'Directory search and filters.',
+      mediaUrl('directory-listings', 'step-02-search-filter.png'),
     ),
   },
   {
@@ -661,7 +710,13 @@ const DIRECTORY_STEPS: TutorialStep[] = [
       'Enable the free directory listing on that profile.',
       'After it is enabled, the company can appear under the matching type filter.',
     ],
-    screenshot: shot(3, 'enable-listing', 'Company Profile directory listing toggle', 'Enable the free directory listing on Company Profile.'),
+    screenshot: shot(
+      3,
+      'results',
+      'Company directory listing results',
+      'Directory results.',
+      mediaUrl('directory-listings', 'step-03-results.png'),
+    ),
   },
   {
     id: 'claim-invite',
@@ -673,7 +728,13 @@ const DIRECTORY_STEPS: TutorialStep[] = [
       'If the token is missing, the page says This link is missing its invite. Open the link from your email again.',
       'Sign in with the email address the invite was sent to.',
     ],
-    screenshot: shot(4, 'claim-invite', 'Manage your directory listing claim page', 'Directory claim page from the invite link.'),
+    screenshot: shot(
+      4,
+      'profile',
+      'Directory company profile opened from a listing',
+      'Directory profile.',
+      mediaUrl('directory-listings', 'step-04-profile.png'),
+    ),
   },
   {
     id: 'claim-listing',
@@ -693,14 +754,21 @@ function published(
   partial: Omit<Tutorial, 'status' | 'watchLabel' | 'video'> & {
     poster: string;
     chapterTitles: string[];
+    liveDurationLabel?: string;
+    watchLabel?: string;
   },
 ): Tutorial {
-  const { poster, chapterTitles, ...rest } = partial;
+  const { poster, chapterTitles, liveDurationLabel, watchLabel, ...rest } = partial;
   return {
     ...rest,
     status: 'published',
-    watchLabel: '1 min watch',
-    video: video(rest.slug, poster, chapterTitles),
+    watchLabel: watchLabel ?? '1 min watch',
+    video: video(
+      rest.slug,
+      poster,
+      chapterTitles,
+      liveDurationLabel ? { durationLabel: liveDurationLabel } : undefined,
+    ),
   };
 }
 
@@ -764,6 +832,8 @@ export const EXTRA_TUTORIALS: Tutorial[] = [
     poster: '/landing/dashboard.webp',
     chapterTitles: MANUAL_STEPS.map((step) => step.title),
     steps: MANUAL_STEPS,
+    liveDurationLabel: '0:39',
+    watchLabel: '39 sec watch',
   }),
   published({
     slug: 'parts-marketplace-pos',
@@ -776,6 +846,8 @@ export const EXTRA_TUTORIALS: Tutorial[] = [
     poster: '/landing/marketplace.webp',
     chapterTitles: PARTS_STEPS.map((step) => step.title),
     steps: PARTS_STEPS,
+    liveDurationLabel: '0:35',
+    watchLabel: '35 sec watch',
   }),
   published({
     slug: 'clinic-equipment-service-requests',
@@ -812,5 +884,7 @@ export const EXTRA_TUTORIALS: Tutorial[] = [
     poster: '/landing/directory.webp',
     chapterTitles: DIRECTORY_STEPS.map((step) => step.title),
     steps: DIRECTORY_STEPS,
+    liveDurationLabel: '0:33',
+    watchLabel: '33 sec watch',
   }),
 ];

@@ -93,6 +93,34 @@ export const TUTORIAL_MEDIA_FILES = {
   poster: 'poster.jpg',
 } as const;
 
+/** Wave 1 slugs with uploaded walkthrough media and the first four step PNGs. */
+export const WAVE1_TUTORIAL_SLUGS = [
+  'service-manuals',
+  'parts-marketplace-pos',
+  'directory-listings',
+] as const;
+
+export const WAVE1_STEP_SCREENSHOTS: Record<(typeof WAVE1_TUTORIAL_SLUGS)[number], readonly string[]> = {
+  'service-manuals': [
+    'step-01-catalog.png',
+    'step-02-search.png',
+    'step-03-results.png',
+    'step-04-detail.png',
+  ],
+  'parts-marketplace-pos': [
+    'step-01-listings.png',
+    'step-02-filter.png',
+    'step-03-detail.png',
+    'step-04-specs.png',
+  ],
+  'directory-listings': [
+    'step-01-directory.png',
+    'step-02-search-filter.png',
+    'step-03-results.png',
+    'step-04-profile.png',
+  ],
+};
+
 const SAFE_MEDIA_PATH =
   /^\/[A-Za-z0-9._~!$&'()*+,;=:@/-]+\.(webp|png|jpe?g|gif|mp4|webm|vtt)$/i;
 const SAFE_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;

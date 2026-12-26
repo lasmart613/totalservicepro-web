@@ -30,7 +30,9 @@ export function TutorialVideoPlayer({
   chapterHrefs?: string[];
 }) {
   const fallbackPoster =
-    video.poster && isSafeTutorialMediaUrl(video.poster) ? video.poster : FALLBACK_POSTER;
+    video.poster && isSafeTutorialMediaUrl(video.poster) && !video.poster.startsWith('https://')
+      ? video.poster
+      : FALLBACK_POSTER;
   const intendedSrc =
     (video.src && isSafeTutorialMediaUrl(video.src) && video.src) ||
     (video.media?.video && isSafeTutorialMediaUrl(video.media.video) ? video.media.video : null);
@@ -38,21 +40,18 @@ export function TutorialVideoPlayer({
     (video.captionsSrc && isSafeTutorialMediaUrl(video.captionsSrc) && video.captionsSrc) ||
     (video.media?.captions && isSafeTutorialMediaUrl(video.media.captions) ? video.media.captions : null);
   const intendedPoster =
-    video.media?.poster && isSafeTutorialMediaUrl(video.media.poster) ? video.media.poster : null;
+    (video.poster && isSafeTutorialMediaUrl(video.poster) && video.poster.startsWith('https://')
+      ? video.poster
+      : null) ||
+    (video.media?.poster && isSafeTutorialMediaUrl(video.media.poster) ? video.media.poster : null);
 
-  const [liveSrc, setLiveSrc] = useState<string | null>(video.src && isSafeTutorialMediaUrl(video.src) ? video.src : null);
-  const [liveCaptions, setLiveCaptions] = useState<string | null>(
-    video.captionsSrc && isSafeTutorialMediaUrl(video.captionsSrc) ? video.captionsSrc : null,
-  );
+  const [liveSrc, setLiveSrc] = useState<string | null>(null);
+  const [liveCaptions, setLiveCaptions] = useState<string | null>(null);
   const [poster, setPoster] = useState(fallbackPoster);
 
   useEffect(() => {
     let cancelled = false;
     async function probe() {
-      if (video.src && isSafeTutorialMediaUrl(video.src)) {
-        if (!cancelled) setLiveSrc(video.src);
-        return;
-      }
       if (!intendedSrc) return;
       const ready = await mediaExists(intendedSrc);
       if (cancelled || !ready) return;
@@ -68,7 +67,7 @@ export function TutorialVideoPlayer({
     return () => {
       cancelled = true;
     };
-  }, [video.src, intendedSrc, intendedCaptions, intendedPoster]);
+  }, [intendedSrc, intendedCaptions, intendedPoster]);
 
   return (
     <section className="tut-video" aria-labelledby="tut-video-heading">
@@ -79,6 +78,7 @@ export function TutorialVideoPlayer({
             controls
             playsInline
             preload="metadata"
+            crossOrigin="anonymous"
             poster={poster}
             aria-label={`${title} walkthrough`}
           >
