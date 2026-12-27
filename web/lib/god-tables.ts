@@ -614,8 +614,8 @@ export const GOD_TABLES: GodTableDef[] = [
     table: 'product_issue_reports',
     label: 'Product issue reports',
     group: 'leads',
-    description: 'In-app “report a problem” submissions.',
-    listColumns: ['id', 'created_at', 'reporter_email', 'what_happened', 'page_url'],
+    description: 'In-app and Medical Repair Network “report a problem” submissions. source is the site (repairplanet or medicalrepairnetwork).',
+    listColumns: ['id', 'created_at', 'source', 'reporter_email', 'what_happened', 'page_url'],
     searchColumns: ['reporter_email', 'what_happened', 'page_url'],
   }),
 
