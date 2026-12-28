@@ -91,6 +91,7 @@ DECLARE
   old_paid numeric := 0;
   new_paid numeric := 0;
   new_deposit numeric;
+  old_deposit numeric;
   payment_raised boolean := false;
 BEGIN
   IF TG_OP IS DISTINCT FROM 'UPDATE' THEN
@@ -146,12 +147,28 @@ BEGIN
       new_deposit := NULL;
     END IF;
     payment_raised := new_paid > old_paid + 0.004;
+    old_deposit := NULL;
+    IF old_row ? 'invoice_data'
+       AND jsonb_typeof(old_row -> 'invoice_data') = 'object'
+       AND jsonb_typeof(old_row -> 'invoice_data' -> 'deposit') = 'number' THEN
+      old_deposit := (old_row -> 'invoice_data' ->> 'deposit')::numeric;
+    END IF;
     IF old_paid > 0
        AND new_deposit IS NOT NULL
        AND new_deposit + 0.004 < old_paid
        AND NOT payment_raised THEN
-      RAISE EXCEPTION 'invoice deposit cannot fall below the recorded payment'
-        USING ERRCODE = '23514';
+      -- A legacy row may already store deposit below amount_paid. An update
+      -- that does not lower that deposit further is allowed, and this write
+      -- brings deposit up to the recorded payment. A new reduction still fails.
+      IF old_deposit IS NOT NULL
+         AND old_deposit + 0.004 < old_paid
+         AND new_deposit + 0.004 >= old_deposit THEN
+        new_data := jsonb_set(new_data, '{deposit}', to_jsonb(old_paid), true);
+        NEW := jsonb_populate_record(NEW, jsonb_build_object('invoice_data', new_data));
+      ELSE
+        RAISE EXCEPTION 'invoice deposit cannot fall below the recorded payment'
+          USING ERRCODE = '23514';
+      END IF;
     END IF;
   END IF;
 

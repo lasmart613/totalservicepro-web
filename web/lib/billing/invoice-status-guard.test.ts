@@ -229,6 +229,25 @@ test('paid invoices cannot move backward and recorded payments cannot shrink', (
     ),
     false
   );
+  assert.equal(
+    invoicePaymentWriteRejected(
+      { description: 'delivery note', invoice_data: { deposit: 0 } },
+      { status: 'paid', amount_paid: 120, paid_at: paidAt, invoice_data: { deposit: 0 } }
+    ),
+    false
+  );
+  assert.equal(
+    invoicePaymentWriteRejected(
+      { invoice_data: { deposit: 0 } },
+      { status: 'paid', amount_paid: 120, paid_at: paidAt, invoice_data: { deposit: 40 } }
+    ),
+    true
+  );
+  const legacy = protectRecordedInvoicePayment(
+    { description: 'delivery note', invoice_data: { deposit: 0 } },
+    { status: 'paid', amount_paid: 120, paid_at: paidAt, invoice_data: { deposit: 0 } }
+  );
+  assert.equal((legacy.invoice_data as { deposit: number }).deposit, 120);
 });
 
 test('sent → paid and paid → void are not treated as a draft downgrade', () => {
@@ -289,10 +308,57 @@ test('invoice form disables Save Draft after send and saves edits without drafti
   assert.match(src, /Recorded payments stay on this invoice/);
   assert.match(src, /invoicePaymentWriteRejected/);
   assert.match(src, /INVOICE_PAYMENT_NOT_SAVED/);
+  const blockedReturn = saveFn.slice(saveFn.indexOf('invoicePaymentBlocksStatusChange'));
+  assert.match(blockedReturn, /return null;/);
+  assert.doesNotMatch(
+    saveFn.slice(saveFn.indexOf('invoicePaymentBlocksStatusChange'), saveFn.indexOf('resolveInvoiceSaveStatus')),
+    /return existingId/
+  );
+  const rejectedReturn = saveFn.slice(saveFn.indexOf('invoicePaymentWriteRejected'));
+  assert.match(rejectedReturn, /return null;/);
+  assert.doesNotMatch(
+    saveFn.slice(saveFn.indexOf('invoicePaymentWriteRejected'), saveFn.indexOf('payloadSignatureRef')),
+    /return existingId/
+  );
+  const collect = src.slice(src.indexOf('async function collectRemainingBalance'), src.indexOf('function noteCardPayout'));
+  assert.match(collect, /if \(id\)/);
+  assert.match(collect, /setDeferredReleased\(wasReleased\)/);
+  assert.match(collect, /setChargeDepositOnly\(wasChargeOnly\)/);
+  const finalize = src.slice(src.indexOf('async function finalizeAndEmail'), src.indexOf('async function resendEmail'));
+  assert.match(finalize, /if \(!id\) return;/);
   assert.doesNotMatch(src, /invoiceDraftSaveLabel/);
   const lockedButton = src.slice(src.indexOf('{draftLocked && ('), src.indexOf("{draftLocked && !voided && ("));
   assert.match(lockedButton, /disabled/);
   assert.doesNotMatch(lockedButton, /saveInvoice\('draft'\)/);
+});
+
+test('a rejected payment save returns null so callers do not treat it as saved', () => {
+  const src = readFileSync(join(here, '../../app/invoices/new/InvoiceFormClient.tsx'), 'utf8');
+  const saveStart = src.indexOf('async function saveInvoice');
+  const saveEnd = src.indexOf('function buildInvoiceEmailHtml');
+  const saveFn = src.slice(saveStart, saveEnd);
+  const blocked = saveFn.slice(
+    saveFn.indexOf('invoicePaymentBlocksStatusChange'),
+    saveFn.indexOf('resolveInvoiceSaveStatus')
+  );
+  assert.match(blocked, /toast\.error/);
+  assert.match(blocked, /return null;/);
+  assert.doesNotMatch(blocked, /return existingId/);
+  const rejected = saveFn.slice(
+    saveFn.indexOf('invoicePaymentWriteRejected'),
+    saveFn.indexOf('payloadSignatureRef')
+  );
+  assert.match(rejected, /toast\.error/);
+  assert.match(rejected, /return null;/);
+  assert.doesNotMatch(rejected, /return existingId/);
+  const collect = src.slice(
+    src.indexOf('async function collectRemainingBalance'),
+    src.indexOf('function noteCardPayout')
+  );
+  assert.match(collect, /if \(id\)/);
+  assert.match(collect, /setDeferredReleased\(wasReleased\)/);
+  const finalize = src.slice(src.indexOf('async function finalizeAndEmail'), src.indexOf('async function resendEmail'));
+  assert.match(finalize, /if \(!id\) return;/);
 });
 
 test('000990 migration protects recorded payments and rolls back to 000955', () => {

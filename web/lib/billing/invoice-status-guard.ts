@@ -130,6 +130,7 @@ export type StoredInvoicePayment = {
   amount_paid?: unknown;
   paid_at?: unknown;
   payment_method?: unknown;
+  invoice_data?: unknown;
 };
 
 /** Paid invoices stay paid. A recorded amount cannot be cleared or reduced. */
@@ -186,7 +187,13 @@ export function invoicePaymentWriteRejected(
     return true;
   }
   const deposit = 'invoice_data' in payload ? invoiceDataDeposit(payload.invoice_data) : null;
+  const storedDeposit = invoiceDataDeposit(stored.invoice_data);
   if (storedPaid > 0 && deposit != null && deposit + 0.004 < storedPaid && moneyAmount(payload.amount_paid) <= storedPaid + 0.004) {
+    // Legacy rows can already store a deposit below amount_paid. Keeping that
+    // deposit is allowed. Lowering it further is not.
+    if (storedDeposit != null && storedDeposit + 0.004 < storedPaid && deposit + 0.004 >= storedDeposit) {
+      return false;
+    }
     return true;
   }
   return false;
@@ -205,7 +212,7 @@ export function protectRecordedInvoicePayment(
   if (!stored || invoicePaymentWriteRejected(body, stored)) return body;
   const storedPaid = moneyAmount(stored.amount_paid);
   const nextPaid = 'amount_paid' in body ? moneyAmount(body.amount_paid) : storedPaid;
-  if (nextPaid > storedPaid + 0.004 && 'invoice_data' in body) {
+  if (nextPaid + 0.004 >= storedPaid && storedPaid > 0 && 'invoice_data' in body) {
     const data = { ...parseJsonField(body.invoice_data) };
     const deposit = invoiceDataDeposit(data);
     if (deposit == null || deposit + 0.004 < nextPaid) {

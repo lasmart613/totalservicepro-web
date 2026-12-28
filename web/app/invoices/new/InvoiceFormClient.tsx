@@ -805,7 +805,7 @@ export default function InvoiceFormClient() {
         opts?.preserveStatus && invoiceStatusBlocksDraftDowngrade(status) ? 'draft' : nextStatus;
       if (existingId && invoicePaymentBlocksStatusChange(status, requestedStatus) && !opts?.preserveStatus) {
         toast.error(t('Recorded payments stay on this invoice. Status cannot move backward.'));
-        return existingId;
+        return null;
       }
       const statusDecision = resolveInvoiceSaveStatus(status, requestedStatus);
       const previousInvoiceData =
@@ -853,7 +853,7 @@ export default function InvoiceFormClient() {
       );
       if (invoicePaymentWriteRejected(guarded.payload, storedPayment ?? { status })) {
         toast.error(t(INVOICE_PAYMENT_NOT_SAVED));
-        return existingId;
+        return null;
       }
       const signature = JSON.stringify(guarded.payload);
       if (payloadSignatureRef.current != null && payloadSignatureRef.current === signature) {
@@ -1255,6 +1255,8 @@ export default function InvoiceFormClient() {
     ) {
       return;
     }
+    const wasReleased = deferredReleased;
+    const wasChargeOnly = chargeDepositOnly;
     setDeferredReleased(true);
     setChargeDepositOnly(false);
     const id = await saveInvoice(status || 'draft', { quiet: true, deferredReleased: true });
@@ -1265,6 +1267,9 @@ export default function InvoiceFormClient() {
           money(remain),
         )
       );
+    } else {
+      setDeferredReleased(wasReleased);
+      setChargeDepositOnly(wasChargeOnly);
     }
   }
 

@@ -125,6 +125,55 @@ DO $$ DECLARE msg text; BEGIN
   RAISE NOTICE 'PASS deposit cannot fall below the recorded payment';
 END $$;
 
+-- Legacy paid rows can already store deposit 0. An unrelated update is allowed
+-- and this write brings deposit up to amount_paid. A further reduction still fails.
+INSERT INTO public.service_invoices (id, status, amount_paid, paid_at, payment_method, invoice_data, description)
+VALUES (8, 'paid', 120, '2026-11-02 12:00:00+00', 'Stripe', '{"deposit":0,"delivery_status":"sent"}'::jsonb, 'legacy paid');
+UPDATE public.service_invoices
+SET description = 'delivery metadata',
+    invoice_data = '{"deposit":0,"delivery_status":"delivered"}'::jsonb
+WHERE id = 8;
+DO $$ BEGIN
+  IF (SELECT description FROM public.service_invoices WHERE id = 8) IS DISTINCT FROM 'delivery metadata'
+     OR (SELECT amount_paid FROM public.service_invoices WHERE id = 8) IS DISTINCT FROM 120
+     OR (SELECT (invoice_data ->> 'deposit')::numeric FROM public.service_invoices WHERE id = 8) IS DISTINCT FROM 120
+     OR (SELECT invoice_data ->> 'delivery_status' FROM public.service_invoices WHERE id = 8) IS DISTINCT FROM 'delivered' THEN
+    RAISE EXCEPTION 'FAIL legacy paid row blocked an unrelated update';
+  END IF;
+  RAISE NOTICE 'PASS legacy paid invoice accepts an unrelated update and aligns deposit';
+END $$;
+
+INSERT INTO public.service_invoices (id, status, amount_paid, paid_at, invoice_data, description)
+VALUES (9, 'paid', 80, '2026-11-02 12:00:00+00', '{"deposit":0}'::jsonb, 'legacy void');
+UPDATE public.service_invoices
+SET status = 'void', invoice_data = '{"deposit":0,"voided":true}'::jsonb
+WHERE id = 9;
+DO $$ BEGIN
+  IF (SELECT status FROM public.service_invoices WHERE id = 9) IS DISTINCT FROM 'void'
+     OR (SELECT amount_paid FROM public.service_invoices WHERE id = 9) IS DISTINCT FROM 80
+     OR (SELECT (invoice_data ->> 'deposit')::numeric FROM public.service_invoices WHERE id = 9) IS DISTINCT FROM 80 THEN
+    RAISE EXCEPTION 'FAIL legacy paid invoice could not be voided';
+  END IF;
+  RAISE NOTICE 'PASS legacy paid invoice can be voided without reducing the recorded payment';
+END $$;
+
+INSERT INTO public.service_invoices (id, status, amount_paid, paid_at, invoice_data, description)
+VALUES (10, 'paid', 90, '2026-11-02 12:00:00+00', '{"deposit":10}'::jsonb, 'legacy partial deposit');
+DO $$ DECLARE msg text; BEGIN
+  msg := pg_temp.try_update($q$
+    UPDATE public.service_invoices
+    SET invoice_data = '{"deposit":0}'::jsonb
+    WHERE id = 10
+  $q$);
+  IF msg = 'ok' THEN
+    RAISE EXCEPTION 'FAIL legacy deposit was reduced further';
+  END IF;
+  IF (SELECT (invoice_data ->> 'deposit')::numeric FROM public.service_invoices WHERE id = 10) IS DISTINCT FROM 10 THEN
+    RAISE EXCEPTION 'FAIL legacy deposit changed after a refused reduction';
+  END IF;
+  RAISE NOTICE 'PASS a legacy deposit cannot be reduced further';
+END $$;
+
 -- A payment increase brings a stale deposit up to amount_paid
 UPDATE public.service_invoices
 SET status = 'partially_paid', amount_paid = 25, invoice_data = '{"deposit":10}'::jsonb

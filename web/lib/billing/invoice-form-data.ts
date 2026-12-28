@@ -38,6 +38,7 @@ export type StoredInvoicePaymentRow = {
   amount_paid?: unknown;
   paid_at?: unknown;
   payment_method?: unknown;
+  invoice_data?: unknown;
 };
 
 /** Payment columns already stored. Used so a later save cannot clear them. */
@@ -47,7 +48,7 @@ export async function loadStoredInvoicePayment(
 ): Promise<StoredInvoicePaymentRow | undefined> {
   const { data, error } = await client
     .from('service_invoices')
-    .select('status, amount_paid, paid_at, payment_method')
+    .select('status, amount_paid, paid_at, payment_method, invoice_data')
     .eq('id', invoiceId)
     .maybeSingle();
   if (error || !data) return undefined;
@@ -56,6 +57,7 @@ export async function loadStoredInvoicePayment(
     amount_paid: data.amount_paid,
     paid_at: data.paid_at,
     payment_method: data.payment_method,
+    invoice_data: data.invoice_data,
   };
 }
 
