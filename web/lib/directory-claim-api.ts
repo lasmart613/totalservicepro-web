@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { LISTING_CLAIM_REFUSALS, verifyDirectoryListingInvite } from '@/lib/directory-review';
+import { maybeSendOrgWelcomeSafe } from '@/lib/org-welcome-api';
+import { welcomeContactFirstName } from '@/lib/org-welcome';
 
 
 type Rpc = (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { message?: string } | null }>;
@@ -54,6 +56,15 @@ export async function runDirectoryClaim(req: NextRequest, deps: DirectoryClaimDe
     const code = String(r.code || 'invite_invalid');
     const refusal = LISTING_CLAIM_REFUSALS[code] ?? LISTING_CLAIM_REFUSALS.invite_invalid;
     return NextResponse.json({ ok: false, code, error: refusal.error }, { status: refusal.status });
+  }
+  if (r.organization_id != null) {
+    await maybeSendOrgWelcomeSafe({
+      organizationId: r.organization_id as string | number,
+      recipientEmail: user.email,
+      contactName: welcomeContactFirstName(typeof body.firstName === 'string' ? body.firstName : null),
+      userId: user.id,
+      trigger: 'directory_claim',
+    });
   }
   return NextResponse.json({ ok: true, organization_id: r.organization_id, already_linked: r.already_linked === true });
 }

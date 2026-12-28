@@ -124,10 +124,60 @@ test('org resolution and manage rights follow membership', () => {
   assert.equal(resolveWantedOrgId(1005, { orgId: 2655, membershipOrgIds: [2655] }), 2655);
   assert.equal(resolveWantedOrgId(null, { orgId: null, membershipOrgIds: [] }), null);
   const post = { created_by: 'author', organization_id: 2655, title: 'Laser', description: 'Need one', modality: 'laser' as const, preferred_condition: 'any' as const, contact_via: 'message' as const, currency: 'USD', manufacturer: null, model: null, city: null, state: null, country: null, service_area: null, budget_min: null, budget_max: null, poster_name: null, contact_name: null };
-  assert.equal(canManageWanted(post, { userId: 'author' }), true);
-  assert.equal(canManageWanted(post, { userId: 'other', orgId: 2655, role: 'fse' }), false);
-  assert.equal(canManageWanted(post, { userId: 'admin', orgId: 2655, role: 'company_admin' }), true);
-  assert.equal(canManageWanted(post, { userId: 'stranger', orgId: 4, role: 'owner' }), false);
+  assert.equal(canManageWanted(post, { userId: 'author', membershipOrgIds: [2655] }), true);
+  assert.equal(canManageWanted(post, { userId: 'author', membershipOrgIds: [] }), false);
+  assert.equal(canManageWanted(post, { userId: 'other', orgId: 2655, role: 'fse', membershipOrgIds: [2655] }), false);
+  assert.equal(
+    canManageWanted(post, {
+      userId: 'admin',
+      orgId: 2655,
+      role: 'fse',
+      membershipOrgIds: [2655],
+      memberships: [{ organization_id: 2655, role: 'company_admin' }],
+    }),
+    true
+  );
+  assert.equal(
+    canManageWanted(post, { userId: 'admin', orgId: 2655, role: 'company_admin', membershipOrgIds: [2655] }),
+    false
+  );
+  assert.equal(resolveWantedOrgId(null, { orgId: 2655, membershipOrgIds: [] }), null);
+  assert.equal(canManageWanted(post, { userId: 'stranger', orgId: 4, role: 'owner', membershipOrgIds: [4] }), false);
+  assert.equal(
+    canManageWanted(post, {
+      userId: 'founder',
+      membershipOrgIds: [2655],
+      memberships: [{ organization_id: 2655, role: 'parts_supplier' }],
+      supplierPrincipalOrgIds: [2655],
+    }),
+    true
+  );
+  assert.equal(
+    canManageWanted(post, {
+      userId: 'former-founder',
+      membershipOrgIds: [],
+      supplierPrincipalOrgIds: [2655],
+    }),
+    false
+  );
+  assert.equal(
+    canManageWanted(post, {
+      userId: 'rejoined-founder',
+      membershipOrgIds: [2655],
+      memberships: [{ organization_id: 2655, role: 'fse' }],
+      supplierPrincipalOrgIds: [2655],
+    }),
+    false
+  );
+  assert.equal(
+    canManageWanted(post, {
+      userId: 'rejoined-claimant',
+      membershipOrgIds: [2655],
+      memberships: [{ organization_id: 2655, role: 'fse' }],
+      supplierPrincipalOrgIds: [2655],
+    }),
+    false
+  );
 });
 
 test('filters match modality, condition, and text', () => {
@@ -146,6 +196,17 @@ test('migration is free, RLS-locked, and rolls back without touching other table
   const down = read('supabase/migrations/20261105_000953_marketplace_wanted_rollback.sql');
   assert.match(up, /ENABLE ROW LEVEL SECURITY/);
   assert.match(up, /is_active_org_member/);
+  const membership = read('supabase/migrations/20261228_000991_marketplace_current_membership.sql');
+  assert.match(membership, /000991/);
+  assert.match(membership, /marketplace_listing_can_manage/);
+  assert.match(membership, /is_active_org_member\(p_org\)/);
+  assert.match(membership, /Authed users can create listings/);
+  assert.match(membership, /Anyone can view active listings/);
+  assert.match(membership, /organization_id IS NULL/);
+  const membershipDown = read('supabase/migrations/20261228_000991_marketplace_current_membership_rollback.sql');
+  assert.match(membershipDown, /WITH CHECK \(seller_id = auth\.uid\(\)\)/);
+  assert.match(membershipDown, /\(status = 'active'::text\) OR \(seller_id = auth\.uid\(\)\)/);
+  assert.doesNotMatch(membership, /organization_id\s*=\s*(4|153|154|1005|2616|5509)\b/);
   assert.match(up, /status IN \('open', 'filled', 'closed'\)/);
   assert.match(up, /contact_via IN \('message', 'org'\)/);
   assert.match(up, /posting and viewing are free/i);

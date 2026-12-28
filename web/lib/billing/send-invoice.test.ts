@@ -3,7 +3,6 @@ import test, { describe } from 'node:test';
 import { NextRequest } from 'next/server';
 import { DOCUMENT_SENDS_PER_DOCUMENT_PER_HOUR, resetDocumentSendRateLimit } from './send-rate-limit.ts';
 import { runSendInvoice } from '../../app/api/billing/send-invoice/route.ts';
-import { DEFAULT_OPS_BCC_EMAIL } from '../mail/outgoing-mail.ts';
 
 const CLINIC = 'clinic@cedar.test';
 const SHOP = 'Cedar Laser Service';
@@ -43,7 +42,18 @@ function invoiceRow() {
   };
 }
 
+function withCurrentMemberships(tables: Record<string, Record<string, unknown>[]>) {
+  if (tables.organization_memberships) return tables;
+  return {
+    ...tables,
+    organization_memberships: (tables.user_profiles || [])
+      .filter((row) => row.id && row.organization_id != null)
+      .map((row) => ({ user_id: row.id, organization_id: row.organization_id })),
+  };
+}
+
 function memoryClient(tables: Record<string, Record<string, unknown>[]>) {
+  const data = withCurrentMemberships(tables);
   const updates: { table: string; patch: Record<string, unknown> }[] = [];
   const client = {
     updates,
@@ -58,19 +68,65 @@ function memoryClient(tables: Record<string, Record<string, unknown>[]>) {
           return api;
         },
         maybeSingle: async () => {
-          const found = (tables[table] || []).find((row) =>
+          const found = (data[table] || []).find((row) =>
             filters.every((f) => row[f.col] != null && String(row[f.col]) === String(f.val))
           );
           return { data: found || null, error: null };
         },
+        limit: async () => {
+          const rows = (data[table] || []).filter((row) =>
+            filters.every((f) => row[f.col] != null && String(row[f.col]) === String(f.val))
+          );
+          return { data: rows, error: null };
+        },
+        upsert(next: Record<string, unknown>) {
+          const rows = data[table] || (data[table] = []);
+          const existing = rows.find((row) => String(row.invoice_id) === String(next.invoice_id));
+          if (existing) Object.assign(existing, next);
+          else rows.push({ ...next });
+          return Promise.resolve({ error: null });
+        },
         update(patch: Record<string, unknown>) {
-          updates.push({ table, patch });
+          const match: { col: string; val: unknown }[] = [];
           const upd = {
-            eq() {
+            eq(col: string, val: unknown) {
+              match.push({ col, val });
+              return upd;
+            },
+            filter(col: string, _op: string, val: unknown) {
+              match.push({ col, val });
+              return upd;
+            },
+            select() {
               return upd;
             },
             then(onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
-              return Promise.resolve({ data: null, error: null }).then(onFulfilled, onRejected);
+              const rows = tables[table] || [];
+              const idFilter = match.find((item) => item.col === 'id');
+              const row = rows.find((item) => idFilter == null || String(item.id) === String(idFilter.val));
+              let ok = !!row;
+              for (const item of match) {
+                if (item.col === 'id') continue;
+                if (item.col === 'updated_at' && row?.updated_at != null && String(row.updated_at) !== String(item.val)) {
+                  ok = false;
+                }
+                if (item.col === 'organization_id' && String(row?.organization_id) !== String(item.val)) ok = false;
+                if (item.col === 'invoice_data->>stripe_checkout_session_id') {
+                  const current = String(
+                    (row?.invoice_data as { stripe_checkout_session_id?: string } | undefined)?.stripe_checkout_session_id || ''
+                  );
+                  if (current !== String(item.val)) ok = false;
+                }
+              }
+              if (ok && row && patch.invoice_data && typeof patch.invoice_data === 'object') {
+                row.invoice_data = patch.invoice_data;
+                if (patch.updated_at) row.updated_at = patch.updated_at;
+              }
+              if (ok) updates.push({ table, patch });
+              return Promise.resolve({ data: ok && row ? [{ id: row.id }] : [], error: null }).then(
+                onFulfilled,
+                onRejected
+              );
             },
           };
           return upd;
@@ -102,7 +158,7 @@ function checkoutSpy() {
     calls.push(input);
     return {
       ok: true as const,
-      url: 'https://pay.example/session-1',
+      url: 'https://checkout.stripe.com/c/pay/cs_test_session',
       sessionId: `session-${calls.length}`,
       livemode: null,
     };
@@ -167,7 +223,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: null, stripe: 'unit-stripe' }, async () => {
         const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: checkout.createCheckout as never,
         });
         const json = await res.json();
@@ -211,14 +267,14 @@ describe('send invoice', { concurrency: false }, () => {
         for (let n = 0; n < DOCUMENT_SENDS_PER_DOCUMENT_PER_HOUR - 1; n++) {
           const res = await runSendInvoice(request({ invoice_id: 42 }), {
             userClient: db as never,
-            adminClient: null,
+            adminClient: db as never,
             createCheckout: checkout.createCheckout as never,
           });
           assert.equal(res.status, 502, `provider failure ${n + 1}`);
         }
         const thrown = await runSendInvoice(request({ invoice_id: 42 }), {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: checkout.createCheckout as never,
         });
         assert.equal(thrown.status, 500);
@@ -228,7 +284,7 @@ describe('send invoice', { concurrency: false }, () => {
         for (let n = 0; n < 2; n++) {
           const blocked = await runSendInvoice(request({ invoice_id: 42 }), {
             userClient: db as never,
-            adminClient: null,
+            adminClient: db as never,
             createCheckout: checkout.createCheckout as never,
           });
           const json = await blocked.json();
@@ -262,7 +318,7 @@ describe('send invoice', { concurrency: false }, () => {
       }
       return {
         ok: true as const,
-        url: 'https://pay.example/session-1',
+        url: 'https://checkout.stripe.com/c/pay/cs_test_session',
         sessionId: 'session-1',
         livemode: null,
       };
@@ -285,7 +341,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
         const deps = {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: createCheckout as never,
         };
         const thrown = await runSendInvoice(request({ invoice_id: 42, include_payment_link: false }), deps);
@@ -457,7 +513,7 @@ describe('send invoice', { concurrency: false }, () => {
           }),
           {
             userClient: db as never,
-            adminClient: null,
+            adminClient: db as never,
             createCheckout: checkout.createCheckout as never,
           }
         );
@@ -468,13 +524,15 @@ describe('send invoice', { concurrency: false }, () => {
         assert.equal(checkout.calls[0].companyName, 'Priya Shah');
         assert.equal(checkout.calls[0].destinationAccountId, undefined);
         assert.equal(checkout.calls[0].legacyPlatformCharge, true);
+        assert.equal(checkout.calls[0].currency, 'usd');
+        assert.equal(checkout.calls[0].amountCents, 12000);
         assert.equal(checkout.calls[0].organizationId, undefined);
         assert.ok(mailed);
         assert.equal(mailed.subject, 'Invoice INV-100 from Cedar Laser Service');
         assert.match(mailed.from || '', /Total Service Pro|contact@medicalrepairnetwork.com/);
         assert.deepEqual(mailed.to, [CLINIC]);
         assert.equal(mailed.cc, undefined);
-        assert.deepEqual(mailed.bcc, [DEFAULT_OPS_BCC_EMAIL]);
+        assert.equal(mailed.bcc, undefined);
         assert.equal(mailed.reply_to, 'shop@cedar.test');
         const html = mailed.html || '';
         const header = html.slice(0, html.indexOf('Customer / Bill To'));
@@ -529,7 +587,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: null }, async () => {
         const bad = await runSendInvoice(
           request({ invoice_id: 42, include_payment_link: false, cc: ['not-an-email', 'office@clinic.test'], to_email: 'attacker@evil.test' }),
-          { userClient: db as never, adminClient: null }
+          { userClient: db as never, adminClient: db as never }
         );
         const badJson = await bad.json();
         assert.equal(bad.status, 400);
@@ -545,21 +603,21 @@ describe('send invoice', { concurrency: false }, () => {
             to: 'attacker@evil.test',
             reply_to: 'attacker@evil.test',
           }),
-          { userClient: db as never, adminClient: null }
+          { userClient: db as never, adminClient: db as never }
         );
         const json = await res.json();
         assert.equal(res.status, 200);
         assert.equal(json.emailSent, true);
         assert.equal(json.to, CLINIC);
         assert.deepEqual(json.cc, ['Office@Clinic.test', 'boss@clinic.test']);
-        assert.equal(JSON.stringify(json).includes(DEFAULT_OPS_BCC_EMAIL), false);
+        assert.equal(JSON.stringify(json).toLowerCase().includes('fieldservicetotalservice@gmail.com'), false);
         assert.equal(sent.length, 1);
         const message = sent[0];
         assert.deepEqual(message.to, [CLINIC]);
         assert.deepEqual(message.cc, ['Office@Clinic.test', 'boss@clinic.test']);
-        assert.deepEqual(message.bcc, [DEFAULT_OPS_BCC_EMAIL]);
+        assert.equal(message.bcc, undefined);
         assert.equal(message.reply_to, 'shop@cedar.test');
-        assert.equal(String(message.from).includes(DEFAULT_OPS_BCC_EMAIL), false);
+        assert.equal(String(message.from).toLowerCase().includes('fieldservicetotalservice@gmail.com'), false);
         assert.equal(db.updates.length, 1);
         const patch = db.updates[0].patch;
         assert.deepEqual(Object.keys(patch), ['invoice_data']);
@@ -579,6 +637,794 @@ describe('send invoice', { concurrency: false }, () => {
       globalThis.fetch = original;
       if (previousBcc == null) delete process.env.APP_MAIL_BCC;
       else process.env.APP_MAIL_BCC = previousBcc;
+    }
+  });
+
+  test('a credited deposit gets a new Checkout session for the remaining balance', async () => {
+    resetDocumentSendRateLimit();
+    const row = invoiceRow();
+    row.status = 'partially_paid';
+    row.total = 1000;
+    row.amount_paid = 300;
+    row.stripe_session_id = 'cs_test_deposit';
+    row.invoice_data = {
+      ...(row.invoice_data as Record<string, unknown>),
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_test_deposit',
+      stripe_checkout_session_id: 'cs_test_deposit',
+      payment_amount: 300,
+      deferredReleased: true,
+    };
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+    });
+    const checkout = checkoutSpy();
+    let expired = 0;
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-balance' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: checkout.createCheckout as never,
+          loadCheckout: async () => ({ status: 'complete', payment_status: 'paid', url: null, amount_total: 30000 }),
+          expireCheckout: async () => {
+            expired += 1;
+            return 'completed';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.emailSent, true);
+        assert.equal(checkout.calls.length, 1);
+        assert.equal(checkout.calls[0].amountCents, 70000);
+        assert.equal(expired, 0);
+        assert.equal(json.stripeSessionId, 'session-1');
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
+  test('without a Stripe key an existing pay link is not resent', async () => {
+    resetDocumentSendRateLimit();
+    const row = invoiceRow();
+    row.invoice_data = {
+      ...(row.invoice_data as Record<string, unknown>),
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_test_open',
+      stripe_checkout_session_id: 'cs_test_open',
+      payment_amount: 120,
+    };
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+    });
+    const checkout = checkoutSpy();
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-nostripe' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: null }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: checkout.createCheckout as never,
+          loadCheckout: async () => {
+            throw new Error('stripe lookup');
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.emailSent, true);
+        assert.equal(json.paymentUrl, null);
+        assert.equal(json.stripeSessionId, null);
+        assert.match(json.stripeSkippedReason, /could not be checked and was not resent/);
+        assert.equal(checkout.calls.length, 0);
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
+  test('resend after payment refuses a new Checkout session and still sends the invoice', async () => {
+    resetDocumentSendRateLimit();
+    const row = invoiceRow();
+    row.status = 'paid';
+    row.amount_paid = 0;
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+    });
+    const checkout = checkoutSpy();
+    let stripeCalls = 0;
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-paid' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: checkout.createCheckout as never,
+          loadCheckout: async () => {
+            stripeCalls += 1;
+            throw new Error('lookup');
+          },
+          expireCheckout: async () => {
+            stripeCalls += 1;
+            return 'failed';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.emailSent, true);
+        assert.equal(json.paymentUrl, null);
+        assert.equal(json.stripeSessionId, null);
+        assert.match(json.stripeSkippedReason, /already paid/i);
+        assert.equal(checkout.calls.length, 0);
+        assert.equal(stripeCalls, 0);
+        assert.equal(db.updates.length, 0);
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
+  test('resend expires the open Checkout session and creates a replacement', async () => {
+    resetDocumentSendRateLimit();
+    const row = invoiceRow();
+    row.invoice_data = {
+      ...(row.invoice_data as Record<string, unknown>),
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_test_open',
+      stripe_checkout_session_id: 'cs_test_open',
+      stripe_checkout_session_ids: ['cs_test_webhook'],
+      payment_amount: 120,
+    };
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+    });
+    const checkout = checkoutSpy();
+    const order: string[] = [];
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-reuse' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: async (input) => {
+            order.push('create');
+            return checkout.createCheckout(input);
+          },
+          loadCheckout: async () => ({
+            status: 'open',
+            payment_status: 'unpaid',
+            url: 'https://checkout.stripe.com/c/pay/cs_test_open',
+            amount_total: 12000,
+          }),
+          expireCheckout: async () => {
+            order.push('expire');
+            return 'expired';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.emailSent, true);
+        assert.equal(json.stripeSessionId, 'session-1');
+        assert.equal(json.paymentUrl, 'https://checkout.stripe.com/c/pay/cs_test_session');
+        assert.deepEqual(order, ['expire', 'create']);
+        assert.equal(checkout.calls[0].idempotencyKey, 'invoice-42-replace-cs_test_open');
+        const stored = row.invoice_data as Record<string, unknown>;
+        assert.equal(stored.stripe_checkout_session_id, 'session-1');
+        assert.equal(stored.payment_url, 'https://checkout.stripe.com/c/pay/cs_test_session');
+        assert.deepEqual(stored.replaced_checkout_session_ids, ['cs_test_open']);
+        assert.deepEqual(stored.stripe_checkout_session_ids, ['cs_test_webhook']);
+        assert.equal(db.updates.length, 1);
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
+  test('resend does not create a session when the open Checkout session is already paid or cannot be expired', async () => {
+    resetDocumentSendRateLimit();
+    const paidRow = invoiceRow();
+    paidRow.invoice_data = {
+      ...(paidRow.invoice_data as Record<string, unknown>),
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_test_paid',
+      stripe_checkout_session_id: 'cs_test_paid',
+      payment_amount: 120,
+    };
+    const paidDb = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [paidRow],
+    });
+    const checkout = checkoutSpy();
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-skip' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const paid = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: paidDb as never,
+          adminClient: paidDb as never,
+          createCheckout: checkout.createCheckout as never,
+          loadCheckout: async () => ({ status: 'complete', payment_status: 'paid', url: null, amount_total: 12000 }),
+          expireCheckout: async () => {
+            throw new Error('paid session must not be expired');
+          },
+        });
+        const paidJson = await paid.json();
+        assert.equal(paid.status, 200);
+        assert.equal(paidJson.emailSent, true);
+        assert.equal(paidJson.paymentUrl, null);
+        assert.match(paidJson.stripeSkippedReason, /paid Checkout session/);
+        assert.equal(checkout.calls.length, 0);
+
+        const stuckRow = invoiceRow();
+        stuckRow.id = 43;
+        stuckRow.invoice_data = {
+          ...(stuckRow.invoice_data as Record<string, unknown>),
+          payment_url: 'https://checkout.stripe.com/c/pay/cs_test_stuck',
+          stripe_checkout_session_id: 'cs_test_stuck',
+          payment_amount: 120,
+        };
+        const stuckDb = memoryClient({
+          user_profiles: [profile],
+          organizations: [shopOrg],
+          service_invoices: [stuckRow],
+        });
+        const stuck = await runSendInvoice(request({ invoice_id: 43, include_payment_link: true }), {
+          userClient: stuckDb as never,
+          adminClient: stuckDb as never,
+          createCheckout: checkout.createCheckout as never,
+          loadCheckout: async () => null,
+          expireCheckout: async () => 'failed',
+        });
+        const stuckJson = await stuck.json();
+        assert.equal(stuck.status, 200);
+        assert.equal(stuckJson.paymentUrl, null);
+        assert.match(stuckJson.stripeSkippedReason, /could not be replaced/);
+        assert.equal(checkout.calls.length, 0);
+        assert.equal(stuckDb.updates.length, 0);
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
+  test('pay link uses the org currency in minor units and skips an unsupported currency', async () => {
+    resetDocumentSendRateLimit();
+    const qaOrg = { ...shopOrg, id: 2655, currency_code: 'EUR' };
+    const qaProfile = { ...profile, organization_id: 2655 };
+    const eurInvoice = { ...invoiceRow(), organization_id: 2655, total: 80 };
+    const yenInvoice = { ...invoiceRow(), organization_id: 2655, total: 1500 };
+    const badInvoice = { ...invoiceRow(), organization_id: 2655, total: 80 };
+
+    async function send(currency: string, row: ReturnType<typeof invoiceRow>) {
+      const db = memoryClient({
+        user_profiles: [qaProfile],
+        organizations: [{ ...qaOrg, currency_code: currency }],
+        service_invoices: [row],
+      });
+      const checkout = checkoutSpy();
+      const fetchLog = installFetch(() => {
+        return new Response(JSON.stringify({ id: 'msg-currency' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+      try {
+        const res = await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, () =>
+          runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+            userClient: db as never,
+            adminClient: db as never,
+            createCheckout: checkout.createCheckout as never,
+          })
+        );
+        const json = await res.json();
+        return { status: res.status, json, calls: checkout.calls };
+      } finally {
+        fetchLog.restore();
+      }
+    }
+
+    const eur = await send('EUR', eurInvoice);
+    assert.equal(eur.status, 200);
+    assert.equal(eur.calls.length, 1);
+    assert.equal(eur.calls[0].currency, 'eur');
+    assert.equal(eur.calls[0].amountCents, 8000);
+
+    const yen = await send('JPY', yenInvoice);
+    assert.equal(yen.status, 200);
+    assert.equal(yen.calls.length, 1);
+    assert.equal(yen.calls[0].currency, 'jpy');
+    assert.equal(yen.calls[0].amountCents, 1500);
+
+    const bad = await send('USDX', badInvoice);
+    assert.equal(bad.status, 200);
+    assert.equal(bad.calls.length, 0);
+    assert.match(String(bad.json.stripeSkippedReason || ''), /not supported/);
+  });
+
+  test('a payout refusal does not expire the open Checkout session', async () => {
+    resetDocumentSendRateLimit();
+    const previousEnforce = process.env.STRIPE_CONNECT_ENFORCE;
+    process.env.STRIPE_CONNECT_ENFORCE = '1';
+    const row = invoiceRow();
+    row.invoice_data = {
+      ...(row.invoice_data as Record<string, unknown>),
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_test_open',
+      stripe_checkout_session_id: 'cs_test_open',
+      payment_amount: 120,
+    };
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+    });
+    const checkout = checkoutSpy();
+    let expired = 0;
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-refuse' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: checkout.createCheckout as never,
+          loadCheckout: async () => {
+            throw new Error('must not load after a payout refusal');
+          },
+          expireCheckout: async () => {
+            expired += 1;
+            return 'expired';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.emailSent, true);
+        assert.equal(json.connectRequired, true);
+        assert.equal(json.paymentUrl, 'https://checkout.stripe.com/c/pay/cs_test_open');
+        assert.equal(expired, 0);
+        assert.equal(checkout.calls.length, 0);
+        assert.equal(
+          (row.invoice_data as { stripe_checkout_session_id?: string }).stripe_checkout_session_id,
+          'cs_test_open'
+        );
+      });
+    } finally {
+      fetchLog.restore();
+      if (previousEnforce == null) delete process.env.STRIPE_CONNECT_ENFORCE;
+      else process.env.STRIPE_CONNECT_ENFORCE = previousEnforce;
+    }
+  });
+
+  test('create failure after expire clears the dead link and the email does not claim one', async () => {
+    resetDocumentSendRateLimit();
+    const row = invoiceRow();
+    row.invoice_data = {
+      ...(row.invoice_data as Record<string, unknown>),
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_test_open',
+      stripe_checkout_session_id: 'cs_test_open',
+      stripe_checkout_session_ids: ['cs_test_webhook'],
+      payment_amount: 120,
+    };
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+    });
+    const order: string[] = [];
+    const original = globalThis.fetch;
+    let mailed = '';
+    globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+      if (!String(url).includes('api.resend.com')) throw new Error(`unexpected fetch ${url}`);
+      mailed = String(init?.body || '');
+      return new Response(JSON.stringify({ id: 'msg-nocreate' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: async () => {
+            order.push('create');
+            return { ok: false, code: 'stripe_error', message: 'Stripe is down', prompt: null };
+          },
+          loadCheckout: async () => ({
+            status: 'open',
+            payment_status: 'unpaid',
+            url: 'https://checkout.stripe.com/c/pay/cs_test_open',
+            amount_total: 12000,
+          }),
+          expireCheckout: async () => {
+            order.push('expire');
+            return 'expired';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.emailSent, true);
+        assert.equal(json.paymentUrl, null);
+        assert.equal(json.stripeSessionId, null);
+        assert.match(json.stripeSkippedReason, /Stripe is down/);
+        assert.deepEqual(order, ['expire', 'create']);
+        assert.equal(mailed.includes('checkout.stripe.com'), false);
+        assert.equal(mailed.includes('/pay/invoice/'), false);
+        const stored = row.invoice_data as Record<string, unknown>;
+        assert.equal(stored.payment_url, '');
+        assert.equal(stored.stripe_checkout_session_id, '');
+        assert.deepEqual(stored.replaced_checkout_session_ids, ['cs_test_open']);
+        assert.deepEqual(stored.stripe_checkout_session_ids, ['cs_test_webhook']);
+      });
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  test('two resends keep one Checkout session and expire the orphan', async () => {
+    resetDocumentSendRateLimit();
+    const row = invoiceRow();
+    row.invoice_data = {
+      ...(row.invoice_data as Record<string, unknown>),
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_test_open',
+      stripe_checkout_session_id: 'cs_test_open',
+      payment_amount: 120,
+    };
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+    });
+    const keys: string[] = [];
+    const expired: string[] = [];
+    let n = 0;
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown) => {
+      if (!String(url).includes('api.resend.com')) throw new Error(`unexpected fetch ${url}`);
+      return new Response(JSON.stringify({ id: 'msg-race' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const send = () =>
+          runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+            userClient: db as never,
+            adminClient: db as never,
+            createCheckout: async (input) => {
+              keys.push(String(input.idempotencyKey || ''));
+              n += 1;
+              return {
+                ok: true as const,
+                url: `https://checkout.stripe.com/c/pay/cs_test_new_${n}`,
+                sessionId: `cs_test_new_${n}`,
+                livemode: null,
+              };
+            },
+            loadCheckout: async () => ({
+              status: 'open',
+              payment_status: 'unpaid',
+              url: 'https://checkout.stripe.com/c/pay/cs_test_open',
+              amount_total: 12000,
+            }),
+            expireCheckout: async (sessionId) => {
+              expired.push(sessionId);
+              return sessionId === 'cs_test_open' ? 'expired' : 'expired';
+            },
+          });
+        const [first, second] = await Promise.all([send(), send()]);
+        const bodies = [await first.json(), await second.json()];
+        assert.equal(bodies.every((body) => body.emailSent), true);
+        assert.equal(keys.length, 2);
+        assert.equal(keys[0], 'invoice-42-replace-cs_test_open');
+        assert.equal(keys[1], keys[0]);
+        const stored = String((row.invoice_data as { stripe_checkout_session_id?: string }).stripe_checkout_session_id);
+        assert.match(stored, /^cs_test_new_/);
+        const urls = bodies.map((body) => body.paymentUrl).filter(Boolean);
+        assert.equal(urls.length, 1);
+        assert.equal(urls[0], `https://checkout.stripe.com/c/pay/${stored}`);
+        assert.equal(expired.includes(stored), false);
+        assert.equal(expired.includes('cs_test_open'), true);
+        assert.equal(expired.some((id) => id.startsWith('cs_test_new_') && id !== stored), true);
+      });
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  test('an unresolved invalid-data payment blocks a new pay link after the invoice is repaired', async () => {
+    resetDocumentSendRateLimit();
+    const row = {
+      ...invoiceRow(),
+      status: 'sent',
+      invoice_data: {
+        custEmail: CLINIC,
+        line_items: [{ description: 'Handpiece service', qty: 1, unit_price: 120, ext: 120 }],
+      },
+    };
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+      service_invoice_stripe_payments: [
+        { invoice_id: 42, session_id: 'cs_test_review', outcome: 'invoice_data_invalid', amount: 120 },
+      ],
+    });
+    const checkout = checkoutSpy();
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-review' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: checkout.createCheckout as never,
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.emailSent, true);
+        assert.equal(json.paymentUrl, null);
+        assert.match(String(json.stripeSkippedReason), /payment that needs review/);
+        assert.equal(checkout.calls.length, 0);
+        assert.equal((row.invoice_data as { payment_url?: string }).payment_url, undefined);
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
+  test('a Checkout session created while a review payment lands is expired and not returned', async () => {
+    resetDocumentSendRateLimit();
+    const payments: Record<string, unknown>[] = [];
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [invoiceRow()],
+      service_invoice_stripe_payments: payments,
+    });
+    const expired: string[] = [];
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-race-review' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: async () => {
+            payments.push({
+              invoice_id: 42,
+              session_id: 'cs_test_review_race',
+              outcome: 'invoice_data_invalid',
+              amount: 120,
+            });
+            return {
+              ok: true as const,
+              url: 'https://checkout.stripe.com/c/pay/cs_test_race_new',
+              sessionId: 'cs_test_race_new',
+              livemode: null,
+            };
+          },
+          expireCheckout: async (sessionId) => {
+            expired.push(sessionId);
+            return 'expired';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.paymentUrl, null);
+        assert.match(String(json.stripeSkippedReason), /payment that needs review/);
+        assert.deepEqual(expired, ['cs_test_race_new']);
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
+  test('a review that starts after the pay link is saved is expired and not emailed', async () => {
+    resetDocumentSendRateLimit();
+    const payments: Record<string, unknown>[] = [];
+    const row = invoiceRow();
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+      service_invoice_stripe_payments: payments,
+    });
+    const originalFrom = db.from.bind(db);
+    let reviewReads = 0;
+    db.from = ((table: string) => {
+      const api = originalFrom(table);
+      if (table !== 'service_invoice_stripe_payments') return api;
+      const originalLimit = api.limit.bind(api);
+      api.limit = async () => {
+        reviewReads += 1;
+        if (reviewReads >= 3) {
+          payments.push({
+            invoice_id: 42,
+            session_id: 'cs_test_review_after_save',
+            outcome: 'invoice_data_invalid',
+            amount: 120,
+          });
+        }
+        return originalLimit();
+      };
+      return api;
+    }) as typeof db.from;
+    const expired: string[] = [];
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-after-save' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: async () => ({
+            ok: true as const,
+            url: 'https://checkout.stripe.com/c/pay/cs_test_saved_then_review',
+            sessionId: 'cs_test_saved_then_review',
+            livemode: null,
+          }),
+          expireCheckout: async (sessionId) => {
+            expired.push(sessionId);
+            return 'expired';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.paymentUrl, null);
+        assert.match(String(json.stripeSkippedReason), /payment that needs review/);
+        assert.deepEqual(expired, ['cs_test_saved_then_review']);
+        assert.equal(json.emailSent, true);
+        assert.equal(fetchLog.calls, 1);
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
+  test('a reused pay link is not returned when a review starts before send', async () => {
+    resetDocumentSendRateLimit();
+    const previousEnforce = process.env.STRIPE_CONNECT_ENFORCE;
+    process.env.STRIPE_CONNECT_ENFORCE = '1';
+    const payments: Record<string, unknown>[] = [];
+    const row = invoiceRow();
+    row.invoice_data = {
+      ...(row.invoice_data as Record<string, unknown>),
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_test_reused',
+      stripe_checkout_session_id: 'cs_test_reused',
+      payment_amount: 120,
+    };
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+      service_invoice_stripe_payments: payments,
+    });
+    const originalFrom = db.from.bind(db);
+    let reviewReads = 0;
+    db.from = ((table: string) => {
+      const api = originalFrom(table);
+      if (table !== 'service_invoice_stripe_payments') return api;
+      const originalLimit = api.limit.bind(api);
+      api.limit = async () => {
+        reviewReads += 1;
+        if (reviewReads >= 2) {
+          payments.push({
+            invoice_id: 42,
+            session_id: 'cs_test_review_reuse',
+            outcome: 'invoice_data_invalid',
+            amount: 120,
+          });
+        }
+        return originalLimit();
+      };
+      return api;
+    }) as typeof db.from;
+    const expired: string[] = [];
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-reuse-review' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          expireCheckout: async (sessionId) => {
+            expired.push(sessionId);
+            return 'expired';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.paymentUrl, null);
+        assert.match(String(json.stripeSkippedReason), /payment that needs review/);
+        assert.deepEqual(expired, ['cs_test_reused']);
+      });
+    } finally {
+      fetchLog.restore();
+      if (previousEnforce == null) delete process.env.STRIPE_CONNECT_ENFORCE;
+      else process.env.STRIPE_CONNECT_ENFORCE = previousEnforce;
+    }
+  });
+
+  test('a pay link is not created when the payment review ledger cannot be checked', async () => {
+    resetDocumentSendRateLimit();
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [invoiceRow()],
+    });
+    const checkout = checkoutSpy();
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-unchecked' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: null,
+          createCheckout: checkout.createCheckout as never,
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.paymentUrl, null);
+        assert.match(String(json.stripeSkippedReason), /could not be checked/);
+        assert.equal(checkout.calls.length, 0);
+      });
+    } finally {
+      fetchLog.restore();
     }
   });
 });

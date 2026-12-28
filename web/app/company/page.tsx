@@ -487,6 +487,11 @@ function CompanyProfile() {
           currentOrg = { ...currentOrg, id: newOrgData.id, type: inferredType };
           setOrg(currentOrg);
           await ensureServiceCreatorLinked(supabase, newOrgData.id, inferredType);
+          const { data: welcomeSession } = await supabase.auth.getSession();
+          if (welcomeSession.session?.access_token) {
+            const { postOrgWelcome } = await import('@/lib/org-welcome-client');
+            await postOrgWelcome(welcomeSession.session.access_token, newOrgData.id);
+          }
           if (inferredType === 'service_company') {
             await loadTeamMembers(newOrgData.id);
           }

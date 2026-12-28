@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { mapAndroidHtmlPath } from './lib/android-html-routes'
 import { safeRedirectPath } from './lib/safe-redirect'
+import { mapSignupProviderPath } from './lib/signup-provider-alias'
 
 /**
  * Lightweight middleware for Netlify.
@@ -18,6 +19,14 @@ export function middleware(request: NextRequest) {
   // including when the Host is www (Android 11 and below verifies every host).
   if (pathname === '/.well-known/assetlinks.json' || pathname.startsWith('/.well-known/')) {
     return NextResponse.next()
+  }
+
+  // Guessed repair-company signup URL. Canonical form is /signup/company.
+  const signupAlias = mapSignupProviderPath(pathname)
+  if (signupAlias) {
+    const dest = request.nextUrl.clone()
+    dest.pathname = signupAlias
+    return NextResponse.redirect(dest, 308)
   }
 
   // Dead sibling of /service-requests (marketplace hub card uses the live path)

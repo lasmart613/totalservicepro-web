@@ -12,7 +12,9 @@ import {
   invoiceChecksPayableName,
   invoicePayeeWrite,
   mergePayeeIntoInvoiceData,
+  persistSentInvoicePayeeWrite,
   profileDisplayName,
+  sendAfterSentPayeeWrite,
   sentInvoicePayeePatch,
 } from './invoice-payee.ts';
 
@@ -268,6 +270,7 @@ test('a personal payee changes only the check line for any user and any organiza
     applicationFeeCents: 0,
     organizationId: 77,
     amountCents: 8000,
+    currency: 'usd',
     description: 'Invoice INV-9',
     invoiceId: 9,
     invoiceNumber: 'INV-9',
@@ -348,6 +351,201 @@ test('a sent invoice payee update does not rewrite status or amounts', () => {
   });
   assert.equal(merged.payee_name, 'Luxor Photonix');
   assert.equal(merged.deposit, 25);
+  assert.equal(merged.payment_url, stored.payment_url);
+  assert.equal(merged.stripe_checkout_session_id, 'cs_test');
+
+  const empty = sentInvoicePayeePatch({
+    existingStatus: 'paid',
+    storedInvoiceData: null,
+    payee: { payee_kind: 'organization', payee_name: 'Luxor Photonix' },
+  });
+  assert.ok(empty);
+  assert.deepEqual(empty.invoice_data, {
+    payee_kind: 'organization',
+    payee_name: 'Luxor Photonix',
+  });
+});
+
+test('plain string, array, number, and boolean invoice_data cannot take a payee write', () => {
+  const payee = { payee_kind: 'personal' as const, payee_name: 'Larry Smart' };
+  for (const stored of ['legacy-string', ['legacy-array'], 12, true, false]) {
+    assert.equal(
+      sentInvoicePayeePatch({ existingStatus: 'sent', storedInvoiceData: stored, payee }),
+      null,
+      String(stored)
+    );
+    assert.throws(() => mergePayeeIntoInvoiceData(stored, payee), /invoice_data cannot be changed by the client/);
+  }
+});
+
+function payeeWriteClient(opts: {
+  stored?: unknown;
+  loadError?: { message: string } | null;
+  loadThrows?: boolean;
+  writeError?: { message: string } | null;
+}) {
+  const writes: Record<string, unknown>[] = [];
+  return {
+    writes,
+    from(table: string) {
+      assert.equal(table, 'service_invoices');
+      return {
+        select() {
+          return {
+            eq() {
+              return {
+                maybeSingle: async () => {
+                  if (opts.loadThrows) throw new Error('load failed');
+                  if (opts.loadError) return { data: null, error: opts.loadError };
+                  return { data: { invoice_data: opts.stored }, error: null };
+                },
+              };
+            },
+          };
+        },
+        update(body: Record<string, unknown>) {
+          writes.push({ ...body });
+          return {
+            eq() {
+              return {
+                select: async () =>
+                  opts.writeError
+                    ? { data: null, error: opts.writeError }
+                    : { data: [{ id: 41 }], error: null },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+test('email and resend keep a JSON-string invoice and stop when payee persist fails', async () => {
+  const stored = JSON.stringify({
+    line_items: [{ description: 'Handpiece' }],
+    payment_url: 'https://checkout.stripe.com/c/pay/cs_keep',
+    stripe_checkout_session_id: 'cs_keep',
+    deposit: 25,
+  });
+  const payee = { payee_kind: 'personal' as const, payee_name: 'Larry Smart' };
+
+  const okClient = payeeWriteClient({ stored });
+  let emailed = 0;
+  const sent = await sendAfterSentPayeeWrite(
+    async () =>
+      (
+        await persistSentInvoicePayeeWrite({
+          client: okClient,
+          invoiceId: 41,
+          existingStatus: 'sent',
+          payee,
+        })
+      ).ok,
+    async () => {
+      emailed += 1;
+    }
+  );
+  assert.equal(sent, true);
+  assert.equal(emailed, 1);
+  assert.equal(okClient.writes.length, 1);
+  const written = okClient.writes[0].invoice_data as Record<string, unknown>;
+  assert.deepEqual(written.line_items, [{ description: 'Handpiece' }]);
+  assert.equal(written.payment_url, 'https://checkout.stripe.com/c/pay/cs_keep');
+  assert.equal(written.stripe_checkout_session_id, 'cs_keep');
+  assert.equal(written.deposit, 25);
+  assert.equal(written.payee_name, 'Larry Smart');
+
+  for (const unsafe of ['legacy-string', ['legacy-array'], 12, true]) {
+    const client = payeeWriteClient({ stored: unsafe });
+    let unsafeEmails = 0;
+    const blocked = await sendAfterSentPayeeWrite(
+      async () =>
+        (
+          await persistSentInvoicePayeeWrite({
+            client,
+            invoiceId: 41,
+            existingStatus: 'paid',
+            payee,
+          })
+        ).ok,
+      async () => {
+        unsafeEmails += 1;
+      }
+    );
+    assert.equal(blocked, false, String(unsafe));
+    assert.equal(unsafeEmails, 0, String(unsafe));
+    assert.equal(client.writes.length, 0, String(unsafe));
+  }
+
+  const loadFail = payeeWriteClient({ loadError: { message: 'permission denied' } });
+  let loadEmails = 0;
+  assert.equal(
+    await sendAfterSentPayeeWrite(
+      async () =>
+        (
+          await persistSentInvoicePayeeWrite({
+            client: loadFail,
+            invoiceId: 41,
+            existingStatus: 'sent',
+            payee,
+          })
+        ).ok,
+      async () => {
+        loadEmails += 1;
+      }
+    ),
+    false
+  );
+  assert.equal(loadEmails, 0);
+  assert.equal(loadFail.writes.length, 0);
+
+  const thrown = payeeWriteClient({ loadThrows: true });
+  let thrownEmails = 0;
+  assert.equal(
+    await sendAfterSentPayeeWrite(
+      async () =>
+        (
+          await persistSentInvoicePayeeWrite({
+            client: thrown,
+            invoiceId: 41,
+            existingStatus: 'sent',
+            payee,
+          })
+        ).ok,
+      async () => {
+        thrownEmails += 1;
+      }
+    ),
+    false
+  );
+  assert.equal(thrownEmails, 0);
+  assert.equal(thrown.writes.length, 0);
+
+  const writeFail = payeeWriteClient({
+    stored: { line_items: [], payment_url: 'https://checkout.stripe.com/c/pay/cs_keep' },
+    writeError: { message: 'invoice_data cannot be changed by the client' },
+  });
+  let writeEmails = 0;
+  assert.equal(
+    await sendAfterSentPayeeWrite(
+      async () =>
+        (
+          await persistSentInvoicePayeeWrite({
+            client: writeFail,
+            invoiceId: 41,
+            existingStatus: 'sent',
+            payee,
+          })
+        ).ok,
+      async () => {
+        writeEmails += 1;
+      }
+    ),
+    false
+  );
+  assert.equal(writeEmails, 0);
+  assert.equal(writeFail.writes.length, 1);
 });
 
 test('invoice form offers company and personal names and does not hardcode a shop', () => {
@@ -361,12 +559,20 @@ test('invoice form offers company and personal names and does not hardcode a sho
   assert.match(src, /organizationName/);
   assert.match(src, /personalName/);
   assert.match(src, /profileDisplayName\(/);
-  assert.match(src, /sentInvoicePayeePatch\(/);
+  assert.match(src, /persistSentInvoicePayeeWrite\(/);
   assert.match(src, /payee_kind: payee\.payee_kind/);
   assert.match(src, /payee_name: payee\.payee_name/);
   assert.match(src, /if \(alreadyFinal\)/);
   assert.match(src, /persistSentPayee\(/);
   assert.match(src, /if \(!alreadyFinal\) await saveInvoice\('sent'/);
+  const emailFn = src.slice(src.indexOf('async function finalizeAndEmail'), src.indexOf('async function resendEmail'));
+  const resendFn = src.slice(src.indexOf('async function resendEmail'), src.indexOf('async function collectRemainingBalance'));
+  assert.match(emailFn, /const kept = await persistSentPayee\(\)/);
+  assert.match(emailFn, /if \(!kept\) return;/);
+  assert.ok(emailFn.indexOf('persistSentPayee') < emailFn.indexOf('sendBillingDocEmail'));
+  assert.match(resendFn, /const kept = await persistSentPayee\(\)/);
+  assert.match(resendFn, /if \(!kept\) return;/);
+  assert.ok(resendFn.indexOf('persistSentPayee') < resendFn.indexOf('sendBillingDocEmail'));
   assert.match(src, /company,/);
   assert.match(src, /checksPayableTo: payee\.payee_name/);
   assert.match(src, /company_name: organizationName/);
@@ -386,7 +592,7 @@ test('invoice form offers company and personal names and does not hardcode a sho
   const saveStart = src.indexOf('async function saveInvoice');
   const saveEnd = src.indexOf('function buildInvoiceEmailHtml');
   const saveFn = src.slice(saveStart, saveEnd);
-  const guardAt = saveFn.indexOf('applyInvoiceStatusGuard');
+  const guardAt = saveFn.indexOf('prepareInvoiceFormPaymentWrite');
   const writeAt = saveFn.indexOf('writeWithColumnRetry');
   assert.ok(guardAt > 0 && writeAt > guardAt);
   assert.match(saveFn, /guarded\.payload/);

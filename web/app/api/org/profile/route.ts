@@ -1,8 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
-import { canAccessCompanyProfile, isOwnerish } from '@/lib/roles';
-import { isOwnerOrgType } from '@/lib/org-types';
+import { isOwnerish } from '@/lib/roles';
+import { isOwnerOrgType, isSupplierOrgType } from '@/lib/org-types';
+import { canManageAllOrgListings } from '@/lib/marketplace/ownership';
+import {
+  lookupCurrentOrgMembershipRole,
+  MEMBERSHIP_LOOKUP_ERROR,
+} from '@/lib/org-current-membership';
+import { omitUnchangedOrgName, orgProfileRoleMayEdit, supplierOrgNameChangeAllowed } from '@/lib/org-profile-auth';
+import { lookupSupplierPrincipal, supplierPrincipalRoleMayManage } from '@/lib/marketplace/supplier-principal';
 import { companyBrandingEnabled, normalizeHex, type CompanyThemeSource } from '@/lib/company-theme';
 import { canEditOrgCurrency, validateOrgMoneyFields } from '@/lib/org-money';
 import { parseOrgTimeZone } from '@/lib/org-timezone';
@@ -65,34 +72,49 @@ function missingColumn(message?: string): string | null {
   return message?.match(/Could not find the '([^']+)' column/i)?.[1] || null;
 }
 
+type OrgProfileDeps = {
+  user?: { id: string };
+  adminClient?: SupabaseClient;
+  serviceRole?: boolean;
+};
+
 export async function POST(req: NextRequest) {
+  return runOrgProfileSave(req);
+}
+
+export async function runOrgProfileSave(req: NextRequest, deps: OrgProfileDeps = {}) {
   try {
-    const auth = req.headers.get('authorization') || '';
-    const token = auth.replace(/^Bearer\s+/i, '').trim();
-    if (!token) {
-      return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
+    let user = deps.user || null;
+    if (!user) {
+      const auth = req.headers.get('authorization') || '';
+      const token = auth.replace(/^Bearer\s+/i, '').trim();
+      if (!token) {
+        return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
+      }
+
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
+      const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+      if (!url || !anon) {
+        return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 });
+      }
+
+      const supabase = createClient(url, anon, {
+        global: { headers: { Authorization: `Bearer ${token}` } },
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+
+      const {
+        data: { user: authed },
+        error: userErr,
+      } = await supabase.auth.getUser(token);
+      if (userErr || !authed) {
+        return NextResponse.json({ error: 'Invalid session' }, { status: 401 });
+      }
+      user = authed;
     }
 
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
-    const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
-    if (!url || !anon) {
-      return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 });
-    }
-
-    const supabase = createClient(url, anon, {
-      global: { headers: { Authorization: `Bearer ${token}` } },
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-
-    const {
-      data: { user },
-      error: userErr,
-    } = await supabase.auth.getUser(token);
-    if (userErr || !user) {
-      return NextResponse.json({ error: 'Invalid session' }, { status: 401 });
-    }
-
-    if (!hasServiceRole()) {
+    const serviceRole = deps.serviceRole ?? hasServiceRole();
+    if (!serviceRole) {
       return NextResponse.json(
         {
           error:
@@ -102,10 +124,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const admin = getSupabaseAdmin();
+    const admin = deps.adminClient ?? getSupabaseAdmin();
     const { data: prof } = await admin
       .from('user_profiles')
-      .select('organization_id, role')
+      .select('organization_id')
       .eq('id', user.id)
       .maybeSingle();
 
@@ -114,9 +136,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'You are not linked to an organization' }, { status: 403 });
     }
 
+    const membership = await lookupCurrentOrgMembershipRole(admin, user.id, linkedId);
+    if (!membership.ok) {
+      return NextResponse.json({ error: membership.error || MEMBERSHIP_LOOKUP_ERROR }, { status: membership.status });
+    }
+    if (!membership.member) {
+      return NextResponse.json({ error: 'You are not a member of this organization' }, { status: 403 });
+    }
+    const membershipRole = membership.role;
+
     const { data: org } = await admin
       .from('organizations')
-      .select('id, type, name')
+      .select('id, type, name, created_by, creator_shop_org_id')
       .eq('id', linkedId)
       .maybeSingle();
 
@@ -124,11 +155,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Organization not found' }, { status: 404 });
     }
 
-    if (prof?.role && !canAccessCompanyProfile(prof.role) && !isOwnerish(prof.role, org.type)) {
+    if (!orgProfileRoleMayEdit(membershipRole, org.type)) {
       return NextResponse.json({ error: 'You cannot edit this organization profile' }, { status: 403 });
     }
 
-    if (isOwnerish(prof?.role, org.type) || isOwnerOrgType(org.type)) {
+    const supplierPrincipal = await lookupSupplierPrincipal(admin, user.id, linkedId, true);
+    const supplierAdmin =
+      isSupplierOrgType(org.type) &&
+      (canManageAllOrgListings(membershipRole) ||
+        (supplierPrincipal && supplierPrincipalRoleMayManage(membershipRole)));
+    if (!supplierAdmin && (isOwnerish(membershipRole, org.type) || isOwnerOrgType(org.type))) {
       const t = String(org.type || '').toLowerCase();
       if (t && !isOwnerOrgType(t) && t !== 'customer') {
         return NextResponse.json({ error: 'Not a facility profile' }, { status: 403 });
@@ -142,8 +178,15 @@ export async function POST(req: NextRequest) {
     }
 
     const payload = pickAllowed(body);
+    if ('name' in payload && !supplierOrgNameChangeAllowed(membershipRole, org.type, org.name, payload.name, supplierPrincipal)) {
+      return NextResponse.json(
+        { error: 'Only current owners and admins can change a supplier organization name.' },
+        { status: 403 }
+      );
+    }
+    omitUnchangedOrgName(payload, org.name);
     const moneyTouched = 'currency_code' in payload || 'number_format' in payload;
-    if (moneyTouched && !canEditOrgCurrency(prof?.role)) {
+    if (moneyTouched && !canEditOrgCurrency(membershipRole)) {
       delete payload.currency_code;
       delete payload.number_format;
       if (Object.keys(payload).length === 0) {

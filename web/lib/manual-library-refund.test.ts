@@ -184,8 +184,10 @@ test('add paths count held slots and record the source', () => {
   assert.ok(route.includes("rpc('manual_slots_held'") && /libraryAddBlocked\(usedNow, limit\) && !reAddHeld/.test(route));
   assert.ok(route.includes("rpc('manual_slot_is_held'"));
   // fail closed: 503 before any user-client fallback; writer is always the admin client
-  assert.ok(/if \(!hasServiceRole\(\)\) \{\s*return NextResponse\.json\(\{ error: 'Server misconfigured' \}, \{ status: 503 \}\);\s*\}\s*const writer = getSupabaseAdmin\(\);/.test(route));
+  assert.ok(/hasServiceRole\(\)\s*\?\s*getSupabaseAdmin\(\)\s*:\s*null/.test(route));
+  assert.ok(/if \(!writer\) \{\s*return NextResponse\.json\(\{ error: 'Server misconfigured' \}, \{ status: 503 \}\);/.test(route));
   assert.ok(!/hasServiceRole\(\) \? getSupabaseAdmin\(\) : supabase/.test(route), 'no user-client writer fallback');
+  assert.match(route, /lookupCurrentOrgMembership/);
   assert.ok(/source,\n\s*\}\);/.test(route));
   const edge = readFileSync(join(webDir, '..', 'supabase/functions/get-manual-url/index.ts'), 'utf8');
   assert.ok(edge.includes('"manual_slots_held"') && edge.includes('libraryAddBlocked(usedSlots + slotsHeld, slotLimit)'));

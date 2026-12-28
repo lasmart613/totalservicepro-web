@@ -100,9 +100,65 @@ function writtenRowId(data: unknown): string | number | null {
   return null;
 }
 
+type WriteError = { code?: unknown; message?: unknown } | null | undefined;
+
+function writeErrorCode(error: WriteError): string {
+  return String(error?.code || '').trim();
+}
+
+function writeErrorMessage(error: WriteError): string {
+  return String(error?.message || '');
+}
+
+/** Postgres integrity-constraint SQLSTATE class 23, including NOT NULL (23502). */
+export function isConstraintWriteError(error: WriteError): boolean {
+  return /^23/.test(writeErrorCode(error));
+}
+
+/**
+ * Missing-column retries only. PostgREST PGRST204 and Postgres 42703.
+ * Constraint text such as `null value in column "..." of relation "..."` is not a retry.
+ */
+export function missingColumnFromWriteError(error: WriteError | unknown): string | null {
+  const err =
+    error && typeof error === 'object'
+      ? (error as { code?: unknown; message?: unknown })
+      : { message: error };
+  const code = writeErrorCode(err);
+  if (code !== 'PGRST204' && code !== '42703') return null;
+  const m = writeErrorMessage(err);
+  return (
+    m.match(/Could not find the '([^']+)' column/i)?.[1] ||
+    m.match(/column ["']?(\w+)["']? of relation ["']?[\w.]+["']? does not exist/i)?.[1] ||
+    m.match(/column ["']?(\w+)["']? does not exist/i)?.[1] ||
+    null
+  );
+}
+
+function stripChar3Fields(body: Record<string, any>, error: WriteError): boolean {
+  if (isConstraintWriteError(error)) return false;
+  const code = writeErrorCode(error);
+  const message = writeErrorMessage(error);
+  // 22001 is string_data_right_truncation. Constraint failures never take this path.
+  if (code && code !== '22001') return false;
+  if (!/value too long|character\(3\)|char\(3\)/i.test(message)) return false;
+  let strippedChar = false;
+  for (const key of ['customer_state', 'state', 'tech_company_state']) {
+    if (key in body) {
+      delete body[key];
+      strippedChar = true;
+    }
+  }
+  return strippedChar;
+}
+
 /**
  * Insert/update with retry stripping columns PostgREST reports as missing.
  * Matches NewServiceReportClient / Android stripOptionalCols pattern.
+ * Retries only PGRST204 and 42703. Constraint errors, including NOT NULL,
+ * return immediately and do not drop payload fields.
+ * A rejected write (trigger, constraint, RLS) returns the error and does not
+ * drop invoice_data or other payload fields.
  * persisted is false when PostgREST returns no row (the write did not stick).
  */
 export async function writeWithColumnRetry(
@@ -123,59 +179,17 @@ export async function writeWithColumnRetry(
         const written = writtenRowId(data);
         return { id: written || existingId, error: null, persisted: written != null };
       }
-      const m = String(error.message || '');
-      const col =
-        m.match(/Could not find the '([^']+)' column/i)?.[1] ||
-        m.match(/column ["']?(\w+)["']? of relation/i)?.[1];
+      if (isConstraintWriteError(error)) {
+        return { id: existingId, error, persisted: false };
+      }
+      const col = missingColumnFromWriteError(error);
       if (col && col in body) {
         console.warn(`${table} missing column, retry without:`, col);
         delete body[col];
         continue;
       }
       // CHAR(3) / value-too-long — omit the field instead of toasting
-      if (/value too long|character\(3\)|char\(3\)/i.test(m)) {
-        let strippedChar = false;
-        for (const key of ['customer_state', 'state', 'tech_company_state']) {
-          if (key in body) {
-            delete body[key];
-            strippedChar = true;
-          }
-        }
-        if (strippedChar) continue;
-      }
-      // Broad optional strips used by Android
-      let stripped = false;
-      if (/estimate_number/i.test(m) && 'estimate_number' in body) {
-        delete body.estimate_number;
-        stripped = true;
-      }
-      if (/invoice_number/i.test(m) && 'invoice_number' in body) {
-        delete body.invoice_number;
-        stripped = true;
-      }
-      if (/po_number/i.test(m) && 'po_number' in body) {
-        delete body.po_number;
-        stripped = true;
-      }
-      if (/customer_organization/i.test(m) && 'customer_organization_id' in body) {
-        delete body.customer_organization_id;
-        stripped = true;
-      }
-      if (/estimate_id/i.test(m) && 'estimate_id' in body) {
-        delete body.estimate_id;
-        stripped = true;
-      }
-      if (/invoice_data/i.test(m) && 'invoice_data' in body) {
-        delete body.invoice_data;
-        stripped = true;
-      }
-      if (/estimate_data/i.test(m) && 'estimate_data' in body) {
-        delete body.estimate_data;
-        stripped = true;
-      }
-      if (stripped || /column|schema cache/i.test(m)) {
-        if (stripped) continue;
-      }
+      if (stripChar3Fields(body, error)) continue;
       return { id: existingId, error, persisted: false };
     }
 
@@ -184,51 +198,16 @@ export async function writeWithColumnRetry(
       const written = writtenRowId(data);
       return { id: written, error: null, persisted: written != null };
     }
-    const m = String(error.message || '');
-    const col =
-      m.match(/Could not find the '([^']+)' column/i)?.[1] ||
-      m.match(/column ["']?(\w+)["']? of relation/i)?.[1];
+    if (isConstraintWriteError(error)) {
+      return { id: null, error, persisted: false };
+    }
+    const col = missingColumnFromWriteError(error);
     if (col && col in body) {
       console.warn(`${table} missing column, retry without:`, col);
       delete body[col];
       continue;
     }
-    if (/value too long|character\(3\)|char\(3\)/i.test(m)) {
-      let strippedChar = false;
-      for (const key of ['customer_state', 'state', 'tech_company_state']) {
-        if (key in body) {
-          delete body[key];
-          strippedChar = true;
-        }
-      }
-      if (strippedChar) continue;
-    }
-    let stripped = false;
-    if (/estimate_number/i.test(m) && 'estimate_number' in body) {
-      delete body.estimate_number;
-      stripped = true;
-    }
-    if (/invoice_number/i.test(m) && 'invoice_number' in body) {
-      delete body.invoice_number;
-      stripped = true;
-    }
-    if (/customer_organization/i.test(m) && 'customer_organization_id' in body) {
-      delete body.customer_organization_id;
-      stripped = true;
-    }
-    if (/estimate_id/i.test(m) && 'estimate_id' in body) {
-      delete body.estimate_id;
-      stripped = true;
-    }
-    if (/invoice_data/i.test(m) && 'invoice_data' in body) {
-      delete body.invoice_data;
-      stripped = true;
-    }
-    if (/estimate_data/i.test(m) && 'estimate_data' in body) {
-      delete body.estimate_data;
-      stripped = true;
-    }
-    if (stripped) continue;
+    if (stripChar3Fields(body, error)) continue;
     return { id: null, error, persisted: false };
   }
   return { id: null, error: new Error(`Could not save ${table} after schema retries`), persisted: false };

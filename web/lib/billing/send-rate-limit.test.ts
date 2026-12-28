@@ -702,7 +702,18 @@ const shopOrg = {
   type: 'laser_service',
 };
 
+function withCurrentMemberships(tables: Record<string, Record<string, unknown>[]>) {
+  if (tables.organization_memberships) return tables;
+  return {
+    ...tables,
+    organization_memberships: (tables.user_profiles || [])
+      .filter((row) => row.id && row.organization_id != null)
+      .map((row) => ({ user_id: row.id, organization_id: row.organization_id })),
+  };
+}
+
 function memoryClient(tables: Record<string, Record<string, unknown>[]>) {
+  const data = withCurrentMemberships(tables);
   const updates: { table: string; patch: Record<string, unknown> }[] = [];
   return {
     updates,
@@ -720,7 +731,7 @@ function memoryClient(tables: Record<string, Record<string, unknown>[]>) {
           return api;
         },
         maybeSingle: async () => {
-          const found = (tables[table] || []).find((row) =>
+          const found = (data[table] || []).find((row) =>
             filters.every((filter) => row[filter.col] != null && String(row[filter.col]) === String(filter.val))
           );
           return { data: found || null, error: null };

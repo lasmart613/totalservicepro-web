@@ -25,6 +25,8 @@ import { listingPhotoCount, listingPhotoLimit, listingPhotoLimitError } from '@/
 import { resolveListingStorefront } from '@/lib/marketplace/storefront-server';
 import { listingOrgIdVisibleToViewer } from '@/lib/billing/listing-invoice';
 import { stripPrivatePartFields, viewerSeesPartSerial } from '@/lib/marketplace/part-public';
+import { listingRemovalOutcome } from '@/lib/marketplace/listing-remove';
+import { isMarketplaceListingId } from '@/lib/marketplace/listing-id';
 import type { MarketplaceCaller } from '@/lib/marketplace/caller';
 
 export const dynamic = 'force-dynamic';
@@ -52,7 +54,8 @@ function publicListingPayload(
   // No Stripe ids; serial only for the seller org's members; details sanitized.
   const safe = stripPrivatePartFields(
     listing as ListingRow & Record<string, unknown>,
-    viewerSeesPartSerial(listing, caller)
+    viewerSeesPartSerial(listing, caller),
+    canManage
   );
   return {
     ...safe,
@@ -77,8 +80,12 @@ export async function GET(
   ctx: { params: Promise<{ id: string }> | { id: string } }
 ) {
   try {
-    const id = await listingParams(ctx);
+    const id = (await listingParams(ctx)).trim();
     if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 });
+    // marketplace_listings.id is uuid-only; reject malformed ids before any DB read.
+    if (!isMarketplaceListingId(id)) {
+      return NextResponse.json({ error: 'Invalid id' }, { status: 400 });
+    }
 
     const listing = (await loadMarketplaceListing(id)) as ListingRow | null;
     if (!listing) return NextResponse.json({ error: 'Listing not found' }, { status: 404 });
@@ -108,9 +115,9 @@ export async function GET(
       seller_storefront: sellerStorefront,
     });
   } catch (e: unknown) {
-    const status = e instanceof StripeMarketplaceError ? e.status : 500;
-    const message = e instanceof Error ? e.message : 'Server error';
     console.error('[marketplace/parts GET]', e);
+    const status = e instanceof StripeMarketplaceError && e.status === 503 ? 503 : 500;
+    const message = status === 503 && e instanceof Error ? e.message : 'Server error';
     return NextResponse.json({ error: message }, { status });
   }
 }
@@ -132,6 +139,23 @@ async function requireManager(
   const listing = (await loadMarketplaceListing(id)) as ListingRow | null;
   if (!listing || !isPartListing(listing)) {
     return NextResponse.json({ error: 'Listing not found' }, { status: 404 });
+  }
+  if (listing.organization_id != null) {
+    const { requireCurrentOrgMembershipRole, callerWithMembershipRole } = await import(
+      '@/lib/marketplace/storefront-server'
+    );
+    const membership = await requireCurrentOrgMembershipRole(caller.userId, listing.organization_id);
+    if (!membership.ok) {
+      return NextResponse.json({ error: membership.error }, { status: membership.status });
+    }
+    if (!membership.member) {
+      return NextResponse.json({ error: 'You cannot edit this listing' }, { status: 403 });
+    }
+    const memberCaller = callerWithMembershipRole(caller, listing.organization_id, membership.role);
+    if (!canManageMarketplaceListing(listing, memberCaller)) {
+      return NextResponse.json({ error: 'You cannot edit this listing' }, { status: 403 });
+    }
+    return { listing };
   }
   if (!canManageMarketplaceListing(listing, caller)) {
     return NextResponse.json({ error: 'You cannot edit this listing' }, { status: 403 });
@@ -191,11 +215,15 @@ export async function PATCH(
 
     const listing = (data || { ...gate.listing, ...patch, id }) as ListingRow;
     if (isPartListing(listing) && listingAvailability(listing).purchasable) {
+      const auth = req.headers.get('authorization') || '';
       fetch(
         `${req.nextUrl.origin}/api/marketplace/parts/${encodeURIComponent(id)}/checkout`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(auth ? { Authorization: auth } : {}),
+          },
           body: JSON.stringify({ syncOnly: true }),
         }
       ).catch(() => {});
@@ -205,7 +233,7 @@ export async function PATCH(
       ok: true,
       listing: {
         // Manager response: serial kept, Stripe ids still dropped.
-        ...stripPrivatePartFields(listing as ListingRow & Record<string, unknown>, true),
+        ...stripPrivatePartFields(listing as ListingRow & Record<string, unknown>, true, true),
         details: sanitizeListingDetails(listing.details),
         images: listingImages(listing),
         quantity: listingQuantity(listing),
@@ -235,10 +263,14 @@ export async function DELETE(
 
     const patch = buildListingRemovePayload();
     const admin = getSupabaseAdmin();
-    const { error } = await admin.from('marketplace_listings').update(patch).eq('id', id);
+    const { data, error } = await admin.from('marketplace_listings').update(patch).eq('id', id).select('id');
     if (error) {
       console.error('[marketplace/parts DELETE]', error);
       return NextResponse.json({ error: error.message || 'Could not remove listing' }, { status: 500 });
+    }
+    const outcome = listingRemovalOutcome(error, data);
+    if (!outcome.ok) {
+      return NextResponse.json({ error: outcome.error }, { status: 409 });
     }
 
     return NextResponse.json({

@@ -436,6 +436,8 @@
     }
     let currentReportId = null; // null = new report, uuid = editing existing
     let techCompanyCache = {}; // cached tech/company info for report snapshots
+    let savedReportLetterhead = null; // owning-org letterhead restored when editing
+    let savedReportOrgId = null;
     let custSearchTimeout = null;
     function sanitizeIlike(raw) {
         return String(raw || '').replace(/[%_,.()]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -815,6 +817,16 @@
                     company_phone:    org.phone || '',
                     company_logo_url: org.logo_url || ''
                 };
+                if (savedReportLetterhead) {
+                    techCompanyCache.company_name = savedReportLetterhead.tech_company_name || '';
+                    techCompanyCache.company_address = savedReportLetterhead.tech_company_address || '';
+                    techCompanyCache.company_address_line2 = savedReportLetterhead.tech_company_address_line2 || '';
+                    techCompanyCache.company_fax = savedReportLetterhead.tech_company_fax || '';
+                    techCompanyCache.company_city = savedReportLetterhead.tech_company_city || '';
+                    techCompanyCache.company_state = savedReportLetterhead.tech_company_state || '';
+                    techCompanyCache.company_phone = savedReportLetterhead.tech_company_phone || '';
+                    techCompanyCache.company_logo_url = savedReportLetterhead.tech_company_logo_url || '';
+                }
             }
         } catch(e) {}
     }
@@ -1618,19 +1630,19 @@
             customer_address_line2: tspNormalizeLine2(document.getElementById('custAddressLine2')?.value),
             customer_email:   document.getElementById('custEmail')?.value.trim() || null,
             ticket_number:    document.getElementById('ticketNum')?.value.trim() || null,
-            // Technician / company snapshot
+            // Technician / company snapshot. Updates keep the owning org letterhead.
             tech_name:            techCompanyCache.tech_name || null,
             tech_phone:           techCompanyCache.tech_phone || null,
             tech_email:           techCompanyCache.tech_email || null,
-            tech_company_name:    techCompanyCache.company_name || null,
-            tech_company_address: techCompanyCache.company_address || null,
-            tech_company_address_line2: tspNormalizeLine2(techCompanyCache.company_address_line2),
-            tech_company_fax: tspNormalizeFax(techCompanyCache.company_fax),
+            tech_company_name:    (currentReportId && savedReportLetterhead ? savedReportLetterhead.tech_company_name : techCompanyCache.company_name) || null,
+            tech_company_address: (currentReportId && savedReportLetterhead ? savedReportLetterhead.tech_company_address : techCompanyCache.company_address) || null,
+            tech_company_address_line2: tspNormalizeLine2(currentReportId && savedReportLetterhead ? savedReportLetterhead.tech_company_address_line2 : techCompanyCache.company_address_line2),
+            tech_company_fax: tspNormalizeFax(currentReportId && savedReportLetterhead ? savedReportLetterhead.tech_company_fax : techCompanyCache.company_fax),
             tech_fax: tspNormalizeFax(techCompanyCache.tech_fax),
-            tech_company_city:    techCompanyCache.company_city || null,
-            tech_company_state:   techCompanyCache.company_state || null,
-            tech_company_phone:   techCompanyCache.company_phone || null,
-            tech_company_logo_url:techCompanyCache.company_logo_url || null
+            tech_company_city:    (currentReportId && savedReportLetterhead ? savedReportLetterhead.tech_company_city : techCompanyCache.company_city) || null,
+            tech_company_state:   (currentReportId && savedReportLetterhead ? savedReportLetterhead.tech_company_state : techCompanyCache.company_state) || null,
+            tech_company_phone:   (currentReportId && savedReportLetterhead ? savedReportLetterhead.tech_company_phone : techCompanyCache.company_phone) || null,
+            tech_company_logo_url:(currentReportId && savedReportLetterhead ? savedReportLetterhead.tech_company_logo_url : techCompanyCache.company_logo_url) || null
         };
     }
 
@@ -1651,6 +1663,28 @@
                 showToast('Checklists for this equipment type are not on this database yet. Laser reports still save.', 'error');
                 return;
             }
+        }
+        const writeOrgId = currentReportId
+            ? (savedReportOrgId != null ? savedReportOrgId : currentUserOrgId)
+            : currentUserOrgId;
+        try {
+            const membership = await supabaseClient
+                .from('organization_memberships')
+                .select('organization_id')
+                .eq('user_id', currentUser.id)
+                .eq('organization_id', writeOrgId)
+                .maybeSingle();
+            if (membership.error) {
+                showToast('Could not verify organization membership.', 'error');
+                return;
+            }
+            if (!membership.data) {
+                showToast('You must be a current member of the organization that owns this report.', 'error');
+                return;
+            }
+        } catch (e) {
+            showToast('Could not verify organization membership.', 'error');
+            return;
         }
         const btn = document.getElementById('btnSubmit');
         const draftBtn = document.querySelector('.btn-draft');
@@ -1697,8 +1731,21 @@
                 written = await writeReport();
             }
             error = written.error;
-            if (!currentReportId && written.data) currentReportId = written.data.id;
+            if (!currentReportId && written.data) {
+                currentReportId = written.data.id;
+                savedReportOrgId = data.organization_id != null ? data.organization_id : currentUserOrgId;
+            }
             if (error) throw error;
+            savedReportLetterhead = {
+                tech_company_name: data.tech_company_name || null,
+                tech_company_address: data.tech_company_address || null,
+                tech_company_address_line2: data.tech_company_address_line2 || null,
+                tech_company_fax: data.tech_company_fax || null,
+                tech_company_city: data.tech_company_city || null,
+                tech_company_state: data.tech_company_state || null,
+                tech_company_phone: data.tech_company_phone || null,
+                tech_company_logo_url: data.tech_company_logo_url || null
+            };
             if (srType !== 'laser' && currentReportId) await persistSrTemplateItems(currentReportId);
             if (status === 'draft') {
                 showToast('Draft saved!', 'success');
@@ -1911,6 +1958,28 @@
         } catch(e){}
 
         currentReportId = r.id;
+        savedReportOrgId = r.organization_id != null ? r.organization_id : null;
+        savedReportLetterhead = {
+            tech_company_name: r.tech_company_name || null,
+            tech_company_address: r.tech_company_address || null,
+            tech_company_address_line2: r.tech_company_address_line2 || null,
+            tech_company_fax: r.tech_company_fax || null,
+            tech_company_city: r.tech_company_city || null,
+            tech_company_state: r.tech_company_state || null,
+            tech_company_phone: r.tech_company_phone || null,
+            tech_company_logo_url: r.tech_company_logo_url || null
+        };
+        techCompanyCache = {
+            ...techCompanyCache,
+            company_name: savedReportLetterhead.tech_company_name || '',
+            company_address: savedReportLetterhead.tech_company_address || '',
+            company_address_line2: savedReportLetterhead.tech_company_address_line2 || '',
+            company_fax: savedReportLetterhead.tech_company_fax || '',
+            company_city: savedReportLetterhead.tech_company_city || '',
+            company_state: savedReportLetterhead.tech_company_state || '',
+            company_phone: savedReportLetterhead.tech_company_phone || '',
+            company_logo_url: savedReportLetterhead.tech_company_logo_url || ''
+        };
 
         // Population - wrap in try so partial preloaded data doesn't cause fatal error + toast
         try {

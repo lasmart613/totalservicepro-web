@@ -6,7 +6,8 @@
 
 import { currentOrgPlan, orgIsPaid, orgIsTopPaid, type OrgPlanFields } from '../org-plan.ts';
 import { isSupplierOrgType } from '../org-types.ts';
-import { canManageOrgListings, type ListingActor } from './ownership.ts';
+import { canManageAllOrgListings, canManageOrgListings, type ListingActor } from './ownership.ts';
+import { supplierPrincipalRoleMayManage } from './supplier-principal.ts';
 import { isSupplier, type OrgTypeLike, type RoleLike } from '../roles.ts';
 
 export const STOREFRONT_PATH_PREFIX = '/marketplace/sellers';
@@ -162,6 +163,11 @@ export function canManageSupplierStorefront(actor: ListingActor | null | undefin
     return false;
   }
   return canManageOrgListings(actor.role, orgType || actor.orgType);
+}
+
+/** Organization-wide storefront settings: current owner, admin, company_admin, or a current supplier founder or claimant whose role is still parts_supplier or supplier. */
+export function canManageStorefrontSettings(role?: RoleLike, supplierPrincipal = false): boolean {
+  return canManageAllOrgListings(role) || (!!supplierPrincipal && supplierPrincipalRoleMayManage(role));
 }
 
 export function publicStorefrontContact(

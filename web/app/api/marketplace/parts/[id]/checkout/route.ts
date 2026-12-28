@@ -14,6 +14,8 @@ import {
   marketplaceCheckoutPausedBody,
 } from '@/lib/marketplace/checkout-pause';
 import { publicCatalogFields } from '@/lib/marketplace/checkout-response';
+import { getMarketplaceCaller } from '@/lib/marketplace/caller';
+import { callerMaySyncPartCatalog } from '@/lib/marketplace/catalog-sync-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -77,6 +79,27 @@ export async function POST(
     }
 
     if (body?.syncOnly) {
+      const caller = await getMarketplaceCaller(req);
+      if (!caller) {
+        return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
+      }
+      let manager = caller;
+      if (listing.organization_id != null) {
+        const { requireCurrentOrgMembershipRole, callerWithMembershipRole } = await import(
+          '@/lib/marketplace/storefront-server'
+        );
+        const membership = await requireCurrentOrgMembershipRole(caller.userId, listing.organization_id);
+        if (!membership.ok) {
+          return NextResponse.json({ error: membership.error }, { status: membership.status });
+        }
+        if (!membership.member) {
+          return NextResponse.json({ error: 'You cannot sync this listing' }, { status: 403 });
+        }
+        manager = callerWithMembershipRole(caller, listing.organization_id, membership.role);
+      }
+      if (!callerMaySyncPartCatalog(listing, manager)) {
+        return NextResponse.json({ error: 'You cannot sync this listing' }, { status: 403 });
+      }
       // Sync runs server-side; Stripe product/price ids are never returned to clients.
       const catalog = await syncPartStripeCatalog(listing);
       return NextResponse.json({

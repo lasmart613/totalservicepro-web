@@ -8,6 +8,7 @@ import { EQUIPMENT_TYPE_VALUES, equipmentTypeLabel, normalizeEquipmentType, type
 import { sameOrg } from '../org-membership.ts';
 import { canPostWanted, isAdmin, normalizeRole, type OrgTypeLike, type RoleLike } from '../roles.ts';
 import { actorBelongsToListingOrg, type ListingActor } from './ownership.ts';
+import { supplierPrincipalRoleMayManage } from './supplier-principal.ts';
 
 export const WANTED_POSTING_IS_FREE = true;
 
@@ -289,7 +290,7 @@ export function resolveWantedOrgId(
 ): number | null {
   const memberships = actor.membershipOrgIds || [];
   const allowed = (id: string | number | null | undefined) =>
-    sameOrg(id, actor.orgId) || memberships.some((memberId) => sameOrg(memberId, id));
+    memberships.some((memberId) => sameOrg(memberId, id));
   const requestedId = typeof requested === 'number' || typeof requested === 'string' ? requested : null;
   if (requestedId != null && requestedId !== '' && allowed(requestedId)) {
     const n = Number(requestedId);
@@ -304,9 +305,14 @@ export function resolveWantedOrgId(
 
 export function canManageWanted(post: WantedRecord | null | undefined, actor: ListingActor): boolean {
   if (!post || !actor.userId) return false;
-  if (post.created_by && post.created_by === actor.userId) return true;
   if (!actorBelongsToListingOrg(post, actor)) return false;
-  return isAdmin(actor.role) || normalizeRole(actor.role) === 'owner';
+  if (post.created_by && post.created_by === actor.userId) return true;
+  const membershipRole = (actor.memberships || []).find((row) =>
+    String(row.organization_id) === String(post.organization_id)
+  )?.role;
+  if (isAdmin(membershipRole) || normalizeRole(membershipRole) === 'owner') return true;
+  if (!supplierPrincipalRoleMayManage(membershipRole)) return false;
+  return (actor.supplierPrincipalOrgIds || []).some((id) => sameOrg(id, post.organization_id));
 }
 
 export function prefillWantedFromOrg(
@@ -410,7 +416,6 @@ export function isMissingWantedTable(error: { message?: string; code?: string } 
 
 export function wantedBelongsToActor(post: WantedRecord, actor: ListingActor): boolean {
   if (!actor.userId) return false;
-  if (post.created_by && post.created_by === actor.userId) return true;
   return actorBelongsToListingOrg(post, actor);
 }
 

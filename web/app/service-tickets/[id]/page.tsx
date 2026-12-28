@@ -22,6 +22,7 @@ import { ArrowLeft, Edit2, MapPinCheck, Save, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { filterLinkedCustomers, loadLinkedCustomers, type LinkedCustomerOpt } from '@/lib/customer-form';
 import { updateOmittingCharOverflow } from '@/lib/char-overflow';
+import { applyTicketCustomerFaxSave } from '@/lib/ticket-edit-save';
 import { AssignFseSelect } from '@/components/AssignFseSelect';
 import {
   catalogChoiceLabel,
@@ -329,6 +330,8 @@ export default function ServiceTicketDetail() {
       // Form assigned_to is the picker uuid. applyTicketAssignee writes that column only.
       const assignedTo = looksLikeUuid(formData.assigned_to) ? String(formData.assigned_to).trim() : '';
       applyTicketAssignee(patch, assignedTo || null);
+      // Cleared fax is ''. fax_phone_ok accepts NULL and rejects ''.
+      applyTicketCustomerFaxSave(patch);
 
       let { error } = await updateOmittingCharOverflow(supabase, 'service_tickets', patch, {
         column: 'id',

@@ -31,6 +31,7 @@ import {
   senderCompanyFromOrg,
   type QueryClient,
 } from '@/lib/billing/owned-doc-mail';
+import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
 
 const PO_SELECTS = [
   'id, organization_id, supplier_organization_id, supplier_name, supplier_email, po_number, po_date, needed_by, description, subtotal, tax, total, status, sent_at, po_data, created_by',
@@ -99,6 +100,9 @@ export async function runSendPurchaseOrder(req: NextRequest, deps: SendPurchaseO
     if (callerOrgId == null || String(callerOrgId).trim() === '') {
       return respond({ error: 'No organization on your profile' }, 403);
     }
+    const membership = await lookupCurrentOrgMembership(supabase, user.id, callerOrgId);
+    if (!membership.ok) return respond({ error: membership.error }, membership.status);
+    if (!membership.member) return respond({ error: PO_NOT_FOUND }, 404);
 
     const raw = await req.json().catch(() => ({}));
     const record = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
@@ -119,6 +123,7 @@ export async function runSendPurchaseOrder(req: NextRequest, deps: SendPurchaseO
       callerOrgId,
       narrowSelects: PO_SELECTS,
       notFoundError: PO_NOT_FOUND,
+      serviceRoleAllowed: true,
     });
     if (!loaded.ok || !documentOwnedByOrganization(loaded.row, callerOrgId)) {
       return respond({ error: PO_NOT_FOUND }, 404);

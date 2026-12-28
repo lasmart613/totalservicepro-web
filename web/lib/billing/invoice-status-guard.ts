@@ -116,6 +116,136 @@ export type InvoiceStatusGuardResult = {
   downgradeBlocked: boolean;
 };
 
+const PAID_STATUSES = new Set(['paid']);
+const PARTIAL_STATUSES = new Set(['partially_paid', 'partial']);
+const VOID_STATUSES = new Set(['void', 'voided', 'cancelled', 'canceled']);
+
+function moneyAmount(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+export type StoredInvoicePayment = {
+  status?: unknown;
+  amount_paid?: unknown;
+  paid_at?: unknown;
+  payment_method?: unknown;
+  invoice_data?: unknown;
+};
+
+/** Paid invoices stay paid. A recorded amount cannot be cleared or reduced. */
+export function invoicePaymentBlocksStatusChange(existingStatus: unknown, requestedStatus: unknown): boolean {
+  const existing = normalizeInvoiceStatus(existingStatus);
+  const requested = normalizeInvoiceStatus(requestedStatus);
+  if (PAID_STATUSES.has(existing) && requested !== '' && requested !== 'paid' && !VOID_STATUSES.has(requested)) {
+    return true;
+  }
+  if (PARTIAL_STATUSES.has(existing) && (requested === 'draft' || requested === 'sent' || requested === '')) {
+    return true;
+  }
+  return false;
+}
+
+export const INVOICE_PAYMENT_NOT_SAVED =
+  'Recorded payments stay on this invoice. The payment change was not saved.';
+
+function invoiceDataDeposit(value: unknown): number | null {
+  const data = parseJsonField(value);
+  if (!Object.prototype.hasOwnProperty.call(data, 'deposit')) return null;
+  const n = Number(data.deposit);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+
+/**
+ * True when this save asks to clear or reduce a recorded payment, move a paid
+ * invoice backward, or drop invoice_data.deposit below amount_paid.
+ * Legitimate increases still return false.
+ */
+export function invoicePaymentWriteRejected(
+  payload: Record<string, unknown>,
+  stored: StoredInvoicePayment | null | undefined
+): boolean {
+  if (!stored) return false;
+  const existingStatus = normalizeInvoiceStatus(stored.status);
+  const requestedStatus = normalizeInvoiceStatus(
+    Object.prototype.hasOwnProperty.call(payload, 'status') ? payload.status : existingStatus
+  );
+  const storedPaid = moneyAmount(stored.amount_paid);
+  const storedPaidAt = stored.paid_at == null || stored.paid_at === '' ? null : stored.paid_at;
+
+  if (invoicePaymentBlocksStatusChange(existingStatus, requestedStatus)) return true;
+  if (storedPaid > 0 && 'amount_paid' in payload && moneyAmount(payload.amount_paid) + 0.004 < storedPaid) {
+    return true;
+  }
+  if (
+    PAID_STATUSES.has(existingStatus) &&
+    storedPaidAt != null &&
+    requestedStatus === 'paid' &&
+    'paid_at' in payload &&
+    (payload.paid_at == null || payload.paid_at === '')
+  ) {
+    return true;
+  }
+  const deposit = 'invoice_data' in payload ? invoiceDataDeposit(payload.invoice_data) : null;
+  const storedDeposit = invoiceDataDeposit(stored.invoice_data);
+  if (storedPaid > 0 && deposit != null && deposit + 0.004 < storedPaid && moneyAmount(payload.amount_paid) <= storedPaid + 0.004) {
+    // Legacy rows can already store a deposit below amount_paid. An unrelated
+    // save that leaves that deposit unchanged is allowed. A different deposit
+    // that is still below the recorded payment is not.
+    if (storedDeposit != null && Math.abs(deposit - storedDeposit) < 0.005) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Notes-only saves hydrate Amount received from amount_paid. When the stored
+ * deposit is already below that payment and the user did not change the
+ * received amount, keep the stored deposit.
+ */
+export function preserveUnchangedLegacyDeposit(
+  payload: Record<string, unknown>,
+  stored: StoredInvoicePayment | null | undefined,
+  receivedUnchanged: boolean
+): Record<string, unknown> {
+  if (!stored || !receivedUnchanged || !('invoice_data' in payload)) return payload;
+  const storedPaid = moneyAmount(stored.amount_paid);
+  const storedDeposit = invoiceDataDeposit(stored.invoice_data);
+  if (storedPaid <= 0 || storedDeposit == null || storedDeposit + 0.004 >= storedPaid) return payload;
+  const nextPaid = 'amount_paid' in payload ? moneyAmount(payload.amount_paid) : storedPaid;
+  if (nextPaid > storedPaid + 0.004) return payload;
+  const data = { ...parseJsonField(payload.invoice_data) };
+  data.deposit = storedDeposit;
+  return { ...payload, invoice_data: data };
+}
+
+/**
+ * Keep a legitimate payment increase. Do not rewrite a refused payment change
+ * into a successful save. Callers must reject the write when
+ * invoicePaymentWriteRejected is true. An unchanged legacy deposit stays as
+ * stored when amount_paid does not rise.
+ */
+export function protectRecordedInvoicePayment(
+  payload: Record<string, unknown>,
+  stored: StoredInvoicePayment | null | undefined
+): Record<string, unknown> {
+  const body: Record<string, unknown> = { ...payload };
+  if (!stored || invoicePaymentWriteRejected(body, stored)) return body;
+  const storedPaid = moneyAmount(stored.amount_paid);
+  const nextPaid = 'amount_paid' in body ? moneyAmount(body.amount_paid) : storedPaid;
+  if (nextPaid > storedPaid + 0.004 && 'invoice_data' in body) {
+    const data = { ...parseJsonField(body.invoice_data) };
+    const deposit = invoiceDataDeposit(data);
+    if (deposit == null || deposit + 0.004 < nextPaid) {
+      data.deposit = nextPaid;
+      body.invoice_data = data;
+    }
+  }
+  return body;
+}
+
 /**
  * Copy of the save body. When the draft downgrade is blocked, status is
  * omitted so the update keeps the row's status. Delivery fields are omitted
@@ -126,13 +256,34 @@ export function applyInvoiceStatusGuard(
   payload: Record<string, unknown>,
   existingStatus: unknown,
   requestedStatus: unknown,
-  previousInvoiceData?: unknown
+  previousInvoiceData?: unknown,
+  storedPayment?: StoredInvoicePayment | null
 ): InvoiceStatusGuardResult {
+  const stored: StoredInvoicePayment = {
+    status: storedPayment?.status ?? existingStatus,
+    amount_paid: storedPayment?.amount_paid,
+    paid_at: storedPayment?.paid_at,
+    payment_method: storedPayment?.payment_method,
+  };
+  const paymentBlocked = invoicePaymentBlocksStatusChange(existingStatus, requestedStatus);
   const decision = resolveInvoiceSaveStatus(existingStatus, requestedStatus);
   const body: Record<string, unknown> = { ...payload };
-  if (!decision.downgradeBlocked) {
+  if (!decision.downgradeBlocked && !paymentBlocked) {
     body.status = decision.status;
-    return { payload: body, status: decision.status, downgradeBlocked: false };
+    return {
+      payload: protectRecordedInvoicePayment(body, storedPayment ? stored : { status: existingStatus }),
+      status: decision.status,
+      downgradeBlocked: false,
+    };
+  }
+  if (paymentBlocked && !decision.downgradeBlocked) {
+    delete body.status;
+    const kept = protectRecordedInvoicePayment(body, stored);
+    return {
+      payload: kept,
+      status: normalizeInvoiceStatus(existingStatus),
+      downgradeBlocked: true,
+    };
   }
 
   delete body.status;

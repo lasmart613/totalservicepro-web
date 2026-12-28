@@ -54,6 +54,7 @@ import {
   isUnpublishedManual,
   unpublishedManualDenial,
 } from "./published.ts";
+import { manualStreamLibraryOk } from "../../../web/lib/manual-stream-library.ts";
 
 const cors: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -715,7 +716,6 @@ Deno.serve(async (req) => {
       let manualId = urlObj.searchParams.get("manual_id") || "";
       let userId = "";
       let ticketPath = "";
-      let ticketTrusted = false;
 
       if (ticket) {
         const verified = await verifyStreamTicket(ticketSecret, ticket);
@@ -725,7 +725,6 @@ Deno.serve(async (req) => {
         manualId = verified.manualId;
         userId = verified.userId;
         ticketPath = verified.path;
-        ticketTrusted = true;
       } else {
         const { user, err } = await authUser(req, supabaseUrl, anonKey, serviceKey);
         if (!user) return json(401, { error: "Unauthorized", details: err });
@@ -763,10 +762,16 @@ Deno.serve(async (req) => {
       if (hidden) return hidden;
 
       const row = owned.get(manualId);
-      const libraryOk = owned.has(manualId) || !!(ticketPath && pathIsOwned(owned, ticketPath));
-      // Ticket is minted only after POST authorization (library ownership).
-      // GET does not grant a read the library row does not cover.
-      if (!libraryOk && !ticketTrusted) {
+      const libraryOk = manualStreamLibraryOk({
+        ownedManualIds: owned.keys(),
+        ownedStoragePaths: Array.from(owned.values()).map((item) => item.storage_path),
+        manualId,
+        ticketPath,
+      });
+      // A stream ticket is not enough after the manual leaves the library.
+      // GET re-checks current organization_manuals / user_manuals ownership
+      // even when the ticket HMAC is valid.
+      if (!libraryOk) {
         return json(403, { error: "Access denied", manual_id: manualId });
       }
 

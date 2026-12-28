@@ -976,10 +976,14 @@ async function saveCompany() {
             showToast('Ticket prefix is assigned on the website. Other company details will save.', '');
         }
 
+        if (String(updates.name || '').trim() === String(orgData.name || '').trim()) {
+            delete updates.name;
+        }
+
         await tspPost('/api/org/profile', updates);
 
         Object.assign(orgData, updates);
-        document.getElementById('heroName').textContent   = updates.name;
+        if (updates.name) document.getElementById('heroName').textContent = updates.name;
         document.getElementById('heroPrefix').textContent = 'Ticket prefix: ' + (orgData.ticket_prefix || newPrefix || '');
         showToast('Company profile saved. Description, territories, rating, and years stay on the website.', 'success');
     } catch(e) {

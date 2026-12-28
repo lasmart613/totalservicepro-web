@@ -26,6 +26,7 @@ import {
 } from '@/lib/billing/send-rate-limit';
 import { postResendEmail } from '@/lib/mail/outgoing-mail';
 import { ccBesidesRecipient, parseDocumentCc } from '@/lib/billing/document-cc';
+import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
 
 /** Same body for a missing report and a report owned by another shop. */
 const REPORT_NOT_FOUND = 'Service report not found.';
@@ -101,6 +102,13 @@ export async function runSendReport(req: NextRequest, deps: SendReportDeps = {})
       deps.adminClient !== undefined ? deps.adminClient : hasServiceRole() ? getSupabaseAdmin() : null;
     limitClient = admin;
 
+    if (callerOrgId == null || String(callerOrgId).trim() === '') {
+      return respond({ error: REPORT_NOT_FOUND }, 404);
+    }
+    const membership = await lookupCurrentOrgMembership(supabase, user.id, callerOrgId);
+    if (!membership.ok) return respond({ error: membership.error }, membership.status);
+    if (!membership.member) return respond({ error: REPORT_NOT_FOUND }, 404);
+
     const loaded = await loadOwnedDocument({
       userClient: supabase,
       adminClient: admin,
@@ -109,6 +117,7 @@ export async function runSendReport(req: NextRequest, deps: SendReportDeps = {})
       callerOrgId,
       narrowSelects: REPORT_SELECTS,
       notFoundError: REPORT_NOT_FOUND,
+      serviceRoleAllowed: true,
     });
     if (!loaded.ok || !documentOwnedByOrganization(loaded.row, callerOrgId)) {
       return respond({ error: REPORT_NOT_FOUND }, 404);

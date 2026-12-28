@@ -19,6 +19,7 @@ import { displayModelName } from '@/lib/model-display';
 import { useEquipmentCatalog } from '@/lib/use-equipment-catalog';
 import { applyPendingSignup, ensureOrganizationMembership, resolvePendingSignup } from '@/lib/pending-signup';
 import { postFounderOrganization } from '@/lib/org-founder-client';
+import { postOrgWelcome } from '@/lib/org-welcome-client';
 import { destAfterInviteClaim, inviteInPlay, postTeamClaim, type InviteClaimResult } from '@/lib/invite-claim';
 import { onboardingLeaveTarget, profileOrgId } from '@/lib/no-org-route';
 import { adminRoutingNeedsOrgSetupLookup, lookupOrgSetUp } from '@/lib/org-setup';
@@ -725,6 +726,7 @@ export default function Onboarding() {
         throw new Error(founderLink.error || 'Could not link your organization.');
       }
       if (founderLink.organizationId != null) orgId = founderLink.organizationId;
+      if (createdNewOrg && orgId != null) await postOrgWelcome(founderToken, orgId);
 
       let { error: profErr } = await supabase
         .from('user_profiles')
