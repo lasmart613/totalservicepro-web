@@ -68,6 +68,8 @@ test('local postgres: one order claimed concurrently ends at 4, then rollback an
       CREATE TABLE public.marketplace_listings (
         id uuid PRIMARY KEY,
         quantity integer,
+        qty integer,
+        details jsonb,
         status text,
         updated_at timestamptz
       );
@@ -178,6 +180,73 @@ test('local postgres: one order claimed concurrently ends at 4, then rollback an
     assert.equal(reapply.status, 0, `${reapply.stdout}\n${reapply.stderr}`);
     assert.match(reapply.stdout, /claimed/);
     assert.match(reapply.stdout, /^1$/m);
+
+    const untrackedId = '77777777-7777-4777-8777-777777777777';
+    const untrackedOrder = '88888888-8888-4888-8888-888888888888';
+    const qtyId = '99999999-9999-4999-8999-999999999999';
+    const qtyOrder = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const detailsId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const detailsOrder = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const emptyId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const emptyOrder = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const otherId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+    const legacy = psql(
+      name,
+      `
+      INSERT INTO public.marketplace_listings (id, quantity, qty, details, status) VALUES
+        ('${untrackedId}'::uuid, NULL, NULL, NULL, 'active'),
+        ('${qtyId}'::uuid, NULL, 3, NULL, 'active'),
+        ('${detailsId}'::uuid, NULL, NULL, '{"quantity_available": 2}'::jsonb, 'active'),
+        ('${emptyId}'::uuid, NULL, 0, NULL, 'active'),
+        ('${otherId}'::uuid, 4, NULL, NULL, 'active');
+      INSERT INTO public.marketplace_orders (id, listing_id, status, quantity) VALUES
+        ('${untrackedOrder}'::uuid, '${untrackedId}'::uuid, 'stock_pending', 1),
+        ('${qtyOrder}'::uuid, '${qtyId}'::uuid, 'stock_pending', 1),
+        ('${detailsOrder}'::uuid, '${detailsId}'::uuid, 'stock_pending', 1),
+        ('${emptyOrder}'::uuid, '${emptyId}'::uuid, 'stock_pending', 1);
+      ${claimSql(untrackedOrder, untrackedId, 1)}
+      SELECT COALESCE(quantity::text, 'null') || ' ' || status FROM public.marketplace_listings WHERE id = '${untrackedId}'::uuid;
+      SELECT status FROM public.marketplace_orders WHERE id = '${untrackedOrder}'::uuid;
+      ${claimSql(qtyOrder, qtyId, 1)}
+      SELECT quantity::text || ' ' || COALESCE(qty::text, 'null') FROM public.marketplace_listings WHERE id = '${qtyId}'::uuid;
+      ${claimSql(detailsOrder, detailsId, 1)}
+      SELECT quantity::text || ' ' || (details ->> 'quantity_available') FROM public.marketplace_listings WHERE id = '${detailsId}'::uuid;
+      ${claimSql(emptyOrder, emptyId, 1)}
+      SELECT COALESCE(quantity::text, 'null') || ' ' || qty::text || ' ' || status FROM public.marketplace_listings WHERE id = '${emptyId}'::uuid;
+      SELECT status FROM public.marketplace_orders WHERE id = '${emptyOrder}'::uuid;
+      `
+    );
+    assert.equal(legacy.status, 0, `${legacy.stdout}\n${legacy.stderr}`);
+    assert.match(legacy.stdout, /claimed/);
+    assert.match(legacy.stdout, /null active/);
+    assert.match(legacy.stdout, /^paid$/m);
+    assert.match(legacy.stdout, /2 3/);
+    assert.match(legacy.stdout, /1 2/);
+    assert.match(legacy.stdout, /refund_review/);
+    assert.match(legacy.stdout, /null 0 active/);
+
+    const mismatchOrder = '12121212-1212-4121-8121-121212121212';
+    const mismatch = psql(
+      name,
+      `
+      INSERT INTO public.marketplace_orders (id, listing_id, status, quantity)
+      VALUES ('${mismatchOrder}'::uuid, '${againId}'::uuid, 'stock_pending', 1);
+      ${claimSql(mismatchOrder, otherId, 1)}
+      ${claimSql(mismatchOrder, againId, 2)}
+      SELECT quantity FROM public.marketplace_listings WHERE id = '${againId}'::uuid;
+      SELECT quantity FROM public.marketplace_listings WHERE id = '${otherId}'::uuid;
+      SELECT status FROM public.marketplace_orders WHERE id = '${mismatchOrder}'::uuid;
+      ${claimSql(mismatchOrder, againId, 1)}
+      SELECT quantity FROM public.marketplace_listings WHERE id = '${againId}'::uuid;
+      SELECT status FROM public.marketplace_orders WHERE id = '${mismatchOrder}'::uuid;
+      `
+    );
+    assert.equal(mismatch.status, 0, `${mismatch.stdout}\n${mismatch.stderr}`);
+    const mismatchLines = mismatch.stdout
+      .trim()
+      .split('\n')
+      .filter((line) => !line.startsWith('INSERT '));
+    assert.deepEqual(mismatchLines, ['mismatch', 'mismatch', '1', '4', 'stock_pending', 'claimed', '0', 'paid']);
   } finally {
     psql('postgres', `DROP DATABASE IF EXISTS ${name};`);
   }

@@ -5,7 +5,10 @@
  * The order is inserted as stock_pending. Stock is claimed only by
  * marketplace_order_claim_stock (001016, not applied with this PR): one
  * transaction flips that order to paid and decrements the listing, or marks
- * refund_review when the listing is short. A repeat returns already_settled
+ * refund_review when tracked stock is short. Untracked stock, and stock
+ * stored in qty or details, follows the same sources checkout uses. A
+ * listing or quantity that does not match the stored order is rejected
+ * without changing stock or the order. A repeat returns already_settled
  * and does not decrement again. Fulfilled is reported only for claimed or
  * already_settled. Checkout's kill switch is not read here.
  */
@@ -144,6 +147,15 @@ async function claimOrder(
         fulfilled: true,
       },
     };
+  }
+  if (result === 'mismatch') {
+    logClaim('[part-order] stock claim rejected a listing or quantity that does not match the order', {
+      orderId,
+      listingId: order.listingId,
+      sessionId: order.stripeCheckoutSessionId,
+      quantity: order.quantity,
+    });
+    return { ok: false, reason: PART_ORDER_STOCK_PENDING_STATUS, retry: true };
   }
   if (result === PART_ORDER_REFUND_REVIEW_STATUS) {
     logClaim('[part-order] not fulfilled; marked for refund review', {

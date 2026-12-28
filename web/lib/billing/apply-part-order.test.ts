@@ -11,7 +11,22 @@ import {
   partOrderRouteOutcome,
 } from './apply-part-order.ts';
 
-type Listing = { id: string; quantity: number | null; status: string };
+type Listing = {
+  id: string;
+  quantity: number | null;
+  qty?: number | string | null;
+  details?: Record<string, unknown> | null;
+  status: string;
+};
+
+function listingStock(listing: Listing): number | null {
+  const details = listing.details && typeof listing.details === 'object' ? listing.details : null;
+  const raw = listing.quantity ?? listing.qty ?? details?.quantity_available ?? details?.quantity ?? details?.qty;
+  if (raw == null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.floor(n));
+}
 type OrderRow = {
   id: string;
   stripe_checkout_session_id: string;
@@ -84,6 +99,10 @@ function createDb(listing: Listing, options: { rpcFailures?: number } = {}) {
       }
       const order = orders.find((item) => item.id === args.p_order_id);
       if (!order) return Promise.resolve({ data: null, error: { message: 'missing order' } });
+      if (order.listing_id !== args.p_listing_id || order.quantity !== args.p_quantity) {
+        rpcResults.push('mismatch');
+        return Promise.resolve({ data: 'mismatch', error: null });
+      }
       if (order.status === 'paid') {
         rpcResults.push(PART_ORDER_ALREADY_SETTLED);
         return Promise.resolve({ data: PART_ORDER_ALREADY_SETTLED, error: null });
@@ -97,12 +116,17 @@ function createDb(listing: Listing, options: { rpcFailures?: number } = {}) {
       }
       order.status = 'paid';
       const n = args.p_quantity;
-      if (listing.id !== args.p_listing_id || listing.quantity == null || listing.quantity < n) {
+      const stock = listingStock(listing);
+      if (stock == null) {
+        rpcResults.push(PART_ORDER_CLAIMED);
+        return Promise.resolve({ data: PART_ORDER_CLAIMED, error: null });
+      }
+      if (stock < n) {
         order.status = PART_ORDER_REFUND_REVIEW_STATUS;
         rpcResults.push(PART_ORDER_REFUND_REVIEW_STATUS);
         return Promise.resolve({ data: PART_ORDER_REFUND_REVIEW_STATUS, error: null });
       }
-      listing.quantity -= n;
+      listing.quantity = stock - n;
       if (listing.quantity === 0) listing.status = 'sold';
       rpcResults.push(PART_ORDER_CLAIMED);
       return Promise.resolve({ data: PART_ORDER_CLAIMED, error: null });
@@ -288,4 +312,43 @@ test('the claim path is only the stock function, and checkout stays behind its f
     'utf8'
   );
   assert.match(rollback, /DROP FUNCTION IF EXISTS public\.marketplace_order_claim_stock\(uuid, uuid, integer\)/);
+  assert.match(rollback, /DROP FUNCTION IF EXISTS public\.marketplace_listing_stock_count/);
+  assert.match(migration, /marketplace_listing_stock_count/);
+  assert.match(migration, /quantity_available/);
+  assert.match(migration, /RETURN 'mismatch'/);
+  assert.doesNotMatch(migration, /UPDATE public\.marketplace_listings[\s\S]*WHERE quantity IS NULL/);
+});
+
+test('untracked stock and legacy qty or details still fulfill', async () => {
+  const untracked = createDb({ id: 'listing-qa', quantity: null, status: 'active' });
+  const open = await applyPartCheckoutSession({ writer: untracked.writer as never, session: session('cs_untracked') });
+  assert.equal(open.ok && open.applied.fulfilled, true);
+  assert.equal(untracked.listing.quantity, null);
+  assert.equal(untracked.orders[0]?.status, 'paid');
+
+  const legacyQty = createDb({ id: 'listing-qa', quantity: null, qty: 3, status: 'active' });
+  const qtySale = await applyPartCheckoutSession({ writer: legacyQty.writer as never, session: session('cs_qty') });
+  assert.equal(qtySale.ok && qtySale.applied.fulfilled, true);
+  assert.equal(legacyQty.listing.quantity, 2);
+
+  const legacyDetails = createDb({
+    id: 'listing-qa',
+    quantity: null,
+    details: { quantity_available: 2 },
+    status: 'active',
+  });
+  const detailsSale = await applyPartCheckoutSession({
+    writer: legacyDetails.writer as never,
+    session: session('cs_details'),
+  });
+  assert.equal(detailsSale.ok && detailsSale.applied.fulfilled, true);
+  assert.equal(legacyDetails.listing.quantity, 1);
+
+  const exhausted = createDb({ id: 'listing-qa', quantity: null, qty: 0, status: 'active' });
+  const { result } = await withErrors(() =>
+    applyPartCheckoutSession({ writer: exhausted.writer as never, session: session('cs_empty') })
+  );
+  assert.equal(result.ok && result.applied.fulfilled, false);
+  assert.equal(exhausted.listing.quantity, null);
+  assert.equal(exhausted.orders[0]?.status, PART_ORDER_REFUND_REVIEW_STATUS);
 });
