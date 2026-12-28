@@ -56,6 +56,12 @@ async function confirm(sessionId: string, deps: ConfirmDeps = {}) {
     });
     if (!result.ok) {
       console.warn('[billing] invoice confirm refused', { reason: result.reason });
+      if (result.reason === 'invoice_data_invalid') {
+        console.error('[billing] invoice confirm recorded a paid session for review', {
+          sessionId,
+          reason: result.reason,
+        });
+      }
       if (result.reason === 'invoice_void') {
         return NextResponse.json(
           { ok: false, voided: true, error: VOIDED_INVOICE_MESSAGE },

@@ -127,11 +127,11 @@ test('a stored-charge mismatch is a review result, not an ignored webhook', () =
   assert.match(mismatch, /'charge_mismatch'/);
   assert.match(
     mismatch,
-    /CHECK \(outcome IN \(\s*'credited',\s*'overpaid_not_credited',\s*'possibly_already_credited',\s*'charge_mismatch'\s*\)\)/
+    /CHECK \(outcome IN \(\s*'credited',\s*'overpaid_not_credited',\s*'possibly_already_credited',\s*'charge_mismatch',\s*'invoice_data_invalid'\s*\)\)/
   );
   assert.match(
     mismatchRollback,
-    /CHECK \(outcome IN \('credited', 'overpaid_not_credited', 'possibly_already_credited'\)\)/
+    /CHECK \(outcome IN \('credited', 'overpaid_not_credited', 'possibly_already_credited', 'invoice_data_invalid'\)\)/
   );
   assert.match(mismatchRollback, /001002 rollback aborted: % charge_mismatch row/);
   assert.match(mismatchRollback, /-- UPDATE public\.service_invoice_stripe_payments/);

@@ -138,7 +138,12 @@ export function invoiceCheckoutWebhookResult(
   // Unknown reasons stay on 500 so Stripe retries. Only the explicit list is 200.
   const status = known ?? 500;
   if (status === 500) return { status, body: { error: classified } };
-  if (classified === 'currency_mismatch' || classified === 'amount_mismatch' || classified === 'charge_mismatch') {
+  if (
+    classified === 'currency_mismatch' ||
+    classified === 'amount_mismatch' ||
+    classified === 'charge_mismatch' ||
+    classified === 'invoice_data_invalid'
+  ) {
     return { status: 200, body: { ok: true, review: classified, kind: 'invoice' } };
   }
   return { status: 200, body: { ok: true, ignored: classified, kind: 'invoice' } };
@@ -268,14 +273,15 @@ async function recordedCheckoutSession(
 }
 
 
-/** Object invoice_data, or a legacy JSON string that contains an object. */
+/** Object invoice_data, a legacy JSON string that contains an object, or JSON null as empty data. */
 function invoiceDataForPaymentWrite(val: unknown): Record<string, unknown> | null {
   if (val == null || val === '') return {};
   if (typeof val === 'object' && !Array.isArray(val)) return { ...(val as Record<string, unknown>) };
   if (typeof val === 'string') {
     try {
       const parsed = JSON.parse(val);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (parsed == null) return {};
+      if (typeof parsed === 'object' && !Array.isArray(parsed)) {
         return { ...(parsed as Record<string, unknown>) };
       }
     } catch {
@@ -283,6 +289,48 @@ function invoiceDataForPaymentWrite(val: unknown): Record<string, unknown> | nul
     }
   }
   return null;
+}
+
+/**
+ * A paid session whose invoice_data cannot be read is not credited and the
+ * stored value is left unchanged. The ledger row is the review record, and
+ * the session id keeps a webhook retry or a second confirmation from
+ * notifying the shop again. A failed insert is retryable.
+ */
+async function recordInvalidInvoiceData(
+  writer: SupabaseClient,
+  row: InvoicePaymentRow,
+  sessionId: string,
+  amount: number
+): Promise<{ ok: true } | { ok: false; reason: string; retry: boolean }> {
+  const recorded = await recordedCheckoutSession(writer, sessionId);
+  if (recorded) {
+    if (recorded.invoiceId !== String(row.id)) return failInvoicePay('invoice_mismatch');
+    return { ok: true };
+  }
+  const { error: payErr } = await writer.from('service_invoice_stripe_payments').insert({
+    invoice_id: row.id,
+    session_id: sessionId,
+    amount: Number.isFinite(amount) ? amount : 0,
+    outcome: 'invoice_data_invalid',
+  });
+  if (payErr) {
+    if (/duplicate|unique|23505/i.test(payErr.message || '')) return { ok: true };
+    return failInvoicePay(payErr.message || 'update_failed');
+  }
+  console.error('[billing] invoice payment not credited', {
+    reason: 'invoice_data_invalid',
+    invoiceId: String(row.id),
+    sessionId,
+  });
+  await notifyShopOfPayment(
+    writer,
+    row,
+    String(row.status || 'sent'),
+    Number.isFinite(amount) ? amount : 0,
+    'invoice_data_invalid'
+  );
+  return { ok: true };
 }
 
 async function recordChargeMismatch(
@@ -302,7 +350,16 @@ async function recordChargeMismatch(
   }
 
   const data = invoiceDataForPaymentWrite(row.invoice_data);
-  if (!data) return failInvoicePay('invoice_data_invalid');
+  if (!data) {
+    const recordedInvalid = await recordInvalidInvoiceData(
+      writer,
+      row,
+      sessionId,
+      Number(detail.amount)
+    );
+    if (!recordedInvalid.ok) return recordedInvalid;
+    return failInvoicePay('invoice_data_invalid');
+  }
   const existing = data[STRIPE_PAYMENT_CONFLICT_KEY];
   const list = Array.isArray(existing) ? [...existing] : existing ? [existing] : [];
   const seen = list.some(
@@ -399,10 +456,27 @@ export async function applyInvoiceCheckoutSession(input: {
     if (
       recorded.outcome === 'overpaid_not_credited' ||
       recorded.outcome === 'possibly_already_credited' ||
-      recorded.outcome === 'charge_mismatch'
+      recorded.outcome === 'charge_mismatch' ||
+      recorded.outcome === 'invoice_data_invalid'
     ) {
       return failInvoicePay(recorded.outcome);
     }
+  }
+
+  if (!invoiceDataForPaymentWrite(row.invoice_data)) {
+    const amountTotal = Number(session.amount_total);
+    const sessionCurrency = checkoutCurrencyCode(session.currency) || 'usd';
+    const majorAmount = Number.isInteger(amountTotal)
+      ? fromStripeMinorUnits(amountTotal, sessionCurrency)
+      : 0;
+    const recordedInvalid = await recordInvalidInvoiceData(
+      input.writer,
+      row,
+      sessionId,
+      Number.isFinite(majorAmount) ? majorAmount : 0
+    );
+    if (!recordedInvalid.ok) return recordedInvalid;
+    return failInvoicePay('invoice_data_invalid');
   }
 
   if (alreadyAppliedSession(row, sessionId)) {
@@ -516,6 +590,19 @@ export async function applyInvoiceCheckoutSession(input: {
       console.error('[billing] invoice payment not credited', { reason, invoiceId, sessionId });
       if (claim?.notify) {
         await notifyShopOfPayment(input.writer, row, String(row.status || 'sent'), sessionAmount, 'charge_mismatch');
+      }
+      return failInvoicePay(reason);
+    }
+    if (reason === 'invoice_data_invalid') {
+      console.error('[billing] invoice payment not credited', { reason, invoiceId, sessionId });
+      if (claim?.notify) {
+        await notifyShopOfPayment(
+          input.writer,
+          row,
+          String(row.status || 'sent'),
+          sessionAmount,
+          'invoice_data_invalid'
+        );
       }
       return failInvoicePay(reason);
     }
@@ -718,7 +805,7 @@ export async function notifyShopOfPayment(
   inv: InvoicePaymentRow,
   _status: string,
   amount: number,
-  notice: 'payment' | 'overpaid' | 'verify' | 'charge_mismatch' = 'payment',
+  notice: 'payment' | 'overpaid' | 'verify' | 'charge_mismatch' | 'invoice_data_invalid' = 'payment',
   balanceDue = 0,
   ledger?: { paid?: number; total?: number }
 ): Promise<void> {
@@ -769,7 +856,9 @@ export async function notifyShopOfPayment(
         ? `Check Stripe: invoice ${num} may have been paid twice.`
         : notice === 'charge_mismatch'
           ? `Invoice ${num}: A payment came in that doesn't match this invoice's amount or currency. We didn't apply it. Please check it in Stripe before crediting the invoice.`
-          : `${shown} payment received on invoice ${num} (${paidShown} of ${totalShown} paid).`;
+          : notice === 'invoice_data_invalid'
+            ? `Invoice ${num}: A payment came in, but the stored invoice data could not be read. We didn't apply it or change the invoice. Please review the payment in Stripe.`
+            : `${shown} payment received on invoice ${num} (${paidShown} of ${totalShown} paid).`;
   const link = `/invoices/new?id=${inv.id}`;
   for (const userId of ids) {
     try {

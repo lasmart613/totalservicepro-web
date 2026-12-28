@@ -43,10 +43,10 @@ ALTER TABLE public.service_invoice_stripe_payments
 
 ALTER TABLE public.service_invoice_stripe_payments
   ADD CONSTRAINT service_invoice_stripe_payments_outcome_check
-  CHECK (outcome IN ('credited', 'overpaid_not_credited', 'possibly_already_credited'));
+  CHECK (outcome IN ('credited', 'overpaid_not_credited', 'possibly_already_credited', 'invoice_data_invalid'));
 
 COMMENT ON COLUMN public.service_invoice_stripe_payments.outcome IS
-  'credited: amount_paid increased. overpaid_not_credited: a new session larger than the balance was not applied. possibly_already_credited: the session id was already stored from a credit made before this table existed, so a replay is not a new overpayment.';
+  'credited: amount_paid increased. overpaid_not_credited: a new session larger than the balance was not applied. possibly_already_credited: the session id was already stored from a credit made before this table existed, so a replay is not a new overpayment. invoice_data_invalid: the paid session was not credited because invoice_data could not be read, and the stored invoice_data was left unchanged.';
 
 CREATE OR REPLACE FUNCTION public.apply_service_invoice_stripe_payment(
   p_invoice_id bigint,
@@ -128,6 +128,16 @@ BEGIN
     IF v_owner IS DISTINCT FROM p_invoice_id THEN
       RETURN jsonb_build_object('ok', false, 'reason', 'invoice_mismatch');
     END IF;
+    IF v_outcome = 'invoice_data_invalid' THEN
+      RETURN jsonb_build_object(
+        'ok', false,
+        'reason', 'invoice_data_invalid',
+        'notify', false,
+        'invoice_id', p_invoice_id,
+        'status', COALESCE(v_row.status, 'sent'),
+        'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale)
+      );
+    END IF;
     IF v_outcome IN ('overpaid_not_credited', 'possibly_already_credited') THEN
       RETURN jsonb_build_object(
         'ok', true,
@@ -169,7 +179,9 @@ BEGIN
       v_parsed := v_row.invoice_data::jsonb;
     EXCEPTION
       WHEN others THEN
-        RETURN jsonb_build_object('ok', false, 'reason', 'invoice_data_invalid');
+        INSERT INTO public.service_invoice_stripe_payments (invoice_id, session_id, amount, outcome)
+        VALUES (p_invoice_id, v_session, GREATEST(ROUND(COALESCE(p_amount, 0), 2), 0), 'invoice_data_invalid');
+        RETURN jsonb_build_object('ok', false, 'reason', 'invoice_data_invalid', 'notify', true, 'invoice_id', p_invoice_id);
     END;
     IF jsonb_typeof(v_parsed) = 'string' THEN
       v_was_string := true;
@@ -177,13 +189,19 @@ BEGIN
         v_data := (v_parsed #>> '{}')::jsonb;
       EXCEPTION
         WHEN others THEN
-          RETURN jsonb_build_object('ok', false, 'reason', 'invoice_data_invalid');
+          INSERT INTO public.service_invoice_stripe_payments (invoice_id, session_id, amount, outcome)
+          VALUES (p_invoice_id, v_session, GREATEST(ROUND(COALESCE(p_amount, 0), 2), 0), 'invoice_data_invalid');
+          RETURN jsonb_build_object('ok', false, 'reason', 'invoice_data_invalid', 'notify', true, 'invoice_id', p_invoice_id);
       END;
     ELSE
       v_data := v_parsed;
     END IF;
-    IF jsonb_typeof(v_data) IS DISTINCT FROM 'object' THEN
-      RETURN jsonb_build_object('ok', false, 'reason', 'invoice_data_invalid');
+    IF jsonb_typeof(v_data) = 'null' THEN
+      v_data := '{}'::jsonb;
+    ELSIF jsonb_typeof(v_data) IS DISTINCT FROM 'object' THEN
+      INSERT INTO public.service_invoice_stripe_payments (invoice_id, session_id, amount, outcome)
+      VALUES (p_invoice_id, v_session, GREATEST(ROUND(COALESCE(p_amount, 0), 2), 0), 'invoice_data_invalid');
+      RETURN jsonb_build_object('ok', false, 'reason', 'invoice_data_invalid', 'notify', true, 'invoice_id', p_invoice_id);
     END IF;
   END IF;
 

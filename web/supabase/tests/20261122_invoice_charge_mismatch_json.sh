@@ -64,11 +64,19 @@ OVERAMT=$($P -At -c "SELECT amount_paid FROM public.service_invoices WHERE id = 
 OVERLINE=$($P -At -c "SELECT (invoice_data #>> '{}')::jsonb -> 'line_items' -> 0 ->> 'description' FROM public.service_invoices WHERE id = 265532")
 BAD=$($P -At -c "SELECT public.apply_service_invoice_stripe_payment(265533, 'cs_test_json_bad', 10, 'usd', '{}'::jsonb)->>'reason'")
 BADSTATE=$($P -At -c "SELECT amount_paid::text || ':' || invoice_data::text FROM public.service_invoices WHERE id = 265533")
+BADLEDGER=$($P -At -c "SELECT outcome FROM public.service_invoice_stripe_payments WHERE session_id = 'cs_test_json_bad'")
+BADREPLAY=$($P -At -c "SELECT (public.apply_service_invoice_stripe_payment(265533, 'cs_test_json_bad', 10, 'usd', '{}'::jsonb)->>'notify') || ':' || (SELECT count(*) FROM public.service_invoice_stripe_payments WHERE session_id = 'cs_test_json_bad')")
+$P -c "INSERT INTO public.service_invoices (id, organization_id, status, total, amount_paid, invoice_data) VALUES (265535, 2655, 'sent', 15, 0, 'null'::jsonb)" >/dev/null
+NULLPAY=$($P -At -c "SELECT public.apply_service_invoice_stripe_payment(265535, 'cs_test_json_null', 15, 'usd', '{}'::jsonb)->>'claimed'")
+NULLAMT=$($P -At -c "SELECT amount_paid FROM public.service_invoices WHERE id = 265535")
 
 check "json-string new payment credits" "$NEW $NEWLINE" "true New"
 check "json-string replay keeps amount and line items" "$REPLAY $REPLAYAMT $REPLAYLINE" "possibly_already_credited 40.00 Replay"
 check "json-string overpayment keeps amount and line items" "$OVER $OVERAMT $OVERLINE" "overpaid_not_credited 0.00 Over"
 check "invalid invoice_data is refused unchanged" "$BAD $BADSTATE" 'invoice_data_invalid 0.00:["bad"]'
+check "invalid invoice_data is recorded for review" "$BADLEDGER" "invoice_data_invalid"
+check "invalid invoice_data replay stays one review row" "$BADREPLAY" "false:1"
+check "json null invoice_data credits as empty data" "$NULLPAY $NULLAMT" "true 15.00"
 
 for rb in \
   20261122_001002_invoice_charge_mismatch_rollback.sql \

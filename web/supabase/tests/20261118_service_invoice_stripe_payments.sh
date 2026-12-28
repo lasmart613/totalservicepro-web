@@ -216,10 +216,18 @@ JSONREPLAYAMT=$($P -At -c "SELECT amount_paid FROM public.service_invoices WHERE
 JSONREPLAYLINE=$($P -At -c "SELECT (invoice_data #>> '{}')::jsonb -> 'line_items' -> 0 ->> 'description' FROM public.service_invoices WHERE id = 265528")
 BAD=$($P -At -c "SELECT public.apply_service_invoice_stripe_payment(265529, 'cs_test_bad', 50, 'usd', '{}'::jsonb)->>'reason'")
 BADSTATE=$($P -At -c "SELECT amount_paid::text || ':' || invoice_data::text FROM public.service_invoices WHERE id = 265529")
+BADLEDGER=$($P -At -c "SELECT outcome FROM public.service_invoice_stripe_payments WHERE session_id = 'cs_test_bad'")
+BADREPLAY=$($P -At -c "SELECT public.apply_service_invoice_stripe_payment(265529, 'cs_test_bad', 50, 'usd', '{}'::jsonb)->>'notify'")
+$P -c "INSERT INTO public.service_invoices (id, organization_id, status, total, amount_paid, invoice_data) VALUES (265534, 2655, 'sent', 25, 0, 'null'::jsonb)" >/dev/null
+NULLPAY=$($P -At -c "SELECT public.apply_service_invoice_stripe_payment(265534, 'cs_test_json_null', 25, 'usd', '{}'::jsonb)->>'claimed'")
+NULLAMT=$($P -At -c "SELECT amount_paid FROM public.service_invoices WHERE id = 265534")
 check "json-string invoice credits and keeps line items" "$JSONPAY" "true"
 check "json-string credit keeps the line item" "$(printf '%s' "$JSONLINE" | grep -c '"description": "Json"\|"description":"Json"')" "1"
 check "json-string replay is not credited again" "$JSONREPLAY $JSONREPLAYAMT $JSONREPLAYLINE" "possibly_already_credited 40.00 Replay"
 check "array invoice_data is refused and left unchanged" "$BAD $BADSTATE" 'invoice_data_invalid 0.00:["not", "an", "object"]'
+check "array invoice_data is recorded for review" "$BADLEDGER" "invoice_data_invalid"
+check "array invoice_data replay does not notify again" "$BADREPLAY" "false"
+check "json null invoice_data credits as empty data" "$NULLPAY $NULLAMT" "true 25.00"
 
 # Flip to a signed-in uid. The guard installed above now rejects client edits.
 $P <<'SQL' >/dev/null

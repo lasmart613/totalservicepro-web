@@ -54,7 +54,15 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
   let reads = 0;
   const payments = new Map<
     string,
-    { invoiceId: string; outcome: 'credited' | 'overpaid_not_credited' | 'possibly_already_credited' | 'charge_mismatch' }
+    {
+      invoiceId: string;
+      outcome:
+        | 'credited'
+        | 'overpaid_not_credited'
+        | 'possibly_already_credited'
+        | 'charge_mismatch'
+        | 'invoice_data_invalid';
+    }
   >();
   const messages: string[] = [];
   const writer = {
@@ -86,6 +94,12 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
         if (owner.invoiceId !== invoiceId) {
           return Promise.resolve({ data: { ok: false, reason: 'invoice_mismatch' }, error: null });
         }
+        if (owner.outcome === 'invoice_data_invalid' || owner.outcome === 'charge_mismatch') {
+          return Promise.resolve({
+            data: { ok: false, reason: owner.outcome, notify: false },
+            error: null,
+          });
+        }
         if (owner.outcome === 'overpaid_not_credited' || owner.outcome === 'possibly_already_credited') {
           return Promise.resolve({
             data: {
@@ -110,6 +124,7 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
           ? (() => {
               try {
                 const parsed = JSON.parse(row.invoice_data);
+                if (parsed == null) return {};
                 return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
               } catch {
                 return null;
@@ -121,7 +136,11 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
               ? row.invoice_data
               : null;
       if (!decoded) {
-        return Promise.resolve({ data: { ok: false, reason: 'invoice_data_invalid' }, error: null });
+        payments.set(sessionId, { invoiceId, outcome: 'invoice_data_invalid' });
+        return Promise.resolve({
+          data: { ok: false, reason: 'invoice_data_invalid', notify: true },
+          error: null,
+        });
       }
       row.invoice_data = decoded;
       const legacyState = checkoutSessionCreditState(row as never, sessionId);
@@ -269,7 +288,8 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
               outcome === 'credited' ||
               outcome === 'overpaid_not_credited' ||
               outcome === 'possibly_already_credited' ||
-              outcome === 'charge_mismatch'
+              outcome === 'charge_mismatch' ||
+              outcome === 'invoice_data_invalid'
             ) {
               payments.set(String(next.session_id), {
                 invoiceId: String(next.invoice_id),
@@ -354,6 +374,9 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
     },
     get reads() {
       return reads;
+    },
+    paymentOutcome(sessionId: string) {
+      return payments.get(sessionId)?.outcome ?? null;
     },
   };
 }
@@ -1827,15 +1850,101 @@ test('an overpayment on a legacy JSON-string invoice keeps the stored line items
 
 test('invalid invoice_data is refused without crediting or replacing the stored value', async () => {
   const db = memoryInvoice(openInvoice({ invoice_data: ['not', 'an', 'object'] }));
+  const session = paidSession('cs_test_bad_data', '44', 10000);
   const result = await applyInvoiceCheckoutSession({
     writer: db.writer as never,
-    session: paidSession('cs_test_bad_data', '44', 10000),
+    session,
   });
   assert.equal(result.ok, false);
-  if (!result.ok) assert.equal(result.reason, 'invoice_data_invalid');
+  if (!result.ok) {
+    assert.equal(result.reason, 'invoice_data_invalid');
+    assert.equal(result.retry, false);
+  }
   assert.equal(db.row.amount_paid, 0);
   assert.deepEqual(db.row.invoice_data, ['not', 'an', 'object']);
   assert.equal(db.creditWrites, 0);
+  assert.equal(db.paymentOutcome('cs_test_bad_data'), 'invoice_data_invalid');
+  assert.equal(db.notes, 1);
+  assert.match(db.messages[0] || '', /stored invoice data could not be read/);
+  assert.equal(invoiceCheckoutWebhookResult('invoice_data_invalid')?.body.review, 'invoice_data_invalid');
+  assert.equal(invoiceCheckoutWebhookResult('invoice_data_invalid')?.body.ignored, undefined);
+  const replay = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  assert.equal(replay.ok, false);
+  if (!replay.ok) assert.equal(replay.reason, 'invoice_data_invalid');
+  assert.equal(db.notes, 1);
+  assert.equal(db.row.amount_paid, 0);
+  assert.deepEqual(db.row.invoice_data, ['not', 'an', 'object']);
+});
+
+test('a failed review insert for invalid invoice_data is retryable and does not notify', async () => {
+  const db = memoryInvoice(openInvoice({ invoice_data: ['not', 'an', 'object'] }), { failPaymentInserts: 1 });
+  const session = paidSession('cs_test_bad_retry', '44', 10000);
+  const first = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  assert.equal(first.ok, false);
+  if (!first.ok) {
+    assert.equal(first.retry, true);
+    assert.equal(invoiceCheckoutWebhookResult(first.reason)?.status, 500);
+  }
+  assert.equal(db.notes, 0);
+  assert.equal(db.paymentOutcome('cs_test_bad_retry'), null);
+  assert.deepEqual(db.row.invoice_data, ['not', 'an', 'object']);
+  assert.equal(db.row.amount_paid, 0);
+  const second = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  assert.equal(second.ok, false);
+  if (!second.ok) assert.equal(second.reason, 'invoice_data_invalid');
+  assert.equal(db.notes, 1);
+  assert.equal(db.paymentOutcome('cs_test_bad_retry'), 'invoice_data_invalid');
+  assert.deepEqual(db.row.invoice_data, ['not', 'an', 'object']);
+});
+
+test('stored JSON null is treated as empty invoice data and can be credited', async () => {
+  const db = memoryInvoice(openInvoice({ invoice_data: null }));
+  const result = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession('cs_test_json_null', '44', 10000),
+  });
+  assert.equal(result.ok, true);
+  assert.equal(db.row.amount_paid, 100);
+  const encoded = memoryInvoice(openInvoice({ invoice_data: 'null' }));
+  const encodedResult = await applyInvoiceCheckoutSession({
+    writer: encoded.writer as never,
+    session: paidSession('cs_test_json_null_text', '44', 10000),
+  });
+  assert.equal(encodedResult.ok, true);
+  assert.equal(encoded.row.amount_paid, 100);
+});
+
+test('confirm records invalid invoice_data for review and retries when that record fails', async () => {
+  const db = memoryInvoice(openInvoice({ invoice_data: ['bad'] }));
+  const session = paidSession('cs_test_confirm_bad', '44', 10000);
+  const first = await runConfirmInvoice('cs_test_confirm_bad', {
+    serviceRole: true,
+    writer: db.writer as never,
+    retrieve: async () => session,
+  });
+  assert.equal(first.status, 409);
+  assert.equal(db.paymentOutcome('cs_test_confirm_bad'), 'invoice_data_invalid');
+  assert.equal(db.notes, 1);
+  assert.equal(db.row.amount_paid, 0);
+  assert.deepEqual(db.row.invoice_data, ['bad']);
+  const second = await runConfirmInvoice('cs_test_confirm_bad', {
+    serviceRole: true,
+    writer: db.writer as never,
+    retrieve: async () => session,
+  });
+  assert.equal(second.status, 409);
+  assert.equal(db.notes, 1);
+
+  const failing = memoryInvoice(openInvoice({ invoice_data: ['bad'] }), { failPaymentInserts: 1 });
+  const failed = await runConfirmInvoice('cs_test_confirm_fail', {
+    serviceRole: true,
+    writer: failing.writer as never,
+    retrieve: async () => paidSession('cs_test_confirm_fail', '44', 10000),
+  });
+  assert.equal(failed.status, 500);
+  assert.equal(failing.notes, 0);
+  assert.equal(failing.paymentOutcome('cs_test_confirm_fail'), null);
+  assert.deepEqual(failing.row.invoice_data, ['bad']);
 });
 
 test('a currency mismatch on a legacy JSON-string invoice keeps the stored line items', async () => {

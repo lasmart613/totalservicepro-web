@@ -35,6 +35,7 @@ test('001000 claims a Checkout session in one function and locks the table to th
   assert.match(sql, /stripe_session_id = v_session/);
   assert.match(sql, /invoice_data = CASE WHEN v_was_string/);
   assert.match(sql, /invoice_data_invalid/);
+  assert.match(sql, /jsonb_typeof\(v_data\) = 'null'/);
   assert.match(sql, /v_parsed #>> '\{\}'/);
   assert.match(sql, /WHEN unique_violation THEN/);
   assert.match(sql, /REVOKE ALL ON FUNCTION public\.apply_service_invoice_stripe_payment/);
