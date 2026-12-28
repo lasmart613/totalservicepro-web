@@ -66,6 +66,34 @@ export function callerRoleOnEstimate(
   return null;
 }
 
+/**
+ * Shop access requires a current membership in the estimate's shop org.
+ * Clinic access is a current membership in the customer org, or the
+ * estimate's customer email. A stale profile organization_id is not used.
+ * created_by alone is not shop access.
+ */
+export function callerRoleOnEstimateForMembership(
+  estimate: {
+    organization_id?: unknown;
+    customer_organization_id?: unknown;
+    estimate_data?: unknown;
+  } | null | undefined,
+  opts: {
+    membershipOrgIds?: Array<string | number | null | undefined>;
+    email?: string | null;
+  }
+): 'shop' | 'customer' | null {
+  const membershipOrgIds = opts.membershipOrgIds || [];
+  const shopOrg = shopOrgIdFromEstimate(estimate);
+  if (shopOrg != null && membershipOrgIds.some((id) => sameOrgId(id, shopOrg))) return 'shop';
+  const customerOrg = customerOrgIdFromEstimate(estimate);
+  if (customerOrg != null && membershipOrgIds.some((id) => sameOrgId(id, customerOrg))) {
+    return 'customer';
+  }
+  if (isEstimateCustomer(estimate, { email: opts.email })) return 'customer';
+  return null;
+}
+
 export function approvedTicketRefFromEstimate(estimate: any): {
   id: string | number | null;
   number: string | null;

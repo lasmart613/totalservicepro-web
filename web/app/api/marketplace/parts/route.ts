@@ -61,7 +61,8 @@ function publicize(
   // No Stripe ids; serial only for the seller org's members; details sanitized.
   const safe = stripPrivatePartFields(
     row as MarketplaceListingLike & Record<string, unknown>,
-    viewerSeesPartSerial(row, caller)
+    viewerSeesPartSerial(row, caller),
+    canManage
   );
   return {
     ...safe,

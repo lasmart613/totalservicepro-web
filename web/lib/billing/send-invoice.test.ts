@@ -43,7 +43,18 @@ function invoiceRow() {
   };
 }
 
+function withCurrentMemberships(tables: Record<string, Record<string, unknown>[]>) {
+  if (tables.organization_memberships) return tables;
+  return {
+    ...tables,
+    organization_memberships: (tables.user_profiles || [])
+      .filter((row) => row.id && row.organization_id != null)
+      .map((row) => ({ user_id: row.id, organization_id: row.organization_id })),
+  };
+}
+
 function memoryClient(tables: Record<string, Record<string, unknown>[]>) {
+  const data = withCurrentMemberships(tables);
   const updates: { table: string; patch: Record<string, unknown> }[] = [];
   const client = {
     updates,
@@ -58,7 +69,7 @@ function memoryClient(tables: Record<string, Record<string, unknown>[]>) {
           return api;
         },
         maybeSingle: async () => {
-          const found = (tables[table] || []).find((row) =>
+          const found = (data[table] || []).find((row) =>
             filters.every((f) => row[f.col] != null && String(row[f.col]) === String(f.val))
           );
           return { data: found || null, error: null };
@@ -102,7 +113,7 @@ function checkoutSpy() {
     calls.push(input);
     return {
       ok: true as const,
-      url: 'https://pay.example/session-1',
+      url: 'https://checkout.stripe.com/c/pay/cs_test_session',
       sessionId: `session-${calls.length}`,
       livemode: null,
     };
@@ -262,7 +273,7 @@ describe('send invoice', { concurrency: false }, () => {
       }
       return {
         ok: true as const,
-        url: 'https://pay.example/session-1',
+        url: 'https://checkout.stripe.com/c/pay/cs_test_session',
         sessionId: 'session-1',
         livemode: null,
       };

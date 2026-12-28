@@ -19,6 +19,7 @@ export {
   APPROVE_MARKETPLACE_STATUSES,
   approvedTicketRefFromEstimate,
   callerRoleOnEstimate,
+  callerRoleOnEstimateForMembership,
   customerOrgIdFromEstimate,
   estimateCustomerEmail,
   isEstimateCustomer,

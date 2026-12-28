@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { loadBillingCaller } from '@/lib/billing/billing-caller';
 import {
   approvedTicketRefFromEstimate,
-  callerRoleOnEstimate,
+  callerRoleOnEstimateForMembership,
   customerOrgIdFromEstimate,
 } from '@/lib/billing/approve-estimate';
 import {
@@ -17,8 +17,15 @@ import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { loadOrgMoneyPrefs } from '@/lib/org-money';
 import { resolveNumberingTimeZone } from '@/lib/org-timezone';
 import type { OrgMoneyPrefs } from '@/lib/money-format';
+import { listCurrentMembershipOrgIds } from '@/lib/org-current-membership';
 
 export const dynamic = 'force-dynamic';
+
+type EstimateIdDeps = {
+  userClient?: SupabaseClient;
+  adminClient?: SupabaseClient | null;
+  user?: { id: string; email?: string | null };
+};
 
 function parseEstimateId(raw: string): string | number | null {
   const id = String(raw || '').trim();
@@ -44,22 +51,13 @@ async function loadEstimate(
   return null;
 }
 
-async function callerContext(req: NextRequest) {
+async function callerContext(req: NextRequest, deps: EstimateIdDeps) {
+  if (deps.userClient && deps.user) {
+    return { user: deps.user, supabase: deps.userClient };
+  }
   const auth = await loadBillingCaller(req);
   if ('error' in auth) return auth;
-  const { user, supabase } = auth;
-  let orgId: string | number | null = null;
-  try {
-    const { data: prof } = await supabase
-      .from('user_profiles')
-      .select('organization_id')
-      .eq('id', user.id)
-      .maybeSingle();
-    orgId = prof?.organization_id ?? null;
-  } catch {
-    /* ignore */
-  }
-  return { user, supabase, orgId };
+  return { user: auth.user, supabase: auth.supabase };
 }
 
 function viewerPayload(
@@ -84,13 +82,27 @@ function viewerPayload(
   };
 }
 
+async function resolveAdmin(deps: EstimateIdDeps): Promise<SupabaseClient | null> {
+  if (deps.adminClient !== undefined) return deps.adminClient;
+  if (!hasServiceRole()) return null;
+  return getSupabaseAdmin();
+}
+
 /**
  * GET /api/billing/estimates/:id
- * Signed-in shop or clinic customer can read the estimate.
+ * Signed-in shop member or clinic customer can read the estimate.
  */
 export async function GET(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> | { id: string } }
+) {
+  return runEstimateGet(req, ctx);
+}
+
+export async function runEstimateGet(
+  req: NextRequest,
+  ctx: { params: Promise<{ id: string }> | { id: string } },
+  deps: EstimateIdDeps = {}
 ) {
   try {
     const raw = await Promise.resolve(ctx.params);
@@ -99,20 +111,24 @@ export async function GET(
       return NextResponse.json({ error: 'Invalid estimate' }, { status: 400 });
     }
 
-    const ctxAuth = await callerContext(req);
+    const ctxAuth = await callerContext(req, deps);
     if ('error' in ctxAuth) return ctxAuth.error;
 
-    if (!hasServiceRole()) {
+    const admin = await resolveAdmin(deps);
+    if (!admin) {
       return NextResponse.json({ error: 'This page is temporarily unavailable.' }, { status: 503 });
     }
 
-    const admin = getSupabaseAdmin();
+    const memberships = await listCurrentMembershipOrgIds(ctxAuth.supabase, ctxAuth.user.id);
+    if (!memberships.ok) {
+      return NextResponse.json({ error: memberships.error }, { status: memberships.status });
+    }
+
     const est = await loadEstimate(admin, estimateId);
     if (!est) return NextResponse.json({ error: 'Estimate not found' }, { status: 404 });
 
-    const role = callerRoleOnEstimate(est, {
-      orgId: ctxAuth.orgId,
-      userId: ctxAuth.user.id,
+    const role = callerRoleOnEstimateForMembership(est, {
+      membershipOrgIds: memberships.orgIds,
       email: ctxAuth.user.email,
     });
     if (!role) {
@@ -141,6 +157,14 @@ export async function POST(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> | { id: string } }
 ) {
+  return runEstimatePost(req, ctx);
+}
+
+export async function runEstimatePost(
+  req: NextRequest,
+  ctx: { params: Promise<{ id: string }> | { id: string } },
+  deps: EstimateIdDeps = {}
+) {
   try {
     const raw = await Promise.resolve(ctx.params);
     const estimateId = parseEstimateId(raw?.id);
@@ -148,10 +172,11 @@ export async function POST(
       return NextResponse.json({ error: 'Invalid estimate' }, { status: 400 });
     }
 
-    const ctxAuth = await callerContext(req);
+    const ctxAuth = await callerContext(req, deps);
     if ('error' in ctxAuth) return ctxAuth.error;
 
-    if (!hasServiceRole()) {
+    const admin = await resolveAdmin(deps);
+    if (!admin) {
       return NextResponse.json({ error: 'This page is temporarily unavailable.' }, { status: 503 });
     }
 
@@ -161,13 +186,16 @@ export async function POST(
       return NextResponse.json({ error: 'Unknown action' }, { status: 400 });
     }
 
-    const admin = getSupabaseAdmin();
+    const memberships = await listCurrentMembershipOrgIds(ctxAuth.supabase, ctxAuth.user.id);
+    if (!memberships.ok) {
+      return NextResponse.json({ error: memberships.error }, { status: memberships.status });
+    }
+
     const est = await loadEstimate(admin, estimateId);
     if (!est) return NextResponse.json({ error: 'Estimate not found' }, { status: 404 });
 
-    const role = callerRoleOnEstimate(est, {
-      orgId: ctxAuth.orgId,
-      userId: ctxAuth.user.id,
+    const role = callerRoleOnEstimateForMembership(est, {
+      membershipOrgIds: memberships.orgIds,
       email: ctxAuth.user.email,
     });
     if (action === 'approved' && role !== 'customer') {

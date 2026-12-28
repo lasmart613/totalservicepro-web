@@ -17,7 +17,18 @@ const profile = {
 
 type Row = Record<string, unknown>;
 
+function withCurrentMemberships(tables: Record<string, Row[]>) {
+  if (tables.organization_memberships) return tables;
+  return {
+    ...tables,
+    organization_memberships: (tables.user_profiles || [])
+      .filter((row) => row.id && row.organization_id != null)
+      .map((row) => ({ user_id: row.id, organization_id: row.organization_id })),
+  };
+}
+
 function memoryClient(tables: Record<string, Row[]>) {
+  const data = withCurrentMemberships(tables);
   const calls: { table: string; cols: string }[] = [];
   const client = {
     calls,
@@ -35,7 +46,7 @@ function memoryClient(tables: Record<string, Row[]>) {
         },
         maybeSingle: async () => {
           calls.push({ table, cols });
-          const found = (tables[table] || []).find((row) =>
+          const found = (data[table] || []).find((row) =>
             filters.every((filter) => row[filter.col] != null && String(row[filter.col]) === String(filter.val))
           );
           return { data: found || null, error: null };

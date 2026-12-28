@@ -25,6 +25,30 @@ export type AppliedInvoicePayment = {
   alreadyApplied: boolean;
 };
 
+/**
+ * Live `notifications_type_check` allowlist. `invoice_paid` is not in this list,
+ * so shop payment notices use `general` and keep the invoice link.
+ */
+export const LIVE_NOTIFICATION_TYPES = [
+  'thread_reply',
+  'post_reply',
+  'answer_accepted',
+  'mention',
+  'reaction',
+  'ticket_assigned',
+  'ticket_updated',
+  'ticket_scheduled',
+  'listing_offer',
+  'offer_accepted',
+  'offer_declined',
+  'bid_accepted',
+  'bid_declined',
+  'general',
+  'system',
+] as const;
+
+export const INVOICE_PAYMENT_NOTIFICATION_TYPE = 'general' as const;
+
 function meta(session: StripeObject): Record<string, string> {
   const m = session.metadata;
   if (!m || typeof m !== 'object') return {};
@@ -35,31 +59,67 @@ function meta(session: StripeObject): Record<string, string> {
   return out;
 }
 
+export type InvoiceCheckoutApplyResult =
+  | { ok: true; applied: AppliedInvoicePayment }
+  | { ok: false; reason: string; retry: boolean };
+
+export type InvoiceCheckoutWebhookDecision =
+  | { action: 'applied' }
+  | { action: 'not_invoice' }
+  | { action: 'void' }
+  | { action: 'retry' }
+  | { action: 'ignore' };
+
+/**
+ * Invoice Checkout sessions stay on the invoice path. They never fall through
+ * to the subscription upgrader. Retryable write/load failures ask Stripe to
+ * retry. Permanent invoice refusals are acknowledged without applying a plan.
+ */
+export function invoiceCheckoutWebhookDecision(
+  result: InvoiceCheckoutApplyResult
+): InvoiceCheckoutWebhookDecision {
+  if (result.ok) return { action: 'applied' };
+  if (result.reason === 'not_invoice_checkout') return { action: 'not_invoice' };
+  if (result.reason === 'invoice_void') return { action: 'void' };
+  if (result.retry) return { action: 'retry' };
+  return { action: 'ignore' };
+}
+
 export async function applyInvoiceCheckoutSession(input: {
   writer: SupabaseClient;
   session: StripeObject;
-}): Promise<{ ok: true; applied: AppliedInvoicePayment } | { ok: false; reason: string }> {
+}): Promise<InvoiceCheckoutApplyResult> {
   const session = input.session;
-  if (!checkoutLooksLikeInvoicePay(session)) return { ok: false, reason: 'not_invoice_checkout' };
-  if (String(session.status || '') !== 'complete') return { ok: false, reason: 'not_complete' };
+  if (!checkoutLooksLikeInvoicePay(session)) {
+    return { ok: false, reason: 'not_invoice_checkout', retry: false };
+  }
+  if (String(session.status || '') !== 'complete') return { ok: false, reason: 'not_complete', retry: false };
   const pay = String(session.payment_status || '');
-  if (pay && pay !== 'paid' && pay !== 'no_payment_required') return { ok: false, reason: 'not_paid' };
+  if (pay && pay !== 'paid' && pay !== 'no_payment_required') {
+    return { ok: false, reason: 'not_paid', retry: false };
+  }
 
   const m = meta(session);
   const invoiceId = String(m.invoice_id || '').trim();
-  if (!invoiceId) return { ok: false, reason: 'missing_invoice_id' };
+  if (!invoiceId) return { ok: false, reason: 'missing_invoice_id', retry: false };
 
   const sessionId = String(session.id || '').trim();
   const amountCents = Number(session.amount_total);
-  if (!Number.isFinite(amountCents) || amountCents < 50) return { ok: false, reason: 'bad_amount' };
+  if (!Number.isFinite(amountCents) || amountCents < 50) return { ok: false, reason: 'bad_amount', retry: false };
 
   const { data: inv, error } = await input.writer
     .from('service_invoices')
     .select('*')
     .eq('id', invoiceId)
     .maybeSingle();
-  if (error) return { ok: false, reason: error.message || 'load_failed' };
-  if (!inv) return { ok: false, reason: 'invoice_not_found' };
+  if (error) return { ok: false, reason: error.message || 'load_failed', retry: true };
+  if (!inv) {
+    console.warn('[billing/invoice-payment] paid checkout session has no invoice row', {
+      invoiceId,
+      sessionId: sessionId || null,
+    });
+    return { ok: false, reason: 'invoice_not_found', retry: false };
+  }
 
   const row = inv as InvoicePaymentRow;
   if (isVoidInvoiceStatus(row.status)) {
@@ -68,7 +128,7 @@ export async function applyInvoiceCheckoutSession(input: {
       amount: amountCents / 100,
     });
     await input.writer.from('service_invoices').update({ invoice_data: flagged }).eq('id', invoiceId);
-    return { ok: false, reason: 'invoice_void' };
+    return { ok: false, reason: 'invoice_void', retry: false };
   }
   if (sessionId && alreadyAppliedSession(row, sessionId)) {
     return {
@@ -91,7 +151,7 @@ export async function applyInvoiceCheckoutSession(input: {
   Object.assign(patch.invoice_data, invoicePayoutRecord(m));
 
   const claim = await claimInvoicePayment(input.writer, invoiceId, patch, sessionId);
-  if (!claim.ok) return { ok: false, reason: claim.reason };
+  if (!claim.ok) return { ok: false, reason: claim.reason, retry: true };
   if (!claim.claimed) {
     return {
       ok: true,
@@ -202,7 +262,7 @@ export async function notifyShopOfPayment(
     try {
       let row: Record<string, unknown> = {
         user_id: userId,
-        type: 'invoice_paid',
+        type: INVOICE_PAYMENT_NOTIFICATION_TYPE,
         message,
         is_read: false,
         link,
