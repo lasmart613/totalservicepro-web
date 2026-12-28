@@ -56,7 +56,9 @@ import {
 import {
   applyInvoiceStatusGuard,
   invoiceDraftLockedHint,
+  INVOICE_PAYMENT_NOT_SAVED,
   invoicePaymentBlocksStatusChange,
+  invoicePaymentWriteRejected,
   invoiceStatusBlocksDraftDowngrade,
   resolveInvoiceSaveStatus,
 } from '@/lib/billing/invoice-status-guard';
@@ -849,6 +851,10 @@ export default function InvoiceFormClient() {
         previousInvoiceData,
         storedPayment
       );
+      if (invoicePaymentWriteRejected(guarded.payload, storedPayment ?? { status })) {
+        toast.error(t(INVOICE_PAYMENT_NOT_SAVED));
+        return existingId;
+      }
       const signature = JSON.stringify(guarded.payload);
       if (payloadSignatureRef.current != null && payloadSignatureRef.current === signature) {
         formTouchedRef.current = false;

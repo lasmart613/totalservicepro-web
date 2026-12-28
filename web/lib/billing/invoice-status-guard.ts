@@ -145,45 +145,74 @@ export function invoicePaymentBlocksStatusChange(existingStatus: unknown, reques
   return false;
 }
 
+export const INVOICE_PAYMENT_NOT_SAVED =
+  'Recorded payments stay on this invoice. The payment change was not saved.';
+
+function invoiceDataDeposit(value: unknown): number | null {
+  const data = parseJsonField(value);
+  if (!Object.prototype.hasOwnProperty.call(data, 'deposit')) return null;
+  const n = Number(data.deposit);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+
 /**
- * Keep recorded payments on the save body. A paid invoice cannot move back to
- * sent or partial. amount_paid cannot fall. paid_at stays once it is set.
- * Legitimate increases (partial → paid, a larger recorded amount) still write.
+ * True when this save asks to clear or reduce a recorded payment, move a paid
+ * invoice backward, or drop invoice_data.deposit below amount_paid.
+ * Legitimate increases still return false.
+ */
+export function invoicePaymentWriteRejected(
+  payload: Record<string, unknown>,
+  stored: StoredInvoicePayment | null | undefined
+): boolean {
+  if (!stored) return false;
+  const existingStatus = normalizeInvoiceStatus(stored.status);
+  const requestedStatus = normalizeInvoiceStatus(
+    Object.prototype.hasOwnProperty.call(payload, 'status') ? payload.status : existingStatus
+  );
+  const storedPaid = moneyAmount(stored.amount_paid);
+  const storedPaidAt = stored.paid_at == null || stored.paid_at === '' ? null : stored.paid_at;
+
+  if (invoicePaymentBlocksStatusChange(existingStatus, requestedStatus)) return true;
+  if (storedPaid > 0 && 'amount_paid' in payload && moneyAmount(payload.amount_paid) + 0.004 < storedPaid) {
+    return true;
+  }
+  if (
+    PAID_STATUSES.has(existingStatus) &&
+    storedPaidAt != null &&
+    requestedStatus === 'paid' &&
+    'paid_at' in payload &&
+    (payload.paid_at == null || payload.paid_at === '')
+  ) {
+    return true;
+  }
+  const deposit = 'invoice_data' in payload ? invoiceDataDeposit(payload.invoice_data) : null;
+  if (storedPaid > 0 && deposit != null && deposit + 0.004 < storedPaid && moneyAmount(payload.amount_paid) <= storedPaid + 0.004) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Keep a legitimate payment increase. Do not rewrite a refused payment change
+ * into a successful save. Callers must reject the write when
+ * invoicePaymentWriteRejected is true.
  */
 export function protectRecordedInvoicePayment(
   payload: Record<string, unknown>,
   stored: StoredInvoicePayment | null | undefined
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { ...payload };
-  if (!stored) return body;
-  const existingStatus = normalizeInvoiceStatus(stored.status);
-  const requestedStatus = normalizeInvoiceStatus(body.status ?? existingStatus);
+  if (!stored || invoicePaymentWriteRejected(body, stored)) return body;
   const storedPaid = moneyAmount(stored.amount_paid);
-  const storedPaidAt = stored.paid_at == null || stored.paid_at === '' ? null : stored.paid_at;
-
-  if (invoicePaymentBlocksStatusChange(existingStatus, requestedStatus)) {
-    delete body.status;
+  const nextPaid = 'amount_paid' in body ? moneyAmount(body.amount_paid) : storedPaid;
+  if (nextPaid > storedPaid + 0.004 && 'invoice_data' in body) {
+    const data = { ...parseJsonField(body.invoice_data) };
+    const deposit = invoiceDataDeposit(data);
+    if (deposit == null || deposit + 0.004 < nextPaid) {
+      data.deposit = nextPaid;
+      body.invoice_data = data;
+    }
   }
-
-  if (storedPaid > 0 && 'amount_paid' in body && moneyAmount(body.amount_paid) + 0.004 < storedPaid) {
-    body.amount_paid = storedPaid;
-  }
-
-  if (storedPaidAt != null && (body.paid_at == null || body.paid_at === '')) {
-    body.paid_at = storedPaidAt;
-  } else if (PAID_STATUSES.has(existingStatus) && storedPaidAt != null && 'paid_at' in body) {
-    body.paid_at = storedPaidAt;
-  }
-
-  if (
-    (PAID_STATUSES.has(existingStatus) || PARTIAL_STATUSES.has(existingStatus) || storedPaid > 0) &&
-    stored.payment_method != null &&
-    stored.payment_method !== '' &&
-    (body.payment_method == null || body.payment_method === '')
-  ) {
-    body.payment_method = stored.payment_method;
-  }
-
   return body;
 }
 

@@ -7,6 +7,7 @@ import {
   applyInvoiceStatusGuard,
   invoiceDraftLockedHint,
   invoicePaymentBlocksStatusChange,
+  invoicePaymentWriteRejected,
   invoiceStatusBlocksDraftDowngrade,
   preserveInvoiceDeliveryFields,
   protectRecordedInvoicePayment,
@@ -181,32 +182,53 @@ test('paid invoices cannot move backward and recorded payments cannot shrink', (
   assert.equal(invoicePaymentBlocksStatusChange('partially_paid', 'paid'), false);
 
   const paidAt = '2026-11-02T12:00:00.000Z';
-  const kept = applyInvoiceStatusGuard(
-    { status: 'sent', amount_paid: 0, paid_at: null, description: 'notes stay' },
-    'paid',
-    'sent',
-    undefined,
-    { status: 'paid', amount_paid: 120, paid_at: paidAt, payment_method: 'Stripe' }
-  );
+  const refused = {
+    status: 'sent',
+    amount_paid: 0,
+    paid_at: null,
+    description: 'notes stay',
+    invoice_data: { deposit: 0 },
+  };
+  const stored = { status: 'paid', amount_paid: 120, paid_at: paidAt, payment_method: 'Stripe' };
+  assert.equal(invoicePaymentWriteRejected(refused, stored), true);
+  const kept = applyInvoiceStatusGuard(refused, 'paid', 'sent', undefined, stored);
   assert.equal(kept.downgradeBlocked, true);
-  assert.equal(kept.status, 'paid');
-  assert.equal(Object.prototype.hasOwnProperty.call(kept.payload, 'status'), false);
-  assert.equal(kept.payload.amount_paid, 120);
-  assert.equal(kept.payload.paid_at, paidAt);
-  assert.equal(kept.payload.description, 'notes stay');
+  assert.equal(invoicePaymentWriteRejected(kept.payload, stored), true);
+  assert.equal(kept.payload.amount_paid, 0);
 
+  assert.equal(
+    invoicePaymentWriteRejected(
+      { status: 'partially_paid', amount_paid: 10, invoice_data: { deposit: 10 } },
+      { status: 'partially_paid', amount_paid: 40, paid_at: null }
+    ),
+    true
+  );
+  assert.equal(
+    invoicePaymentWriteRejected(
+      { amount_paid: 40, invoice_data: { deposit: 10 } },
+      { status: 'partially_paid', amount_paid: 40, paid_at: null }
+    ),
+    true
+  );
+  assert.equal(
+    invoicePaymentWriteRejected(
+      { status: 'paid', amount_paid: 120, paid_at: paidAt, invoice_data: { deposit: 120 } },
+      { status: 'partially_paid', amount_paid: 40, paid_at: null }
+    ),
+    false
+  );
   const raised = protectRecordedInvoicePayment(
-    { status: 'paid', amount_paid: 120, paid_at: paidAt },
+    { status: 'paid', amount_paid: 120, paid_at: paidAt, invoice_data: { deposit: 40 } },
     { status: 'partially_paid', amount_paid: 40, paid_at: null, payment_method: 'Check' }
   );
-  assert.equal(raised.status, 'paid');
-  assert.equal(raised.amount_paid, 120);
-
-  const reduced = protectRecordedInvoicePayment(
-    { status: 'partially_paid', amount_paid: 10, paid_at: null },
-    { status: 'partially_paid', amount_paid: 40, paid_at: null }
+  assert.equal((raised.invoice_data as { deposit: number }).deposit, 120);
+  assert.equal(
+    invoicePaymentWriteRejected(
+      { status: 'void', void_reason: 'duplicate' },
+      { status: 'sent', amount_paid: 0, paid_at: null }
+    ),
+    false
   );
-  assert.equal(reduced.amount_paid, 40);
 });
 
 test('sent → paid and paid → void are not treated as a draft downgrade', () => {
@@ -265,13 +287,15 @@ test('invoice form disables Save Draft after send and saves edits without drafti
   assert.match(src, /invoicePaymentBlocksStatusChange/);
   assert.match(src, /loadStoredInvoicePayment/);
   assert.match(src, /Recorded payments stay on this invoice/);
+  assert.match(src, /invoicePaymentWriteRejected/);
+  assert.match(src, /INVOICE_PAYMENT_NOT_SAVED/);
   assert.doesNotMatch(src, /invoiceDraftSaveLabel/);
   const lockedButton = src.slice(src.indexOf('{draftLocked && ('), src.indexOf("{draftLocked && !voided && ("));
   assert.match(lockedButton, /disabled/);
   assert.doesNotMatch(lockedButton, /saveInvoice\('draft'\)/);
 });
 
-test('000990 migration protects recorded payments and rolls back to 000952', () => {
+test('000990 migration protects recorded payments and rolls back to 000955', () => {
   const migrationsDir = join(here, '../../supabase/migrations');
   const sql = readFileSync(
     join(migrationsDir, '20261228_000990_service_invoice_protect_recorded_payments.sql'),
@@ -281,20 +305,27 @@ test('000990 migration protects recorded payments and rolls back to 000952', () 
     join(migrationsDir, '20261228_000990_service_invoice_protect_recorded_payments_rollback.sql'),
     'utf8'
   );
-  assert.match(sql, /000990 drift: apply 000952 before 000990/);
-  assert.match(sql, /amount_paid cannot fall|old_paid > 0/);
-  assert.match(sql, /Paid invoices cannot move backward/);
+  assert.match(sql, /000990 drift: apply 000955 before 000990/);
+  assert.match(sql, /cc_emails/);
+  assert.match(sql, /recorded invoice payment cannot be reduced/);
+  assert.match(sql, /invoice deposit cannot fall below the recorded payment/);
   assert.match(sql, /partially_paid/);
   const body = sql.slice(sql.indexOf('CREATE OR REPLACE FUNCTION'));
   assert.doesNotMatch(body, /payment_url/);
   assert.doesNotMatch(body, /stripe_checkout_session_id/);
   assert.doesNotMatch(sql, /UPDATE\s+public\.service_invoices/i);
+  assert.match(rollback, /'cc_emails'/);
   assert.match(rollback, /IF new_status <> '' AND new_status <> 'draft' THEN/);
+  const live = readFileSync(join(migrationsDir, '20261111_000955_invoice_cc_emails_delivery.sql'), 'utf8');
+  assert.match(live, /'cc_emails'/);
+  assert.match(live, /SECURITY INVOKER/);
+  assert.match(live, /SET search_path = public, pg_temp/);
   const proof = readFileSync(
     join(here, '../../supabase/tests/20261228_service_invoice_protect_recorded_payments.sql'),
     'utf8'
   );
-  assert.match(proof, /PASS paid invoice stays paid/);
+  assert.match(proof, /PASS refused payment change raises and leaves the paid row/);
+  assert.match(proof, /PASS rollback restores the 000955 function/);
   assert.match(proof, /Never production/);
 });
 

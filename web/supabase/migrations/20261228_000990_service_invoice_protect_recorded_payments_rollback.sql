@@ -1,5 +1,5 @@
--- Roll 000990 back. Restores the 000952 finalized-status function body.
--- Does not rewrite invoice rows.
+-- Roll 000990 back. Restores the 000955 finalized-status function, including
+-- cc_emails. Does not rewrite invoice rows.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -27,7 +27,8 @@ DECLARE
     'delivery',
     'last_emailed_at',
     'resend_email_id',
-    'email_id'
+    'email_id',
+    'cc_emails'
   ];
   payment_keys text[] := ARRAY[
     'paid_at',
@@ -43,9 +44,11 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- A draft (or a row with no status yet) may stay a draft or become sent.
   IF old_status = '' OR old_status = 'draft' THEN
     RETURN NEW;
   END IF;
+  -- paid, void, sent → paid, and any other non-draft request are kept.
   IF new_status <> '' AND new_status <> 'draft' THEN
     RETURN NEW;
   END IF;
