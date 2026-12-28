@@ -30,6 +30,7 @@ import { stampLangOnEstimateLinks } from '@/lib/share';
 import { postResendEmail } from '@/lib/mail/outgoing-mail';
 import { ccBesidesRecipient, parseDocumentCc, rememberDocumentCc } from '@/lib/billing/document-cc';
 import { loadInvoiceRow, saveInvoicePayLink } from '@/lib/billing/invoice-row-load';
+import { allowedInvoicePaymentUrl } from '@/lib/billing/invoice-payment-url';
 import {
   buildOwnedInvoiceMessage,
   documentAccountLinks,
@@ -344,28 +345,38 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
                 replacedSessionId: plan.expiredSessionId,
               });
             }
-          } else if (invoiceId && inv) {
-            const saved = await saveInvoicePayLink(writer.from('service_invoices') as never, invoiceId, {
-              paymentUrl: pay.url,
-              sessionId: pay.sessionId,
-              paymentAmount: payAmount,
-              paymentKind: collectable.paymentKind,
-              paymentCurrency: chargeCurrency,
-              paymentAmountMinor: chargeMinor,
-              expectedSessionId: prior?.sessionId || null,
-              replacedSessionId: prior?.sessionId || null,
-            });
-            if (saved.saved || saved.currentSessionId === pay.sessionId) {
-              checkoutSessionCreated = true;
-              paymentUrl = pay.url;
-              stripeSessionId = pay.sessionId;
-            } else {
+          } else {
+            const checkoutUrl = allowedInvoicePaymentUrl(pay.url);
+            if (!checkoutUrl) {
+              stripeSkippedReason = 'Stripe did not return a Checkout payment link.';
               try {
                 await expireNewSession(pay.sessionId);
               } catch (e) {
-                console.warn('[billing] could not expire the orphan Checkout session', e);
+                console.warn('[billing] could not expire the rejected Checkout session', e);
               }
-              stripeSkippedReason = INVOICE_PAY_LINK_BUSY;
+            } else if (invoiceId && inv) {
+              const saved = await saveInvoicePayLink(writer.from('service_invoices') as never, invoiceId, {
+                paymentUrl: checkoutUrl,
+                sessionId: pay.sessionId,
+                paymentAmount: payAmount,
+                paymentKind: collectable.paymentKind,
+                paymentCurrency: chargeCurrency,
+                paymentAmountMinor: chargeMinor,
+                expectedSessionId: prior?.sessionId || null,
+                replacedSessionId: prior?.sessionId || null,
+              });
+              if (saved.saved || saved.currentSessionId === pay.sessionId) {
+                checkoutSessionCreated = true;
+                paymentUrl = checkoutUrl;
+                stripeSessionId = pay.sessionId;
+              } else {
+                try {
+                  await expireNewSession(pay.sessionId);
+                } catch (e) {
+                  console.warn('[billing] could not expire the orphan Checkout session', e);
+                }
+                stripeSkippedReason = INVOICE_PAY_LINK_BUSY;
+              }
             }
           }
         }

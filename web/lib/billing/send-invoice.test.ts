@@ -146,7 +146,7 @@ function checkoutSpy() {
     calls.push(input);
     return {
       ok: true as const,
-      url: 'https://pay.example/session-1',
+      url: 'https://checkout.stripe.com/c/pay/cs_test_session',
       sessionId: `session-${calls.length}`,
       livemode: null,
     };
@@ -306,7 +306,7 @@ describe('send invoice', { concurrency: false }, () => {
       }
       return {
         ok: true as const,
-        url: 'https://pay.example/session-1',
+        url: 'https://checkout.stripe.com/c/pay/cs_test_session',
         sessionId: 'session-1',
         livemode: null,
       };
@@ -819,12 +819,12 @@ describe('send invoice', { concurrency: false }, () => {
         assert.equal(res.status, 200);
         assert.equal(json.emailSent, true);
         assert.equal(json.stripeSessionId, 'session-1');
-        assert.equal(json.paymentUrl, 'https://pay.example/session-1');
+        assert.equal(json.paymentUrl, 'https://checkout.stripe.com/c/pay/cs_test_session');
         assert.deepEqual(order, ['expire', 'create']);
         assert.equal(checkout.calls[0].idempotencyKey, 'invoice-42-replace-cs_test_open');
         const stored = row.invoice_data as Record<string, unknown>;
         assert.equal(stored.stripe_checkout_session_id, 'session-1');
-        assert.equal(stored.payment_url, 'https://pay.example/session-1');
+        assert.equal(stored.payment_url, 'https://checkout.stripe.com/c/pay/cs_test_session');
         assert.deepEqual(stored.replaced_checkout_session_ids, ['cs_test_open']);
         assert.deepEqual(stored.stripe_checkout_session_ids, ['cs_test_webhook']);
         assert.equal(db.updates.length, 1);
@@ -1118,7 +1118,7 @@ describe('send invoice', { concurrency: false }, () => {
               n += 1;
               return {
                 ok: true as const,
-                url: `https://pay.example/${n}`,
+                url: `https://checkout.stripe.com/c/pay/cs_test_new_${n}`,
                 sessionId: `cs_test_new_${n}`,
                 livemode: null,
               };
@@ -1144,7 +1144,7 @@ describe('send invoice', { concurrency: false }, () => {
         assert.match(stored, /^cs_test_new_/);
         const urls = bodies.map((body) => body.paymentUrl).filter(Boolean);
         assert.equal(urls.length, 1);
-        assert.equal(urls[0], `https://pay.example/${stored.slice('cs_test_new_'.length)}`);
+        assert.equal(urls[0], `https://checkout.stripe.com/c/pay/${stored}`);
         assert.equal(expired.includes(stored), false);
         assert.equal(expired.includes('cs_test_open'), true);
         assert.equal(expired.some((id) => id.startsWith('cs_test_new_') && id !== stored), true);

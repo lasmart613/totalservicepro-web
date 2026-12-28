@@ -4,6 +4,7 @@
  */
 
 import { parseInvoiceData } from './apply-invoice-payment.ts';
+import { allowedInvoicePaymentUrl, INVOICE_PAYMENT_LINK_UNAVAILABLE } from './invoice-payment-url.ts';
 import { isVoidInvoiceStatus, sessionMatchesInvoice, VOIDED_INVOICE_MESSAGE } from './void-invoice.ts';
 
 export const INVOICE_PAY_STATUS_NOT_FOUND = { error: 'Invoice not found.' };
@@ -45,9 +46,9 @@ export function invoicePayStatusDecision(
   if (!asked || !sessionMatchesInvoice(row.invoice_data, asked)) {
     return { httpStatus: 404, body: { ...INVOICE_PAY_STATUS_NOT_FOUND } };
   }
-  const paymentUrl = String(dataRecord.payment_url || '').trim();
+  const paymentUrl = allowedInvoicePaymentUrl(dataRecord.payment_url);
   if (!paymentUrl) {
-    return { httpStatus: 200, body: { voided: false, payable: false, message: 'This invoice has no payment link.' } };
+    return { httpStatus: 200, body: { voided: false, payable: false, message: INVOICE_PAYMENT_LINK_UNAVAILABLE } };
   }
   return { httpStatus: 200, body: { voided: false, payable: true, paymentUrl } };
 }

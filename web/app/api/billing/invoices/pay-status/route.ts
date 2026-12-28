@@ -4,24 +4,50 @@ import { invoicePayStatusDecision } from '@/lib/billing/invoice-pay-status';
 
 export const dynamic = 'force-dynamic';
 
+type InvoicePayRow = {
+  id?: string | number;
+  status?: string | null;
+  invoice_data?: unknown;
+};
+
+export type InvoicePayStatusDeps = {
+  hasServiceRole?: () => boolean;
+  loadInvoice?: (id: string) => Promise<{
+    data: InvoicePayRow | null;
+    error: { message?: string } | null;
+  }>;
+};
+
 /**
  * Public payment-page status. The email links here instead of Stripe.
  * A matching checkout session is required before a live pay URL is returned.
+ * The pay URL must be an allowed Stripe Checkout URL.
  */
 export async function GET(req: NextRequest) {
+  return runInvoicePayStatus(req);
+}
+
+export async function runInvoicePayStatus(req: NextRequest, deps: InvoicePayStatusDeps = {}) {
   const id = String(req.nextUrl.searchParams.get('id') || '').trim();
   const session = String(req.nextUrl.searchParams.get('session') || '').trim();
   if (!id) return NextResponse.json({ error: 'Invoice id is required.' }, { status: 400 });
-  if (!hasServiceRole()) {
+  const serviceReady = deps.hasServiceRole ?? hasServiceRole;
+  if (!serviceReady()) {
     return NextResponse.json({ error: 'Payment status is unavailable.' }, { status: 503 });
   }
 
+  const load = deps.loadInvoice ?? loadInvoicePayRow;
+  const { data, error } = await load(id);
+  if (error || !data) return NextResponse.json({ error: 'Invoice not found.' }, { status: 404 });
+  const decision = invoicePayStatusDecision(data, session);
+  return NextResponse.json(decision.body, { status: decision.httpStatus });
+}
+
+async function loadInvoicePayRow(id: string) {
   const { data, error } = await getSupabaseAdmin()
     .from('service_invoices')
     .select('id, status, invoice_data')
     .eq('id', id)
     .maybeSingle();
-  if (error || !data) return NextResponse.json({ error: 'Invoice not found.' }, { status: 404 });
-  const decision = invoicePayStatusDecision(data, session);
-  return NextResponse.json(decision.body, { status: decision.httpStatus });
+  return { data, error };
 }
