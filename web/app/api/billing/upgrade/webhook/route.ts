@@ -22,7 +22,7 @@ import {
   applyInvoiceCheckoutSession,
   invoiceCheckoutWebhookDecision,
 } from '@/lib/billing/persist-invoice-payment';
-import { applyPartCheckoutSession } from '@/lib/billing/apply-part-order';
+import { applyPartCheckoutSession, partOrderRouteOutcome } from '@/lib/billing/apply-part-order';
 import { webhookCheckoutAction } from '@/lib/billing/stripe-connect';
 import { syncConnectedAccount } from '@/lib/billing/stripe-connect-api';
 
@@ -105,21 +105,8 @@ export async function runUpgradeWebhook(req: NextRequest, deps: UpgradeWebhookDe
       const action = webhookCheckoutAction(session);
       if (action === 'part') {
         const part = await applyPartCheckoutSession({ writer, session });
-        if (!part.ok) {
-          if (part.retry) {
-            return NextResponse.json({ error: part.reason }, { status: 500 });
-          }
-          return NextResponse.json({ ok: true, ignored: part.reason, kind: 'part' });
-        }
-        return NextResponse.json({
-          ok: true,
-          applied: true,
-          kind: 'part',
-          orderId: part.applied.orderId,
-          listingId: part.applied.listingId,
-          payoutStatus: part.applied.payoutStatus,
-          alreadyApplied: part.applied.alreadyApplied,
-        });
+        const outcome = partOrderRouteOutcome(part);
+        return NextResponse.json(outcome.body, { status: outcome.httpStatus });
       }
       const invoicePay = await applyInvoiceCheckoutSession({ writer, session });
       const invoiceDecision = invoiceCheckoutWebhookDecision(invoicePay);
