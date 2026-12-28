@@ -18,7 +18,10 @@ import {
   retrieveStripeSubscription,
   StripeSubscriptionError,
 } from '@/lib/billing/stripe-subscription';
-import { applyInvoiceCheckoutSession } from '@/lib/billing/persist-invoice-payment';
+import {
+  applyInvoiceCheckoutSession,
+  invoiceCheckoutWebhookDecision,
+} from '@/lib/billing/persist-invoice-payment';
 import { applyPartCheckoutSession } from '@/lib/billing/apply-part-order';
 import { webhookCheckoutAction } from '@/lib/billing/stripe-connect';
 import { syncConnectedAccount } from '@/lib/billing/stripe-connect-api';
@@ -109,7 +112,8 @@ export async function POST(req: NextRequest) {
         });
       }
       const invoicePay = await applyInvoiceCheckoutSession({ writer, session });
-      if (invoicePay.ok) {
+      const invoiceDecision = invoiceCheckoutWebhookDecision(invoicePay);
+      if (invoiceDecision.action === 'applied' && invoicePay.ok) {
         return NextResponse.json({
           ok: true,
           applied: true,
@@ -119,8 +123,14 @@ export async function POST(req: NextRequest) {
           alreadyApplied: invoicePay.applied.alreadyApplied,
         });
       }
-      if (invoicePay.reason === 'invoice_void') {
+      if (invoiceDecision.action === 'void') {
         return NextResponse.json({ ok: true, ignored: 'invoice_void' });
+      }
+      if (invoiceDecision.action === 'retry' && !invoicePay.ok) {
+        return NextResponse.json({ error: invoicePay.reason }, { status: 500 });
+      }
+      if (invoiceDecision.action === 'ignore' && !invoicePay.ok) {
+        return NextResponse.json({ ok: true, ignored: invoicePay.reason, kind: 'invoice' });
       }
       const result = await applyPaidCheckoutSession({
         writer,

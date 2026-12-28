@@ -43,6 +43,9 @@ async function confirm(sessionId: string) {
           { status: 409 }
         );
       }
+      if (result.retry) {
+        return NextResponse.json({ ok: false, error: result.reason }, { status: 500 });
+      }
       return NextResponse.json({ ok: false, error: result.reason }, { status: 409 });
     }
     return NextResponse.json({ ok: true, ...result.applied });

@@ -38,7 +38,7 @@ export type QueryClient = {
 
 export type OwnedDocumentResult =
   | { ok: true; row: Record<string, unknown> }
-  | { ok: false; status: 404; error: string };
+  | { ok: false; status: 404 | 503; error: string };
 
 /** Same object for a missing row and a row owned by another shop. */
 function absentDocument(error: string): OwnedDocumentResult {
@@ -649,12 +649,19 @@ export async function loadOwnedDocument(opts: {
   /** When set, used instead of narrowSelects (invoice rows go through loadInvoiceRow). */
   readNarrow?: (client: QueryClient) => Promise<Record<string, unknown> | null>;
   notFoundError: string;
+  /**
+   * Service-role reads run only after the caller is a current member of
+   * callerOrgId. A missing flag keeps the previous user-then-admin path for
+   * callers that already checked membership themselves.
+   */
+  serviceRoleAllowed?: boolean;
 }): Promise<OwnedDocumentResult> {
   const read = opts.readNarrow
     ? opts.readNarrow
     : (client: QueryClient) => loadNarrow(client, opts.table, opts.id, opts.narrowSelects || []);
   let row = await read(opts.userClient);
-  if (!row && opts.adminClient) {
+  const allowAdmin = opts.adminClient && opts.serviceRoleAllowed !== false;
+  if (!row && allowAdmin && opts.adminClient) {
     row = await read(opts.adminClient);
   }
   // Missing and another shop stop here, before select('*') or organizations.
@@ -664,7 +671,7 @@ export async function loadOwnedDocument(opts: {
   }
   const full =
     (await loadStar(opts.userClient, opts.table, opts.id)) ||
-    (opts.adminClient ? await loadStar(opts.adminClient, opts.table, opts.id) : null);
+    (allowAdmin && opts.adminClient ? await loadStar(opts.adminClient, opts.table, opts.id) : null);
   const merged = mergeOwned(row, full, opts.callerOrgId);
   if (!merged) return absentDocument(opts.notFoundError);
   return { ok: true, row: merged };
