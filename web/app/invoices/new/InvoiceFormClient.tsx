@@ -43,7 +43,7 @@ import {
   estimatePartsDeposit,
   resolveInvoiceCollectable,
 } from '@/lib/billing/invoice-collectable';
-import { invoiceDataForSave, loadStoredInvoiceData } from '@/lib/billing/invoice-form-data';
+import { invoiceDataForSave, loadStoredInvoiceData, loadStoredInvoicePayment } from '@/lib/billing/invoice-form-data';
 import { duplicateInvoiceDraft, resolveDuplicateInvoiceOrg } from '@/lib/billing/duplicate-invoice';
 import {
   emptyInvoiceCustomerDraft,
@@ -56,6 +56,7 @@ import {
 import {
   applyInvoiceStatusGuard,
   invoiceDraftLockedHint,
+  invoicePaymentBlocksStatusChange,
   invoiceStatusBlocksDraftDowngrade,
   resolveInvoiceSaveStatus,
 } from '@/lib/billing/invoice-status-guard';
@@ -800,11 +801,16 @@ export default function InvoiceFormClient() {
       // status is omitted from the write. The button itself is not Save Draft.
       const requestedStatus =
         opts?.preserveStatus && invoiceStatusBlocksDraftDowngrade(status) ? 'draft' : nextStatus;
+      if (existingId && invoicePaymentBlocksStatusChange(status, requestedStatus) && !opts?.preserveStatus) {
+        toast.error(t('Recorded payments stay on this invoice. Status cannot move backward.'));
+        return existingId;
+      }
       const statusDecision = resolveInvoiceSaveStatus(status, requestedStatus);
       const previousInvoiceData =
         statusDecision.downgradeBlocked && existingId
           ? await loadStoredInvoiceData(supabase, existingId)
           : undefined;
+      const storedPayment = existingId ? await loadStoredInvoicePayment(supabase, existingId) : undefined;
 
       const payload: Record<string, any> = {
         customer_name: name,
@@ -836,7 +842,13 @@ export default function InvoiceFormClient() {
       }
 
       // A draft request after send keeps the stored status. Field edits still write.
-      const guarded = applyInvoiceStatusGuard(payload, status, requestedStatus, previousInvoiceData);
+      const guarded = applyInvoiceStatusGuard(
+        payload,
+        status,
+        requestedStatus,
+        previousInvoiceData,
+        storedPayment
+      );
       const signature = JSON.stringify(guarded.payload);
       if (payloadSignatureRef.current != null && payloadSignatureRef.current === signature) {
         formTouchedRef.current = false;
@@ -2038,10 +2050,14 @@ export default function InvoiceFormClient() {
           <button
             type="button"
             className="btn btn-secondary min-w-[100px] text-xs"
-            disabled={saving || emailing || duplicating}
+            disabled={saving || emailing || duplicating || invoicePaymentBlocksStatusChange(status, 'sent')}
             onClick={() => markSentWithoutEmail()}
             aria-label={t('Mark sent (no email)')}
-            title={t('Sets status to sent without calling Resend')}
+            title={
+              invoicePaymentBlocksStatusChange(status, 'sent')
+                ? t('Recorded payments stay on this invoice. Status cannot move backward.')
+                : t('Sets status to sent without calling Resend')
+            }
           >{t('Mark sent (no email)')}</button>
           {collectable.hasDeferredSplit && !collectable.deferredReleased && (
             <button
@@ -2056,7 +2072,7 @@ export default function InvoiceFormClient() {
           <button
             type="button"
             className="btn btn-secondary min-w-[100px]"
-            disabled={saving || emailing || duplicating}
+            disabled={saving || emailing || duplicating || invoicePaymentBlocksStatusChange(status, 'partially_paid')}
             onClick={() => {
               const rec = received;
               const tot = Number(total) || 0;

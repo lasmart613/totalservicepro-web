@@ -33,6 +33,32 @@ export async function loadStoredInvoiceData(
   return data.invoice_data;
 }
 
+export type StoredInvoicePaymentRow = {
+  status?: unknown;
+  amount_paid?: unknown;
+  paid_at?: unknown;
+  payment_method?: unknown;
+};
+
+/** Payment columns already stored. Used so a later save cannot clear them. */
+export async function loadStoredInvoicePayment(
+  client: InvoiceDataClient,
+  invoiceId: string | number
+): Promise<StoredInvoicePaymentRow | undefined> {
+  const { data, error } = await client
+    .from('service_invoices')
+    .select('status, amount_paid, paid_at, payment_method')
+    .eq('id', invoiceId)
+    .maybeSingle();
+  if (error || !data) return undefined;
+  return {
+    status: data.status,
+    amount_paid: data.amount_paid,
+    paid_at: data.paid_at,
+    payment_method: data.payment_method,
+  };
+}
+
 /** New invoices have no stored JSON. Updates merge so non-form keys survive. */
 export async function invoiceDataForSave(
   client: InvoiceDataClient,

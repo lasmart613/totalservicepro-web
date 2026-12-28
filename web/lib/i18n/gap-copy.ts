@@ -1387,6 +1387,16 @@ export const GAP_STRINGS: Record<string, Record<Loc, string>> = {
     'Enviando e-mail…',
     'جارٍ إرسال البريد…',
   ),
+  'Recorded payments stay on this invoice. Status cannot move backward.': row(
+    'پرداخت‌های ثبت‌شده روی این صورتحساب می‌مانند. وضعیت نمی‌تواند به عقب برگردد.',
+    'Los pagos registrados permanecen en esta factura. El estado no puede retroceder.',
+    'Les paiements enregistrés restent sur cette facture. Le statut ne peut pas revenir en arrière.',
+    'התשלומים שנרשמו נשארים בחשבונית זו. הסטטוס לא יכול לחזור לאחור.',
+    'I pagamenti registrati restano su questa fattura. Lo stato non può tornare indietro.',
+    'Erfasste Zahlungen bleiben auf dieser Rechnung. Der Status kann nicht zurückgesetzt werden.',
+    'Os pagamentos registrados permanecem nesta fatura. O status não pode voltar atrás.',
+    'تبقى المدفوعات المسجلة على هذه الفاتورة. لا يمكن إرجاع الحالة إلى الخلف.',
+  ),
   'Mark sent (no email)': row(
     'علامت ارسال‌شده (بدون ایمیل)',
     'Marcar enviado (sin correo)',

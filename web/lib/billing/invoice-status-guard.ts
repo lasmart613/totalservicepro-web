@@ -116,6 +116,77 @@ export type InvoiceStatusGuardResult = {
   downgradeBlocked: boolean;
 };
 
+const PAID_STATUSES = new Set(['paid']);
+const PARTIAL_STATUSES = new Set(['partially_paid', 'partial']);
+const VOID_STATUSES = new Set(['void', 'voided', 'cancelled', 'canceled']);
+
+function moneyAmount(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+
+export type StoredInvoicePayment = {
+  status?: unknown;
+  amount_paid?: unknown;
+  paid_at?: unknown;
+  payment_method?: unknown;
+};
+
+/** Paid invoices stay paid. A recorded amount cannot be cleared or reduced. */
+export function invoicePaymentBlocksStatusChange(existingStatus: unknown, requestedStatus: unknown): boolean {
+  const existing = normalizeInvoiceStatus(existingStatus);
+  const requested = normalizeInvoiceStatus(requestedStatus);
+  if (PAID_STATUSES.has(existing) && requested !== '' && requested !== 'paid' && !VOID_STATUSES.has(requested)) {
+    return true;
+  }
+  if (PARTIAL_STATUSES.has(existing) && (requested === 'draft' || requested === 'sent' || requested === '')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Keep recorded payments on the save body. A paid invoice cannot move back to
+ * sent or partial. amount_paid cannot fall. paid_at stays once it is set.
+ * Legitimate increases (partial → paid, a larger recorded amount) still write.
+ */
+export function protectRecordedInvoicePayment(
+  payload: Record<string, unknown>,
+  stored: StoredInvoicePayment | null | undefined
+): Record<string, unknown> {
+  const body: Record<string, unknown> = { ...payload };
+  if (!stored) return body;
+  const existingStatus = normalizeInvoiceStatus(stored.status);
+  const requestedStatus = normalizeInvoiceStatus(body.status ?? existingStatus);
+  const storedPaid = moneyAmount(stored.amount_paid);
+  const storedPaidAt = stored.paid_at == null || stored.paid_at === '' ? null : stored.paid_at;
+
+  if (invoicePaymentBlocksStatusChange(existingStatus, requestedStatus)) {
+    delete body.status;
+  }
+
+  if (storedPaid > 0 && 'amount_paid' in body && moneyAmount(body.amount_paid) + 0.004 < storedPaid) {
+    body.amount_paid = storedPaid;
+  }
+
+  if (storedPaidAt != null && (body.paid_at == null || body.paid_at === '')) {
+    body.paid_at = storedPaidAt;
+  } else if (PAID_STATUSES.has(existingStatus) && storedPaidAt != null && 'paid_at' in body) {
+    body.paid_at = storedPaidAt;
+  }
+
+  if (
+    (PAID_STATUSES.has(existingStatus) || PARTIAL_STATUSES.has(existingStatus) || storedPaid > 0) &&
+    stored.payment_method != null &&
+    stored.payment_method !== '' &&
+    (body.payment_method == null || body.payment_method === '')
+  ) {
+    body.payment_method = stored.payment_method;
+  }
+
+  return body;
+}
+
 /**
  * Copy of the save body. When the draft downgrade is blocked, status is
  * omitted so the update keeps the row's status. Delivery fields are omitted
@@ -126,13 +197,34 @@ export function applyInvoiceStatusGuard(
   payload: Record<string, unknown>,
   existingStatus: unknown,
   requestedStatus: unknown,
-  previousInvoiceData?: unknown
+  previousInvoiceData?: unknown,
+  storedPayment?: StoredInvoicePayment | null
 ): InvoiceStatusGuardResult {
+  const stored: StoredInvoicePayment = {
+    status: storedPayment?.status ?? existingStatus,
+    amount_paid: storedPayment?.amount_paid,
+    paid_at: storedPayment?.paid_at,
+    payment_method: storedPayment?.payment_method,
+  };
+  const paymentBlocked = invoicePaymentBlocksStatusChange(existingStatus, requestedStatus);
   const decision = resolveInvoiceSaveStatus(existingStatus, requestedStatus);
   const body: Record<string, unknown> = { ...payload };
-  if (!decision.downgradeBlocked) {
+  if (!decision.downgradeBlocked && !paymentBlocked) {
     body.status = decision.status;
-    return { payload: body, status: decision.status, downgradeBlocked: false };
+    return {
+      payload: protectRecordedInvoicePayment(body, storedPayment ? stored : { status: existingStatus }),
+      status: decision.status,
+      downgradeBlocked: false,
+    };
+  }
+  if (paymentBlocked && !decision.downgradeBlocked) {
+    delete body.status;
+    const kept = protectRecordedInvoicePayment(body, stored);
+    return {
+      payload: kept,
+      status: normalizeInvoiceStatus(existingStatus),
+      downgradeBlocked: true,
+    };
   }
 
   delete body.status;
