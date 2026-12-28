@@ -64,6 +64,7 @@ export function mergePaymentFieldsIntoInvoiceData(
     ...base,
     payment_url: fields.payment_url,
     stripe_checkout_session_id: fields.stripe_checkout_session_id,
+    stripe_open_checkout_session_id: fields.stripe_checkout_session_id,
     payment_amount: fields.payment_amount,
     payment_kind: fields.payment_kind,
   };

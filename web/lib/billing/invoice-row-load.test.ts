@@ -182,7 +182,7 @@ test('string invoice_data is parsed and merged, not replaced', () => {
 
 test('null invoice_data can store a payment link because there is nothing to keep', () => {
   const merged = mergePaymentFieldsIntoInvoiceData({ invoice_data: null }, link);
-  assert.deepEqual(merged, { ...link });
+  assert.deepEqual(merged, { ...link, stripe_open_checkout_session_id: link.stripe_checkout_session_id });
 });
 
 test('unreadable invoice_data is not written', () => {

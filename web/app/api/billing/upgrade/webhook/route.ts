@@ -18,7 +18,10 @@ import {
   retrieveStripeSubscription,
   StripeSubscriptionError,
 } from '@/lib/billing/stripe-subscription';
-import { applyInvoiceCheckoutSession } from '@/lib/billing/persist-invoice-payment';
+import {
+  applyInvoiceCheckoutSession,
+  invoiceCheckoutWebhookDecision,
+} from '@/lib/billing/persist-invoice-payment';
 import { applyPartCheckoutSession } from '@/lib/billing/apply-part-order';
 import { webhookCheckoutAction } from '@/lib/billing/stripe-connect';
 import { syncConnectedAccount } from '@/lib/billing/stripe-connect-api';
@@ -48,7 +51,16 @@ export const dynamic = 'force-dynamic';
  * - invoice.payment_failed
  * - account.updated (Connect endpoint, STRIPE_CONNECT_WEBHOOK_SECRET)
  */
+type UpgradeWebhookDeps = {
+  writer?: ReturnType<typeof getSupabaseAdmin>;
+  retrieveSession?: typeof retrieveCheckoutSession;
+};
+
 export async function POST(req: NextRequest) {
+  return runUpgradeWebhook(req);
+}
+
+export async function runUpgradeWebhook(req: NextRequest, deps: UpgradeWebhookDeps = {}) {
   const secrets = stripeWebhookSecrets();
   if (secrets.length === 0) {
     return NextResponse.json(
@@ -56,7 +68,7 @@ export async function POST(req: NextRequest) {
       { status: 503 }
     );
   }
-  if (!hasServiceRole()) {
+  if (!deps.writer && !hasServiceRole()) {
     return NextResponse.json(
       { error: 'Service role is required to apply a webhook upgrade.' },
       { status: 503 }
@@ -76,7 +88,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
   }
 
-  const writer = getSupabaseAdmin();
+  const writer = deps.writer ?? getSupabaseAdmin();
+  const retrieveSession = deps.retrieveSession ?? retrieveCheckoutSession;
 
   try {
     if (event.type === 'account.updated') {
@@ -88,7 +101,7 @@ export async function POST(req: NextRequest) {
       const obj = stripeWebhookObject(event);
       const sessionId = obj && typeof obj.id === 'string' ? obj.id : '';
       if (!sessionId) return NextResponse.json({ ok: true, ignored: 'missing_session_id' });
-      const session = await retrieveCheckoutSession(sessionId);
+      const session = await retrieveSession(sessionId);
       const action = webhookCheckoutAction(session);
       if (action === 'part') {
         const part = await applyPartCheckoutSession({ writer, session });
@@ -109,7 +122,8 @@ export async function POST(req: NextRequest) {
         });
       }
       const invoicePay = await applyInvoiceCheckoutSession({ writer, session });
-      if (invoicePay.ok) {
+      const invoiceDecision = invoiceCheckoutWebhookDecision(invoicePay);
+      if (invoiceDecision.action === 'applied' && invoicePay.ok) {
         return NextResponse.json({
           ok: true,
           applied: true,
@@ -119,8 +133,14 @@ export async function POST(req: NextRequest) {
           alreadyApplied: invoicePay.applied.alreadyApplied,
         });
       }
-      if (invoicePay.reason === 'invoice_void') {
+      if (invoiceDecision.action === 'void') {
         return NextResponse.json({ ok: true, ignored: 'invoice_void' });
+      }
+      if (invoiceDecision.action === 'retry' && !invoicePay.ok) {
+        return NextResponse.json({ error: invoicePay.reason }, { status: 500 });
+      }
+      if (invoiceDecision.action === 'ignore' && !invoicePay.ok) {
+        return NextResponse.json({ ok: true, ignored: invoicePay.reason, kind: 'invoice' });
       }
       const result = await applyPaidCheckoutSession({
         writer,

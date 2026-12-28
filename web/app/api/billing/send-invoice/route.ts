@@ -45,6 +45,7 @@ import {
   storedCustomerEmail,
 } from '@/lib/billing/owned-doc-mail';
 import { invoiceChecksPayableName } from '@/lib/billing/invoice-payee';
+import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
 
 /** Same body for a missing invoice and an invoice owned by another shop. */
 const INVOICE_NOT_FOUND = 'Invoice not found.';
@@ -117,6 +118,13 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
     const invoiceId = request.documentId;
     if (invoiceId == null) return respond({ error: 'Invoice id is required.' }, 400);
 
+    if (callerOrgId == null || String(callerOrgId).trim() === '') {
+      return respond({ error: INVOICE_NOT_FOUND }, 404);
+    }
+    const membership = await lookupCurrentOrgMembership(supabase, user.id, callerOrgId);
+    if (!membership.ok) return respond({ error: membership.error }, membership.status);
+    if (!membership.member) return respond({ error: INVOICE_NOT_FOUND }, 404);
+
     const loaded = await loadOwnedDocument({
       userClient: supabase,
       adminClient: admin,
@@ -125,6 +133,7 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
       callerOrgId,
       readNarrow: async (client) => (await loadInvoiceRow(client, invoiceId)).row,
       notFoundError: INVOICE_NOT_FOUND,
+      serviceRoleAllowed: true,
     });
     if (!loaded.ok || !documentOwnedByOrganization(loaded.row, callerOrgId)) {
       return respond({ error: INVOICE_NOT_FOUND }, 404);

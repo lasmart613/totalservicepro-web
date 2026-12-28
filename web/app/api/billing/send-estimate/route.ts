@@ -42,6 +42,7 @@ import {
 } from '@/lib/billing/send-rate-limit';
 import { postResendEmail } from '@/lib/mail/outgoing-mail';
 import { ccBesidesRecipient, parseDocumentCc, rememberDocumentCc } from '@/lib/billing/document-cc';
+import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
 
 /** Same body for a missing estimate and an estimate owned by another shop. */
 const ESTIMATE_NOT_FOUND = 'Estimate not found.';
@@ -121,6 +122,13 @@ export async function runSendEstimate(req: NextRequest, deps: SendEstimateDeps =
       deps.adminClient !== undefined ? deps.adminClient : hasServiceRole() ? getSupabaseAdmin() : null;
     limitClient = admin;
 
+    if (callerOrgId == null || String(callerOrgId).trim() === '') {
+      return respond({ error: ESTIMATE_NOT_FOUND }, 404);
+    }
+    const membership = await lookupCurrentOrgMembership(supabase, user.id, callerOrgId);
+    if (!membership.ok) return respond({ error: membership.error }, membership.status);
+    if (!membership.member) return respond({ error: ESTIMATE_NOT_FOUND }, 404);
+
     const loaded = await loadOwnedDocument({
       userClient: supabase,
       adminClient: admin,
@@ -129,6 +137,7 @@ export async function runSendEstimate(req: NextRequest, deps: SendEstimateDeps =
       callerOrgId,
       narrowSelects: EST_SELECTS,
       notFoundError: ESTIMATE_NOT_FOUND,
+      serviceRoleAllowed: true,
     });
     if (!loaded.ok || !documentOwnedByOrganization(loaded.row, callerOrgId)) {
       return respond({ error: ESTIMATE_NOT_FOUND }, 404);

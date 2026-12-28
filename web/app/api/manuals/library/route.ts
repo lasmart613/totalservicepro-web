@@ -15,8 +15,16 @@ import { libraryRowIsFree, manualIsIncomplete, slotCountedManuals } from '@/lib/
 import { MANUAL_LIBRARY_SELECT_MINIMAL, MANUAL_LIBRARY_SELECT_WITH_KIND } from '@/lib/manual-library-filter';
 import { isPublishedColumnMissing, wherePublished } from '@/lib/manual-published';
 import { normalizeLibrarySource } from '@/lib/manual-library-refund';
+import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 export const dynamic = 'force-dynamic';
+
+type LibraryAddDeps = {
+  userClient?: SupabaseClient;
+  adminClient?: SupabaseClient | null;
+  user?: { id: string };
+};
 
 async function loadCaller(req: NextRequest) {
   const auth = req.headers.get('authorization') || '';
@@ -139,10 +147,22 @@ async function slotIsHeld(
  * Team / Enterprise are unlimited. Download still requires ownership.
  */
 export async function POST(req: NextRequest) {
+  return runAddLibraryManual(req);
+}
+
+export async function runAddLibraryManual(req: NextRequest, deps: LibraryAddDeps = {}) {
   try {
-    const caller = await loadCaller(req);
-    if (!('user' in caller) || !caller.user) return caller.error;
-    const { user, supabase } = caller;
+    let user: { id: string };
+    let supabase: SupabaseClient;
+    if (deps.userClient && deps.user) {
+      user = deps.user;
+      supabase = deps.userClient;
+    } else {
+      const caller = await loadCaller(req);
+      if (!('user' in caller) || !caller.user) return caller.error;
+      user = caller.user;
+      supabase = caller.supabase;
+    }
 
     const body = (await req.json().catch(() => ({}))) as { manual_id?: string | number; source?: unknown };
     const source = normalizeLibrarySource(body.source);
@@ -177,10 +197,15 @@ export async function POST(req: NextRequest) {
     }
     let orgId = normalizeOrgId(profile?.organization_id);
     // 000936 revoked INSERT for signed-in users: fail closed without the service role.
-    if (!hasServiceRole()) {
+    const writer =
+      deps.adminClient !== undefined
+        ? deps.adminClient
+        : hasServiceRole()
+          ? getSupabaseAdmin()
+          : null;
+    if (!writer) {
       return NextResponse.json({ error: 'Server misconfigured' }, { status: 503 });
     }
-    const writer = getSupabaseAdmin();
     if (!orgId) {
       const { data: adminProfile } = await writer
         .from('user_profiles')
@@ -194,6 +219,13 @@ export async function POST(req: NextRequest) {
         { error: 'No service company on your profile — complete onboarding first.' },
         { status: 409 }
       );
+    }
+    const membership = await lookupCurrentOrgMembership(supabase, user.id, orgId);
+    if (!membership.ok) {
+      return NextResponse.json({ error: membership.error }, { status: membership.status });
+    }
+    if (!membership.member) {
+      return NextResponse.json({ error: 'Not a member of this organization.' }, { status: 403 });
     }
 
     let orgRes = await writer

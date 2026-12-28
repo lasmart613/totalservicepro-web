@@ -12,6 +12,10 @@ export async function GET(req: NextRequest) {
   return confirm(sessionId);
 }
 
+export async function runConfirmInvoice(sessionId: string, deps: ConfirmDeps = {}) {
+  return confirm(sessionId, deps);
+}
+
 export async function POST(req: NextRequest) {
   let sessionId = '';
   try {
@@ -23,17 +27,23 @@ export async function POST(req: NextRequest) {
   return confirm(sessionId);
 }
 
-async function confirm(sessionId: string) {
+type ConfirmDeps = {
+  writer?: ReturnType<typeof getSupabaseAdmin>;
+  retrieveSession?: typeof retrieveCheckoutSession;
+};
+
+async function confirm(sessionId: string, deps: ConfirmDeps = {}) {
   if (!sessionId) {
     return NextResponse.json({ ok: false, error: 'session_id required' }, { status: 400 });
   }
-  if (!hasServiceRole()) {
+  if (!deps.writer && !hasServiceRole()) {
     return NextResponse.json({ ok: false, error: 'Server cannot write invoice status.' }, { status: 503 });
   }
   try {
-    const session = await retrieveCheckoutSession(sessionId);
+    const retrieveSession = deps.retrieveSession ?? retrieveCheckoutSession;
+    const session = await retrieveSession(sessionId);
     const result = await applyInvoiceCheckoutSession({
-      writer: getSupabaseAdmin(),
+      writer: deps.writer ?? getSupabaseAdmin(),
       session,
     });
     if (!result.ok) {
@@ -42,6 +52,9 @@ async function confirm(sessionId: string) {
           { ok: false, voided: true, error: VOIDED_INVOICE_MESSAGE },
           { status: 409 }
         );
+      }
+      if (result.retry) {
+        return NextResponse.json({ ok: false, error: result.reason }, { status: 500 });
       }
       return NextResponse.json({ ok: false, error: result.reason }, { status: 409 });
     }

@@ -4,7 +4,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildInvoicePaymentPatch, invoiceSessionClaimFilter } from './apply-invoice-payment.ts';
-import { applyInvoiceCheckoutSession } from './persist-invoice-payment.ts';
+import {
+  applyInvoiceCheckoutSession,
+  invoiceCheckoutWebhookDecision,
+} from './persist-invoice-payment.ts';
 import { buildNewListingInvoicePayload } from './listing-invoice.ts';
 import { buildVoidInvoicePatch } from './void-invoice.ts';
 
@@ -187,7 +190,206 @@ test('000803 guards stripe_session_id and client invoice edits leave it unchange
   const confirm = readFileSync(join(here, '../../app/api/billing/invoices/confirm/route.ts'), 'utf8');
   assert.match(webhook, /getSupabaseAdmin\(\)/);
   assert.match(webhook, /applyInvoiceCheckoutSession\(\{\s*writer,/);
+  assert.match(webhook, /invoiceCheckoutWebhookDecision/);
+  assert.match(webhook, /invoiceDecision\.action === 'retry'/);
+  assert.match(webhook, /status: 500/);
   assert.match(confirm, /hasServiceRole\(\)/);
-  assert.match(confirm, /writer: getSupabaseAdmin\(\)/);
+  assert.match(confirm, /getSupabaseAdmin\(\)/);
+  assert.match(confirm, /result\.retry/);
   assert.doesNotMatch(confirm, /from\('service_invoices'\)/);
+});
+
+function invoiceWriter(opts: {
+  loadError?: string;
+  updateError?: string;
+  invoice?: Record<string, unknown> | null;
+}) {
+  let writes = 0;
+  let notes = 0;
+  const invoice =
+    opts.invoice === undefined
+      ? {
+          id: '44',
+          total: 100,
+          status: 'sent',
+          amount_paid: 0,
+          invoice_number: '1044',
+          customer_name: 'Clinic',
+          created_by: 'user-1',
+          organization_id: 42,
+          invoice_data: {},
+        }
+      : opts.invoice;
+  const writer = {
+    writes: () => writes,
+    notes: () => notes,
+    from(table: string) {
+      let op: 'select' | 'update' | 'insert' = 'select';
+      const api = {
+        select() {
+          return api;
+        },
+        update() {
+          op = 'update';
+          return api;
+        },
+        insert() {
+          op = 'insert';
+          if (table === 'notifications') notes += 1;
+          return Promise.resolve({ error: null });
+        },
+        eq() {
+          return api;
+        },
+        or() {
+          return api;
+        },
+        limit() {
+          return api;
+        },
+        maybeSingle: async () => {
+          if (table === 'service_invoices' && op === 'select') {
+            if (opts.loadError) return { data: null, error: { message: opts.loadError } };
+            return { data: invoice, error: null };
+          }
+          if (table === 'service_invoices' && op === 'update') {
+            if (opts.updateError) return { data: null, error: { message: opts.updateError } };
+            writes += 1;
+            return { data: { id: '44' }, error: null };
+          }
+          return { data: null, error: null };
+        },
+      };
+      return api;
+    },
+  };
+  return writer;
+}
+
+const paidInvoiceSession = {
+  id: 'cs_test_retry1',
+  mode: 'payment',
+  status: 'complete',
+  payment_status: 'paid',
+  amount_total: 10000,
+  metadata: { kind: 'invoice_pay', invoice_id: '44' },
+};
+
+test('a failed invoice payment write is retryable and does not notify', async () => {
+  const writer = invoiceWriter({ updateError: 'write failed' });
+  const result = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.retry, true);
+  assert.equal(invoiceCheckoutWebhookDecision(result).action, 'retry');
+  assert.equal(writer.writes(), 0);
+  assert.equal(writer.notes(), 0);
+});
+
+test('a failed invoice load is retryable', async () => {
+  const writer = invoiceWriter({ loadError: 'load failed' });
+  const result = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.equal(result.retry, true);
+  assert.equal(invoiceCheckoutWebhookDecision(result).action, 'retry');
+});
+
+test('invoice checkout refusals stay on the invoice path', async () => {
+  const missing = await applyInvoiceCheckoutSession({
+    writer: invoiceWriter({ invoice: null }) as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(missing.ok, false);
+  if (!missing.ok) {
+    assert.equal(missing.retry, false);
+    assert.equal(invoiceCheckoutWebhookDecision(missing).action, 'ignore');
+  }
+
+  const subscription = await applyInvoiceCheckoutSession({
+    writer: invoiceWriter({}) as never,
+    session: { id: 'cs_sub', mode: 'subscription', metadata: {} },
+  });
+  assert.equal(subscription.ok, false);
+  if (!subscription.ok) {
+    assert.equal(invoiceCheckoutWebhookDecision(subscription).action, 'not_invoice');
+  }
+});
+
+test('a retry after a successful invoice write credits the session only once', async () => {
+  let stored: Record<string, unknown> = {
+    id: '44',
+    total: 100,
+    status: 'sent',
+    amount_paid: 0,
+    invoice_number: '1044',
+    customer_name: 'Clinic',
+    created_by: 'user-1',
+    organization_id: 42,
+    invoice_data: {},
+  };
+  let writes = 0;
+  let notes = 0;
+  const writer = {
+    from(table: string) {
+      let op: 'select' | 'update' | 'insert' = 'select';
+      let payload: Record<string, unknown> | null = null;
+      const api = {
+        select() {
+          return api;
+        },
+        update(next: Record<string, unknown>) {
+          op = 'update';
+          payload = next;
+          return api;
+        },
+        insert() {
+          if (table === 'notifications') notes += 1;
+          return Promise.resolve({ error: null });
+        },
+        eq() {
+          return api;
+        },
+        or() {
+          return api;
+        },
+        limit() {
+          return api;
+        },
+        maybeSingle: async () => {
+          if (table === 'service_invoices' && op === 'select') {
+            return { data: { ...stored }, error: null };
+          }
+          if (table === 'service_invoices' && op === 'update') {
+            writes += 1;
+            stored = { ...stored, ...payload };
+            return { data: { id: '44' }, error: null };
+          }
+          return { data: null, error: null };
+        },
+      };
+      return api;
+    },
+  };
+
+  const first = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  const second = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  if (first.ok) assert.equal(first.applied.alreadyApplied, false);
+  if (second.ok) assert.equal(second.applied.alreadyApplied, true);
+  assert.equal(writes, 1);
+  assert.equal(notes, 1);
 });
