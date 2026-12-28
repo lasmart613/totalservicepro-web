@@ -3,12 +3,13 @@ import test from 'node:test';
 import {
   listCurrentMembershipOrgIds,
   lookupCurrentOrgMembership,
+  lookupCurrentOrgMembershipRole,
   MEMBERSHIP_LOOKUP_ERROR,
   membershipIncludesOrg,
 } from './org-current-membership.ts';
 
 function client(opts: {
-  rows?: Array<{ user_id: string; organization_id: number }>;
+  rows?: Array<{ user_id: string; organization_id: number; role?: string | null }>;
   error?: boolean;
 }) {
   return {
@@ -72,4 +73,24 @@ test('membership lookup errors fail closed', async () => {
 test('membershipIncludesOrg compares ids as strings', () => {
   assert.equal(membershipIncludesOrg(['7', 9], 7), true);
   assert.equal(membershipIncludesOrg([9], 7), false);
+});
+
+test('membership role comes from the current membership row, not a missing row', async () => {
+  const db = client({
+    rows: [{ user_id: 'user-1', organization_id: 9, role: 'fse' }],
+  });
+  const current = await lookupCurrentOrgMembershipRole(db, 'user-1', 9);
+  assert.deepEqual(current, { ok: true, member: true, role: 'fse' });
+  const stale = await lookupCurrentOrgMembershipRole(db, 'user-1', 7);
+  assert.deepEqual(stale, { ok: true, member: false, role: null });
+});
+
+test('membership role lookup errors fail closed', async () => {
+  const db = client({ error: true });
+  const result = await lookupCurrentOrgMembershipRole(db, 'user-1', 7);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.status, 503);
+    assert.equal(result.error, MEMBERSHIP_LOOKUP_ERROR);
+  }
 });

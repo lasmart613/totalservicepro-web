@@ -1397,6 +1397,16 @@ export const GAP_STRINGS: Record<string, Record<Loc, string>> = {
     'Os pagamentos registrados permanecem nesta fatura. A alteração do pagamento não foi salva.',
     'تبقى المدفوعات المسجلة على هذه الفاتورة. لم يتم حفظ تغيير الدفع.',
   ),
+  'Could not load this invoice\'s recorded payment. Nothing was saved.': row(
+    'بارگذاری پرداخت ثبت‌شده این صورتحساب ممکن نشد. چیزی ذخیره نشد.',
+    'No se pudo cargar el pago registrado de esta factura. No se guardó nada.',
+    'Impossible de charger le paiement enregistré de cette facture. Rien n’a été enregistré.',
+    'לא ניתן לטעון את התשלום שנרשם בחשבונית זו. דבר לא נשמר.',
+    'Impossibile caricare il pagamento registrato di questa fattura. Non è stato salvato nulla.',
+    'Die erfasste Zahlung dieser Rechnung konnte nicht geladen werden. Es wurde nichts gespeichert.',
+    'Não foi possível carregar o pagamento registrado desta fatura. Nada foi salvo.',
+    'تعذّر تحميل الدفع المسجل لهذه الفاتورة. لم يتم حفظ أي شيء.',
+  ),
   'Recorded payments stay on this invoice. Status cannot move backward.': row(
     'پرداخت‌های ثبت‌شده روی این صورتحساب می‌مانند. وضعیت نمی‌تواند به عقب برگردد.',
     'Los pagos registrados permanecen en esta factura. El estado no puede retroceder.',

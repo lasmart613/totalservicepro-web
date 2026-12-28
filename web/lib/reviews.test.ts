@@ -195,6 +195,13 @@ test('000957 requires stars in the database and checks membership, not profile r
   assert.match(link, /estimate_id/);
   assert.match(link, /ticket_id \(uuid\) is not a ticket id/);
   assert.doesNotMatch(link, /organization_id\s*=\s*(4|153|154|1005|2616|5509|5515)\b/);
+  const membership = readFileSync(
+    join(here, '../supabase/migrations/20261228_000992_reviews_credentials_membership.sql'),
+    'utf8'
+  );
+  assert.match(membership, /is_active_org_member\(p_customer\)/);
+  assert.match(membership, /Every supplied id must be eligible|every supplied id must be eligible|must be eligible/);
+  assert.doesNotMatch(membership, /DELETE FROM public\.service_org_reviews/i);
   const godRoute = readFileSync(join(here, '../app/api/god/reviews/route.ts'), 'utf8');
   assert.match(godRoute, /That review was not found/);
   assert.match(godRoute, /requireGodCaller/);

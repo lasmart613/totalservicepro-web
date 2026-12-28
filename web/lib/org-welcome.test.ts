@@ -39,14 +39,24 @@ process.env.ORG_WELCOME_LINK_SECRET = SECRET;
 
 type Row = Record<string, unknown>;
 
-function fakeAdmin(seed: Record<string, Row[]> = {}) {
+function fakeAdmin(
+  seed: Record<string, Row[]> = {},
+  options: {
+    failTables?: string[];
+    authUsers?: Row[];
+    authError?: boolean;
+  } = {}
+) {
   const t: Record<string, Row[]> = {
     organizations: [{ id: 77, name: 'Kilo Laser', type: 'service_company', email: 'owner@kilo.test', created_by: 'user-1' }],
     organization_memberships: [{ user_id: 'user-1', organization_id: 77, role: 'company_admin' }],
     org_welcome_emails: [],
     org_feature_interests: [],
+    user_profiles: [],
     ...seed,
   };
+  const authUsers = [...(options.authUsers || []), ...(t.user_profiles || [])];
+  const failTables = new Set(options.failTables || []);
   function builder(table: string) {
     const filters: Array<(r: Row) => boolean> = [];
     let op: 'select' | 'insert' | 'update' = 'select';
@@ -54,6 +64,9 @@ function fakeAdmin(seed: Record<string, Row[]> = {}) {
     let lim = Infinity;
     const rows = () => t[table] || (t[table] = []);
     const run = () => {
+      if (failTables.has(table) && op === 'select') {
+        return { data: null, error: { message: `${table} lookup failed` } };
+      }
       if (op === 'insert') {
         const row: Row = {
           id: payload?.id ?? `${table}-${rows().length + 1}-aaaa-4bbb-8ccc-ddddeeeeffff`.slice(0, 36),
@@ -81,6 +94,15 @@ function fakeAdmin(seed: Record<string, Row[]> = {}) {
     const b: any = {
       select: () => b,
       eq: (c: string, v: unknown) => (filters.push((r) => String(r[c]) === String(v)), b),
+      filter: (c: string, opName: string, v: unknown) => {
+        if (opName === 'imatch') {
+          const re = new RegExp(String(v), 'i');
+          filters.push((r) => re.test(String(r[c] ?? '')));
+        } else {
+          filters.push((r) => String(r[c]) === String(v));
+        }
+        return b;
+      },
       in: (c: string, vals: unknown[]) => (
         filters.push((r) => vals.map(String).includes(String(r[c]))), b
       ),
@@ -96,7 +118,37 @@ function fakeAdmin(seed: Record<string, Row[]> = {}) {
     };
     return b;
   }
-  return { t, admin: { from: (table: string) => builder(table) } };
+  return {
+    t,
+    admin: {
+      from: (table: string) => builder(table),
+      auth: {
+        admin: {
+          async getUserById(id: string) {
+            if (options.authError) return { data: { user: null }, error: { message: 'auth lookup failed', status: 500 } };
+            const user = authUsers.find((row) => String(row.id) === String(id)) || null;
+            if (!user) return { data: { user: null }, error: { message: 'User not found', status: 404 } };
+            return { data: { user: { id: String(user.id), email: user.email ?? null } }, error: null };
+          },
+          async getUserByEmail(email: string) {
+            if (options.authError) return { data: { user: null }, error: { message: 'auth lookup failed', status: 500 } };
+            const want = String(email || '')
+              .trim()
+              .toLowerCase();
+            const user =
+              authUsers.find(
+                (row) =>
+                  String(row.email || '')
+                    .trim()
+                    .toLowerCase() === want
+              ) || null;
+            if (!user) return { data: { user: null }, error: null };
+            return { data: { user: { id: String(user.id), email: user.email ?? null } }, error: null };
+          },
+        },
+      },
+    },
+  };
 }
 
 test('contact greeting uses the first name and otherwise falls back later', () => {
@@ -407,7 +459,11 @@ test('concurrent enabled upgrades of one dry_run row send exactly once', async (
 });
 
 test('blocked recipient and missing Resend key skip without sending', async () => {
-  const blocked = fakeAdmin();
+  const blocked = fakeAdmin({
+    organizations: [
+      { id: 77, name: 'Kilo Laser', type: 'service_company', email: 'Larry.Smart@gmail.com', created_by: 'user-1' },
+    ],
+  });
   const mails: unknown[] = [];
   const blockedResult = await maybeSendOrgWelcome({
     organizationId: 77,
@@ -717,6 +773,375 @@ test('owner welcome trigger refuses non-owners', async () => {
     }
   );
   assert.equal(denied.status, 403);
+  assert.equal(db.t.org_welcome_emails.length, 0);
+});
+
+test('created_by without current membership cannot trigger the welcome email', async () => {
+  const db = fakeAdmin({
+    organization_memberships: [],
+    organizations: [{ id: 77, name: 'Kilo Laser', type: 'service_company', email: 'owner@kilo.test', created_by: 'user-1' }],
+  });
+  const denied = await runOrgWelcomeTrigger(
+    new NextRequest('https://repairplanet.net/api/org/welcome', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ organizationId: 77 }),
+    }),
+    {
+      admin: db.admin,
+      hasServiceRole: () => true,
+      getUser: async () => ({ id: 'user-1', email: 'later-owner@kilo.test' }),
+    }
+  );
+  assert.equal(denied.status, 403);
+  assert.equal(db.t.org_welcome_emails.length, 0);
+});
+
+test('a current owner member can still trigger welcome during onboarding', async () => {
+  const db = fakeAdmin();
+  const ok = await runOrgWelcomeTrigger(
+    new NextRequest('https://repairplanet.net/api/org/welcome', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ organizationId: 77 }),
+    }),
+    {
+      admin: db.admin,
+      hasServiceRole: () => true,
+      getUser: async () => ({ id: 'user-1', email: 'founder@kilo.test' }),
+    }
+  );
+  assert.equal(ok.status, 200);
+  assert.equal(db.t.org_welcome_emails.length, 1);
+  assert.equal(db.t.org_welcome_emails[0].recipient_email, 'owner@kilo.test');
+  assert.equal(db.t.org_welcome_emails[0].status, 'dry_run');
+});
+
+test('a later owner cannot replace the first recorded welcome recipient', async () => {
+  const db = fakeAdmin({
+    organization_memberships: [
+      { user_id: 'user-1', organization_id: 77, role: 'company_admin' },
+      { user_id: 'user-2', organization_id: 77, role: 'owner' },
+    ],
+    org_welcome_emails: [
+      {
+        id: WELCOME_ID,
+        organization_id: 77,
+        org_type: 'service_company',
+        recipient_email: 'owner@kilo.test',
+        trigger: 'founder',
+        status: 'dry_run',
+        skip_reason: 'send_disabled',
+      },
+    ],
+  });
+  const later = await runOrgWelcomeTrigger(
+    new NextRequest('https://repairplanet.net/api/org/welcome', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ organizationId: 77 }),
+    }),
+    {
+      admin: db.admin,
+      hasServiceRole: () => true,
+      getUser: async () => ({ id: 'user-2', email: 'second-owner@kilo.test' }),
+    }
+  );
+  assert.equal(later.status, 200);
+  assert.equal(db.t.org_welcome_emails.length, 1);
+  assert.equal(db.t.org_welcome_emails[0].recipient_email, 'owner@kilo.test');
+
+  const enabled = await maybeSendOrgWelcome({
+    organizationId: 77,
+    orgType: 'service_company',
+    recipientEmail: 'second-owner@kilo.test',
+    trigger: 'org_welcome',
+    admin: db.admin,
+    env: {
+      ORG_WELCOME_EMAIL_ENABLED: 'true',
+      ORG_WELCOME_LINK_SECRET: SECRET,
+      RESEND_API_KEY: 're_test',
+    },
+    sendEmail: async () => ({ ok: true, id: 're_keep' }),
+  });
+  assert.equal(enabled.status, 'sent');
+  assert.equal(db.t.org_welcome_emails[0].recipient_email, 'owner@kilo.test');
+});
+
+test('welcome send skips a former member and keeps a shared business inbox', async () => {
+  const enabled = {
+    ORG_WELCOME_EMAIL_ENABLED: 'true',
+    ORG_WELCOME_LINK_SECRET: SECRET,
+    RESEND_API_KEY: 're_test',
+  };
+
+  const blank = fakeAdmin({
+    organizations: [{ id: 77, name: 'Kilo Laser', type: 'service_company', email: '', created_by: 'departed' }],
+    organization_memberships: [{ user_id: 'user-2', organization_id: 77, role: 'owner' }],
+    user_profiles: [{ id: 'departed', email: 'former@kilo.test' }],
+  });
+  const blankMails: unknown[] = [];
+  const blankResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    orgType: 'service_company',
+    trigger: 'org_welcome',
+    admin: blank.admin,
+    env: enabled,
+    sendEmail: async (mail) => {
+      blankMails.push(mail);
+      return { ok: true, id: 're_blank' };
+    },
+  });
+  assert.equal(blankResult.status, 'skipped');
+  assert.equal(blankResult.skip_reason, 'missing_recipient');
+  assert.equal(blankMails.length, 0);
+
+  const matched = fakeAdmin({
+    organizations: [
+      { id: 77, name: 'Kilo Laser', type: 'service_company', email: 'former@kilo.test', created_by: 'departed' },
+    ],
+    organization_memberships: [{ user_id: 'user-2', organization_id: 77, role: 'owner' }],
+    user_profiles: [{ id: 'departed', email: 'former@kilo.test' }],
+  });
+  const matchedMails: unknown[] = [];
+  const matchedResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    recipientEmail: 'former@kilo.test',
+    trigger: 'org_welcome',
+    admin: matched.admin,
+    env: enabled,
+    sendEmail: async (mail) => {
+      matchedMails.push(mail);
+      return { ok: true, id: 're_matched' };
+    },
+  });
+  assert.equal(matchedResult.skip_reason, 'missing_recipient');
+  assert.equal(matchedMails.length, 0);
+
+  const prior = fakeAdmin({
+    organizations: [
+      { id: 77, name: 'Kilo Laser', type: 'service_company', email: 'billing@kilo.test', created_by: 'departed' },
+    ],
+    organization_memberships: [{ user_id: 'user-2', organization_id: 77, role: 'owner' }],
+    user_profiles: [
+      { id: 'departed', email: 'former@kilo.test' },
+      { id: 'user-2', email: 'second-owner@kilo.test' },
+    ],
+    org_welcome_emails: [
+      {
+        id: WELCOME_ID,
+        organization_id: 77,
+        org_type: 'service_company',
+        recipient_email: 'former@kilo.test',
+        trigger: 'founder',
+        status: 'dry_run',
+        skip_reason: 'send_disabled',
+      },
+    ],
+  });
+  const priorMails: Array<{ to: string[] }> = [];
+  const priorResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    recipientEmail: 'former@kilo.test',
+    trigger: 'org_welcome',
+    admin: prior.admin,
+    env: enabled,
+    sendEmail: async (mail) => {
+      priorMails.push(mail);
+      return { ok: true, id: 're_prior' };
+    },
+  });
+  assert.equal(priorResult.status, 'sent');
+  assert.deepEqual(priorMails[0].to, ['billing@kilo.test']);
+  assert.equal(prior.t.org_welcome_emails[0].recipient_email, 'billing@kilo.test');
+
+  const shared = fakeAdmin({
+    organizations: [
+      { id: 77, name: 'Kilo Laser', type: 'service_company', email: 'billing@kilo.test', created_by: 'user-1' },
+    ],
+    organization_memberships: [{ user_id: 'user-1', organization_id: 77, role: 'company_admin' }],
+    user_profiles: [{ id: 'user-1', email: 'founder@kilo.test' }],
+  });
+  const sharedMails: Array<{ to: string[] }> = [];
+  const sharedResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    trigger: 'org_welcome',
+    admin: shared.admin,
+    env: enabled,
+    sendEmail: async (mail) => {
+      sharedMails.push(mail);
+      return { ok: true, id: 're_shared' };
+    },
+  });
+  assert.equal(sharedResult.status, 'sent');
+  assert.deepEqual(sharedMails[0].to, ['billing@kilo.test']);
+});
+
+test('welcome send skips a former founder who has no profile row', async () => {
+  const enabled = {
+    ORG_WELCOME_EMAIL_ENABLED: 'true',
+    ORG_WELCOME_LINK_SECRET: SECRET,
+    RESEND_API_KEY: 're_test',
+  };
+
+  const blank = fakeAdmin(
+    {
+      organizations: [{ id: 77, name: 'Kilo Laser', type: 'service_company', email: '', created_by: 'departed' }],
+      organization_memberships: [{ user_id: 'user-2', organization_id: 77, role: 'owner' }],
+      user_profiles: [],
+      org_welcome_emails: [
+        {
+          id: WELCOME_ID,
+          organization_id: 77,
+          org_type: 'service_company',
+          recipient_email: 'former@kilo.test',
+          trigger: 'founder',
+          status: 'dry_run',
+          skip_reason: 'send_disabled',
+        },
+      ],
+    },
+    { authUsers: [{ id: 'departed', email: 'former@kilo.test' }] }
+  );
+  const blankMails: unknown[] = [];
+  const blankResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    orgType: 'service_company',
+    recipientEmail: 'former@kilo.test',
+    trigger: 'org_welcome',
+    admin: blank.admin,
+    env: enabled,
+    sendEmail: async (mail) => {
+      blankMails.push(mail);
+      return { ok: true, id: 're_blank_auth' };
+    },
+  });
+  assert.equal(blankResult.status, 'skipped');
+  assert.equal(blankResult.skip_reason, 'missing_recipient');
+  assert.equal(blankMails.length, 0);
+
+  const matched = fakeAdmin(
+    {
+      organizations: [
+        { id: 77, name: 'Kilo Laser', type: 'service_company', email: 'former@kilo.test', created_by: 'departed' },
+      ],
+      organization_memberships: [{ user_id: 'user-2', organization_id: 77, role: 'owner' }],
+      user_profiles: [],
+    },
+    { authUsers: [{ id: 'departed', email: 'former@kilo.test' }] }
+  );
+  const matchedMails: unknown[] = [];
+  const matchedResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    recipientEmail: 'former@kilo.test',
+    trigger: 'org_welcome',
+    admin: matched.admin,
+    env: enabled,
+    sendEmail: async (mail) => {
+      matchedMails.push(mail);
+      return { ok: true, id: 're_matched_auth' };
+    },
+  });
+  assert.equal(matchedResult.skip_reason, 'missing_recipient');
+  assert.equal(matchedMails.length, 0);
+
+  const shared = fakeAdmin(
+    {
+      organizations: [
+        { id: 77, name: 'Kilo Laser', type: 'service_company', email: 'billing@kilo.test', created_by: 'departed' },
+      ],
+      organization_memberships: [{ user_id: 'user-2', organization_id: 77, role: 'owner' }],
+      user_profiles: [],
+    },
+    { authUsers: [{ id: 'departed', email: 'former@kilo.test' }, { id: 'user-2', email: 'second-owner@kilo.test' }] }
+  );
+  const sharedMails: Array<{ to: string[] }> = [];
+  const sharedResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    trigger: 'org_welcome',
+    admin: shared.admin,
+    env: enabled,
+    sendEmail: async (mail) => {
+      sharedMails.push(mail);
+      return { ok: true, id: 're_shared_auth' };
+    },
+  });
+  assert.equal(sharedResult.status, 'sent');
+  assert.deepEqual(sharedMails[0].to, ['billing@kilo.test']);
+});
+
+test('welcome send skips when recipient eligibility cannot be determined', async () => {
+  const enabled = {
+    ORG_WELCOME_EMAIL_ENABLED: 'true',
+    ORG_WELCOME_LINK_SECRET: SECRET,
+    RESEND_API_KEY: 're_test',
+  };
+
+  const profileError = fakeAdmin(
+    {
+      organizations: [
+        { id: 77, name: 'Kilo Laser', type: 'service_company', email: 'billing@kilo.test', created_by: 'user-1' },
+      ],
+    },
+    { failTables: ['user_profiles'] }
+  );
+  const profileMails: unknown[] = [];
+  const profileResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    trigger: 'org_welcome',
+    admin: profileError.admin,
+    env: enabled,
+    sendEmail: async (mail) => {
+      profileMails.push(mail);
+      return { ok: true, id: 're_profile_err' };
+    },
+  });
+  assert.equal(profileResult.status, 'skipped');
+  assert.equal(profileMails.length, 0);
+
+  const memberError = fakeAdmin(
+    {
+      organizations: [
+        { id: 77, name: 'Kilo Laser', type: 'service_company', email: 'billing@kilo.test', created_by: 'user-1' },
+      ],
+    },
+    { failTables: ['organization_memberships'] }
+  );
+  const memberMails: unknown[] = [];
+  const memberResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    trigger: 'org_welcome',
+    admin: memberError.admin,
+    env: enabled,
+    sendEmail: async (mail) => {
+      memberMails.push(mail);
+      return { ok: true, id: 're_member_err' };
+    },
+  });
+  assert.equal(memberResult.status, 'skipped');
+  assert.equal(memberMails.length, 0);
+
+  const authError = fakeAdmin(
+    {
+      organizations: [
+        { id: 77, name: 'Kilo Laser', type: 'service_company', email: 'billing@kilo.test', created_by: 'user-1' },
+      ],
+    },
+    { authError: true }
+  );
+  const authMails: unknown[] = [];
+  const authResult = await maybeSendOrgWelcome({
+    organizationId: 77,
+    trigger: 'org_welcome',
+    admin: authError.admin,
+    env: enabled,
+    sendEmail: async (mail) => {
+      authMails.push(mail);
+      return { ok: true, id: 're_auth_err' };
+    },
+  });
+  assert.equal(authResult.status, 'skipped');
+  assert.equal(authMails.length, 0);
 });
 
 test('God welcome interests require the God gate', async () => {

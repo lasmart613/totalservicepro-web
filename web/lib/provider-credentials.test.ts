@@ -213,6 +213,17 @@ test('000979 migration is one psql -1 script and the public function omits the n
   assert.doesNotMatch(pub, /file_available/);
   assert.match(pub, /visible_to_public IS TRUE/);
   assert.match(pub, /SET search_path = ''/);
+  const membership = readFileSync(
+    join(here, '../supabase/migrations/20261228_000992_reviews_credentials_membership.sql'),
+    'utf8'
+  );
+  const nextPub = membership.slice(
+    membership.indexOf('FUNCTION public.provider_credentials_public'),
+    membership.indexOf('COMMENT ON FUNCTION public.provider_credentials_public')
+  );
+  assert.match(nextPub, /c.user_id IS NULL/);
+  assert.match(nextPub, /organization_memberships/);
+  assert.doesNotMatch(membership, /DELETE FROM public\.provider_credentials/i);
   const entries = migration.slice(
     migration.indexOf('FUNCTION public.provider_credentials_entries'),
     migration.indexOf('COMMENT ON FUNCTION public.provider_credentials_entries')

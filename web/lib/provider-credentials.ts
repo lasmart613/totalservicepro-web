@@ -4,7 +4,9 @@
  * The private row (number, image path, user id) stays on
  * public.provider_credentials. Anon and the public directory read
  * provider_credentials_public, which returns id, name, issuer, type,
- * expires_on, and a derived expired flag for a listed service company. This
+ * expires_on, and a derived expired flag for a listed service company.
+ * A tech credential is omitted from that public list while the tech is
+ * no longer a member. Organization-owned credentials stay. This
  * module repeats that projection so an API response cannot carry the number
  * or the image even if a row is passed in.
  *
