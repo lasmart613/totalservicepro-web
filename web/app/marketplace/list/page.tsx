@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { canPostMarketplaceNeed, isPro, isSupplier, isOwnerish, isServiceCompany } from '@/lib/roles';
 import { rememberManufacturerName } from '@/lib/remember-manufacturer';
 import { FREE_LISTING_PHOTO_LIMIT, listingPhotoLimit } from '@/lib/marketplace/storefront';
+import { marketplaceAuthHeaders } from '@/lib/marketplace/client-auth';
 
 type ListingType = 'part' | 'consumable' | 'used' | 'request';
 
@@ -545,9 +546,10 @@ function MarketplaceListContent() {
       else if (isCons) router.push('/marketplace/consumables');
       else if (createdId) {
         if (listingType === 'part') {
+          const headers = await marketplaceAuthHeaders();
           fetch(`/api/marketplace/parts/${encodeURIComponent(createdId)}/checkout`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({ syncOnly: true }),
           }).catch(() => {});
         }
