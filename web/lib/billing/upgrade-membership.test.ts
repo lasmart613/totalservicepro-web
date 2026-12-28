@@ -47,11 +47,15 @@ function membershipClient(opts: { rows?: MembershipRow[]; error?: boolean }) {
   };
 }
 
-test('upgrade admin roles are owner and admin memberships', () => {
+test('upgrade admin roles are owner, admin, and supplier founders', () => {
   assert.equal(isOrgUpgradeAdminRole('owner'), true);
   assert.equal(isOrgUpgradeAdminRole('admin'), true);
   assert.equal(isOrgUpgradeAdminRole('company_admin'), true);
+  assert.equal(isOrgUpgradeAdminRole('parts_supplier'), true);
+  assert.equal(isOrgUpgradeAdminRole('supplier'), true);
   assert.equal(isOrgUpgradeAdminRole('fse'), false);
+  assert.equal(isOrgUpgradeAdminRole('technician'), false);
+  assert.equal(isOrgUpgradeAdminRole('member'), false);
   assert.equal(isOrgUpgradeAdminRole('service_manager'), false);
   assert.equal(isOrgUpgradeAdminRole(null), false);
 });
@@ -69,16 +73,18 @@ test('stale profile pointer is not upgrade membership', async () => {
 });
 
 test('a current member who is not owner or admin cannot upgrade', async () => {
-  const db = membershipClient({
-    rows: [{ user_id: 'user-1', organization_id: ORG_ID, role: 'fse' }],
-  });
-  const result = await requireCurrentOrgUpgradeAdmin(db, 'user-1', ORG_ID);
-  assert.equal(result.ok, false);
-  if (!result.ok) assert.equal(result.status, 403);
+  for (const role of ['fse', 'technician', 'member']) {
+    const db = membershipClient({
+      rows: [{ user_id: 'user-1', organization_id: ORG_ID, role }],
+    });
+    const result = await requireCurrentOrgUpgradeAdmin(db, 'user-1', ORG_ID);
+    assert.equal(result.ok, false, role);
+    if (!result.ok) assert.equal(result.status, 403, role);
+  }
 });
 
-test('owner and company_admin memberships may upgrade', async () => {
-  for (const role of ['owner', 'company_admin', 'admin']) {
+test('owner, company_admin, and supplier founder memberships may upgrade', async () => {
+  for (const role of ['owner', 'company_admin', 'admin', 'parts_supplier', 'supplier']) {
     const db = membershipClient({
       rows: [{ user_id: 'user-1', organization_id: ORG_ID, role }],
     });

@@ -1099,7 +1099,7 @@ test('resend falls forward when invite cannot be reissued, still without returni
   );
   assert.match(followupRedirects[0], /flow=invite/);
   assert.equal(followupRedirects[1].split('?')[0].endsWith('/auth/set-password'), true);
-  assert.doesNotMatch(followupRedirects[1], /[?#]/);
+  assert.match(followupRedirects[1], /inviteId=/);
   assert.doesNotMatch(followupRedirects[1], /flow=invite/);
   assert.equal(result.sent.length, 1);
   assert.deepEqual(result.sent[0].to, [INVITEE]);

@@ -66,6 +66,14 @@ export function callbackDest(input: {
   if (claimAttachedOrganization(claim)) {
     return destAfterInviteClaim(claim, '/onboarding/member');
   }
+  if (
+    inviteInPlay(claim) &&
+    claim?.claimed !== true &&
+    claim?.pendingInvite &&
+    !profileOrgId(input.profile)
+  ) {
+    return '/onboarding/member';
+  }
   if (!profileOrgId(input.profile)) return '/onboarding';
   if (input.isFounder && !input.profile?.onboarding_completed) return '/onboarding';
   const next = input.next || '';

@@ -199,7 +199,8 @@ test('auto-claim does not take the newest row when several open invites exist', 
   assert.equal(result.body.pendingInvite, true);
   assert.deepEqual(result.admin.accepted, []);
   assert.equal(inviteInPlay(result.body as never), true);
-  assert.equal(destAfterInviteClaim(result.body as never, '/onboarding'), '/onboarding');
+  assert.equal(destAfterInviteClaim(result.body as never, '/onboarding'), '/onboarding/member');
+  assert.equal(destAfterInviteClaim(result.body as never, '/onboarding/member'), '/onboarding/member');
 });
 
 test('explicit inviteId still claims that invite when several are open', async () => {

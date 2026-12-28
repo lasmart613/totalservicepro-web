@@ -14,7 +14,7 @@ import { membershipRoleForOrgPowers } from '../org-role.ts';
 
 export const ORG_UPGRADE_FORBIDDEN = 'Only an organization owner or admin can upgrade the plan.';
 
-const UPGRADE_ADMIN_ROLES = new Set(['owner', 'admin', 'company_admin']);
+const UPGRADE_ADMIN_ROLES = new Set(['owner', 'admin', 'company_admin', 'parts_supplier', 'supplier']);
 
 export type OrgUpgradeMembershipResult =
   | { ok: true }

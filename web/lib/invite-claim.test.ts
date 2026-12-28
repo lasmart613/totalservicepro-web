@@ -125,6 +125,33 @@ test('password reset / invite callback claims before founder onboarding', () => 
   const setPassword = readFileSync(join(here, '../app/auth/set-password/page.tsx'), 'utf8');
   assert.match(setPassword, /destAfterInviteClaim/);
   assert.match(setPassword, /inviteInPlay/);
+  assert.match(setPassword, /teamInviteIdFromSearch/);
+});
+
+test('multiple open invites with no org route to the member pending-invite picker', () => {
+  const multi = {
+    ok: true,
+    skipped: true,
+    claimed: false,
+    pendingInvite: true,
+    organization_id: null,
+  };
+  assert.equal(inviteInPlay(multi), true);
+  assert.equal(destAfterInviteClaim(multi, '/onboarding/member'), '/onboarding/member');
+  assert.equal(destAfterInviteClaim(multi, '/onboarding'), '/onboarding/member');
+
+  const setPassword = readFileSync(join(here, '../app/auth/set-password/page.tsx'), 'utf8');
+  assert.match(setPassword, /destAfterInviteClaim\(/);
+  assert.match(setPassword, /'\/onboarding\/member'/);
+
+  const pending = readFileSync(join(here, './pending-signup.ts'), 'utf8');
+  assert.match(pending, /destAfterInviteClaim\(claim, '\/onboarding\/member'\)/);
+
+  const member = readFileSync(join(here, '../app/onboarding/member/page.tsx'), 'utf8');
+  assert.match(member, /fetchMemberships/);
+  assert.match(member, /pendingInvites/);
+  assert.match(member, /acceptTeamInvite/);
+  assert.match(member, /Choose a pending invite/);
 });
 
 test('founder onboarding claims on load and on finish; does not skip claim after save', () => {

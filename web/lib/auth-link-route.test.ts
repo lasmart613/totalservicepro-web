@@ -57,6 +57,11 @@ test('recovery links go to set-password without the team invite heading', () => 
   assert.notEqual(recoveryRedirect(''), `${ORIGIN}/`);
   assert.equal(setupLinkRedirect(ORIGIN, 'reset'), `${ORIGIN}/auth/set-password`);
   assert.equal(setupLinkRedirect(ORIGIN, 'recovery'), `${ORIGIN}/auth/set-password`);
+  assert.equal(
+    setupLinkRedirect(ORIGIN, 'recovery', 42),
+    `${ORIGIN}/auth/set-password?inviteId=42`
+  );
+  assert.equal(recoveryRedirect(ORIGIN, 17), `${ORIGIN}/auth/set-password?inviteId=17`);
   assert.doesNotMatch(redirect, /[?#]/);
   assert.doesNotMatch(redirect, /flow=invite/);
 });
@@ -242,6 +247,7 @@ test('callback, set-password, and email callers use the link-type router', () =>
   assert.match(forgot, /resetPasswordForEmail\(cleanEmail,\s*\{[\s\S]*?redirectTo: recoveryRedirect\(origin\)/);
   assert.match(invite, /setupLinkRedirect\(base, 'invite'/);
   assert.match(invite, /setupLinkRedirect\(base, linkType/);
+  assert.match(setPassword, /teamInviteIdFromSearch/);
   assert.doesNotMatch(invite, /recovery/);
   assert.doesNotMatch(invite, /magiclink/);
   assert.doesNotMatch(invite, /inviteUserByEmail/);

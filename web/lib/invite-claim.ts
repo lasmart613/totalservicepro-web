@@ -67,13 +67,13 @@ export function destAfterInviteClaim(
   fallback: string = '/onboarding'
 ): string {
   if (inviteInPlay(result)) {
-    // Several open invites and no claim yet: stay put so the pending-invite UI can pick.
+    // Several open invites and no claim yet: member setup shows the pending-invite picker.
     if (
       result?.claimed !== true &&
       result?.pendingInvite &&
       (result.organization_id == null || String(result.organization_id).trim() === '')
     ) {
-      return fallback;
+      return '/onboarding/member';
     }
     if (result?.needsMemberOnboarding === false && result.organization_id) return '/hub';
     return '/onboarding/member';
