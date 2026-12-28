@@ -69,6 +69,7 @@ test('parts manage API authorizes owners and soft-deletes', () => {
   assert.match(src, /export async function PATCH/);
   assert.match(src, /export async function DELETE/);
   assert.match(src, /canManageMarketplaceListing/);
+  assert.match(src, /requireCurrentOrgMembershipRole/);
   assert.match(src, /buildListingRemovePayload/);
   assert.match(src, /status: 403/);
 });

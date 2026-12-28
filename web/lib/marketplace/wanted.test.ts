@@ -127,7 +127,21 @@ test('org resolution and manage rights follow membership', () => {
   assert.equal(canManageWanted(post, { userId: 'author', membershipOrgIds: [2655] }), true);
   assert.equal(canManageWanted(post, { userId: 'author', membershipOrgIds: [] }), false);
   assert.equal(canManageWanted(post, { userId: 'other', orgId: 2655, role: 'fse', membershipOrgIds: [2655] }), false);
-  assert.equal(canManageWanted(post, { userId: 'admin', orgId: 2655, role: 'company_admin', membershipOrgIds: [2655] }), true);
+  assert.equal(
+    canManageWanted(post, {
+      userId: 'admin',
+      orgId: 2655,
+      role: 'fse',
+      membershipOrgIds: [2655],
+      memberships: [{ organization_id: 2655, role: 'company_admin' }],
+    }),
+    true
+  );
+  assert.equal(
+    canManageWanted(post, { userId: 'admin', orgId: 2655, role: 'company_admin', membershipOrgIds: [2655] }),
+    false
+  );
+  assert.equal(resolveWantedOrgId(null, { orgId: 2655, membershipOrgIds: [] }), null);
   assert.equal(canManageWanted(post, { userId: 'stranger', orgId: 4, role: 'owner', membershipOrgIds: [4] }), false);
 });
 

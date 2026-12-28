@@ -87,7 +87,6 @@ export function actorListingOrgRole(
   if (!listing || listing.organization_id == null) return '';
   const match = (actor.memberships || []).find((row) => sameOrg(row.organization_id, listing.organization_id));
   if (match) return normalizeRole(match.role);
-  if (actorIsCurrentOrgMember(listing, actor)) return normalizeRole(actor.role);
   return '';
 }
 

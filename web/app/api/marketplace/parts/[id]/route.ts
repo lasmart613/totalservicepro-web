@@ -134,6 +134,23 @@ async function requireManager(
   if (!listing || !isPartListing(listing)) {
     return NextResponse.json({ error: 'Listing not found' }, { status: 404 });
   }
+  if (listing.organization_id != null) {
+    const { requireCurrentOrgMembershipRole, callerWithMembershipRole } = await import(
+      '@/lib/marketplace/storefront-server'
+    );
+    const membership = await requireCurrentOrgMembershipRole(caller.userId, listing.organization_id);
+    if (!membership.ok) {
+      return NextResponse.json({ error: membership.error }, { status: membership.status });
+    }
+    if (!membership.member) {
+      return NextResponse.json({ error: 'You cannot edit this listing' }, { status: 403 });
+    }
+    const memberCaller = callerWithMembershipRole(caller, listing.organization_id, membership.role);
+    if (!canManageMarketplaceListing(listing, memberCaller)) {
+      return NextResponse.json({ error: 'You cannot edit this listing' }, { status: 403 });
+    }
+    return { listing };
+  }
   if (!canManageMarketplaceListing(listing, caller)) {
     return NextResponse.json({ error: 'You cannot edit this listing' }, { status: 403 });
   }

@@ -289,7 +289,7 @@ export function resolveWantedOrgId(
 ): number | null {
   const memberships = actor.membershipOrgIds || [];
   const allowed = (id: string | number | null | undefined) =>
-    sameOrg(id, actor.orgId) || memberships.some((memberId) => sameOrg(memberId, id));
+    memberships.some((memberId) => sameOrg(memberId, id));
   const requestedId = typeof requested === 'number' || typeof requested === 'string' ? requested : null;
   if (requestedId != null && requestedId !== '' && allowed(requestedId)) {
     const n = Number(requestedId);
@@ -309,8 +309,7 @@ export function canManageWanted(post: WantedRecord | null | undefined, actor: Li
   const membershipRole = (actor.memberships || []).find((row) =>
     String(row.organization_id) === String(post.organization_id)
   )?.role;
-  const role = membershipRole ?? actor.role;
-  return isAdmin(role) || normalizeRole(role) === 'owner';
+  return isAdmin(membershipRole) || normalizeRole(membershipRole) === 'owner';
 }
 
 export function prefillWantedFromOrg(

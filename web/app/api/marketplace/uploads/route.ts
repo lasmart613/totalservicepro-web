@@ -4,7 +4,13 @@ import { defaultCatalogKind, parseCatalogSpreadsheet } from '@/lib/marketplace/c
 import { getMarketplaceCaller } from '@/lib/marketplace/caller';
 import type { MarketplaceListingLike } from '@/lib/marketplace/parts';
 import { canBulkUploadSupplierInventory } from '@/lib/marketplace/storefront';
-import { requireStorefrontSeller } from '@/lib/marketplace/storefront-server';
+import {
+  callerWithMembershipRole,
+  requireCurrentOrgMembershipRole,
+  requireStorefrontSeller,
+} from '@/lib/marketplace/storefront-server';
+import { canManageMarketplaceListing } from '@/lib/marketplace/ownership';
+import { MEMBERSHIP_LOOKUP_ERROR } from '@/lib/org-current-membership';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 
 export const dynamic = 'force-dynamic';
@@ -65,9 +71,20 @@ async function insertListing(payload: Record<string, unknown>): Promise<{ id: st
 export async function GET(req: NextRequest) {
   const caller = await getMarketplaceCaller(req);
   if (!caller) return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
+  if (caller.orgId == null) {
+    return NextResponse.json({ ok: true, eligible: false });
+  }
+  const membership = await requireCurrentOrgMembershipRole(caller.userId, caller.orgId);
+  if (!membership.ok) {
+    return NextResponse.json({ error: membership.error || MEMBERSHIP_LOOKUP_ERROR }, { status: membership.status });
+  }
+  if (!membership.member) {
+    return NextResponse.json({ ok: true, eligible: false });
+  }
+  const memberCaller = callerWithMembershipRole(caller, caller.orgId, membership.role);
   return NextResponse.json({
     ok: true,
-    eligible: canBulkUploadSupplierInventory(caller.role, caller.orgType, null),
+    eligible: canBulkUploadSupplierInventory(memberCaller.role, caller.orgType, null),
   });
 }
 
@@ -124,6 +141,17 @@ export async function POST(req: NextRequest) {
 
     for (const row of planned.commits) {
       if (row.action === 'update' && row.existingListingId) {
+        const current = existing.find((item) => String(item.id) === String(row.existingListingId));
+        if (!current || !canManageMarketplaceListing(current, gate.caller)) {
+          failed += 1;
+          results.push({
+            rowNumber: row.rowNumber,
+            action: 'error',
+            listingId: row.existingListingId,
+            error: 'You cannot edit this listing',
+          });
+          continue;
+        }
         const { error } = await admin
           .from('marketplace_listings')
           .update(row.payload)

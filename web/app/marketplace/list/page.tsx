@@ -14,6 +14,7 @@ import { canPostMarketplaceNeed, isPro, isSupplier, isOwnerish, isServiceCompany
 import { rememberManufacturerName } from '@/lib/remember-manufacturer';
 import { FREE_LISTING_PHOTO_LIMIT, listingPhotoLimit } from '@/lib/marketplace/storefront';
 import { marketplaceAuthHeaders } from '@/lib/marketplace/client-auth';
+import { listingInsertFallbackDecision } from '@/lib/marketplace/listing-insert';
 
 type ListingType = 'part' | 'consumable' | 'used' | 'request';
 
@@ -521,19 +522,11 @@ function MarketplaceListContent() {
         .maybeSingle();
       let created = inserted.data;
       if (inserted.error) {
-        // progressive fallback without optional columns
-        const core = { ...payload };
-        delete core.details;
-        delete core.listing_type;
-        delete core.photos;
-        delete core.quantity;
-        delete core.part_number;
-        delete core.organization_id;
-        delete core.wavelength;
-        delete core.year_manufactured;
+        const fallback = listingInsertFallbackDecision(inserted.error, payload);
+        if (!fallback.retry) throw new Error(fallback.error);
         const r2 = await getSupabaseClient()
           .from('marketplace_listings')
-          .insert([core])
+          .insert([fallback.payload])
           .select('id')
           .maybeSingle();
         if (r2.error) throw r2.error;

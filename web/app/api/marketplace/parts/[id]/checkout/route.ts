@@ -83,7 +83,21 @@ export async function POST(
       if (!caller) {
         return NextResponse.json({ error: 'Sign in required' }, { status: 401 });
       }
-      if (!callerMaySyncPartCatalog(listing, caller)) {
+      let manager = caller;
+      if (listing.organization_id != null) {
+        const { requireCurrentOrgMembershipRole, callerWithMembershipRole } = await import(
+          '@/lib/marketplace/storefront-server'
+        );
+        const membership = await requireCurrentOrgMembershipRole(caller.userId, listing.organization_id);
+        if (!membership.ok) {
+          return NextResponse.json({ error: membership.error }, { status: membership.status });
+        }
+        if (!membership.member) {
+          return NextResponse.json({ error: 'You cannot sync this listing' }, { status: 403 });
+        }
+        manager = callerWithMembershipRole(caller, listing.organization_id, membership.role);
+      }
+      if (!callerMaySyncPartCatalog(listing, manager)) {
         return NextResponse.json({ error: 'You cannot sync this listing' }, { status: 403 });
       }
       // Sync runs server-side; Stripe product/price ids are never returned to clients.

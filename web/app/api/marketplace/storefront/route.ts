@@ -12,11 +12,14 @@ import {
   supplierGetsFeaturedPlacement,
 } from '@/lib/marketplace/storefront';
 import {
+  callerWithMembershipRole,
   loadSellerOrg,
   normalizeStorefrontWrite,
+  requireCurrentOrgMembershipRole,
   requireStorefrontSeller,
   resolveStorefrontSlug,
 } from '@/lib/marketplace/storefront-server';
+import { MEMBERSHIP_LOOKUP_ERROR } from '@/lib/org-current-membership';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,9 +48,17 @@ export async function GET(req: NextRequest) {
     if (caller.orgId == null) {
       return NextResponse.json({ error: 'Your profile is not linked to an organization yet.' }, { status: 403 });
     }
+    const membership = await requireCurrentOrgMembershipRole(caller.userId, caller.orgId);
+    if (!membership.ok) {
+      return NextResponse.json({ error: membership.error || MEMBERSHIP_LOOKUP_ERROR }, { status: membership.status });
+    }
+    if (!membership.member) {
+      return NextResponse.json({ error: 'You are not a current member of this organization.' }, { status: 403 });
+    }
+    const memberCaller = callerWithMembershipRole(caller, caller.orgId, membership.role);
     const org = await loadSellerOrg(caller.orgId);
     if (!org) return NextResponse.json({ error: 'Organization not found' }, { status: 404 });
-    const eligible = canEnableSupplierStorefront(caller.role, org.type, org);
+    const eligible = canEnableSupplierStorefront(memberCaller.role, org.type, org);
     return NextResponse.json({ ...payload(org, eligible), orgType: org.type, organizationId: org.id ?? caller.orgId });
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : 'Server error';

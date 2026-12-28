@@ -131,6 +131,19 @@ test('current owners and admins can manage a teammate listing', () => {
   );
 });
 
+test('a stale profile admin role does not manage a teammate listing without the membership role', () => {
+  assert.equal(
+    canManageMarketplaceListing(listing, {
+      userId: 'larry',
+      orgId: 42,
+      role: 'company_admin',
+      membershipOrgIds: [42],
+      memberships: [{ organization_id: 42, role: 'fse' }],
+    }),
+    false
+  );
+});
+
 test('other current members cannot manage a teammate listing', () => {
   assert.equal(
     canManageMarketplaceListing(listing, {

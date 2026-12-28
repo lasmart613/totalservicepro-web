@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { MEMBERSHIP_LOOKUP_ERROR } from '../org-current-membership.ts';
+import { decideStorefrontSellerAccess } from './storefront-server.ts';
+import type { MarketplaceCaller } from './caller.ts';
+
+const web = join(dirname(fileURLToPath(import.meta.url)), '../..');
+
+const org = {
+  id: 42,
+  name: 'Cedar Parts',
+  type: 'parts_supplier',
+  is_premium: true,
+  subscription_tier: 'premium',
+};
+
+function caller(overrides: Partial<MarketplaceCaller> = {}): MarketplaceCaller {
+  return {
+    userId: 'user-1',
+    email: 'seller@cedar.test',
+    orgId: 42,
+    role: 'owner',
+    orgType: 'parts_supplier',
+    membershipOrgIds: [42],
+    memberships: [{ organization_id: 42, role: 'owner' }],
+    ...overrides,
+  };
+}
+
+test('a current owner member can manage the storefront', () => {
+  const decision = decideStorefrontSellerAccess({
+    caller: caller(),
+    membership: { ok: true, member: true, role: 'owner' },
+    org,
+  });
+  assert.equal(decision.ok, true);
+  if (decision.ok) assert.equal(decision.caller.role, 'owner');
+});
+
+test('a former member with a stale profile org and owner role cannot manage the storefront', () => {
+  const decision = decideStorefrontSellerAccess({
+    caller: caller({ membershipOrgIds: [], memberships: [] }),
+    membership: { ok: true, member: false, role: null },
+    org,
+  });
+  assert.equal(decision.ok, false);
+  if (!decision.ok) {
+    assert.equal(decision.status, 403);
+    assert.match(decision.error, /current member/);
+  }
+});
+
+test('storefront role checks use the current membership role, not a stale profile role', () => {
+  const allowed = decideStorefrontSellerAccess({
+    caller: caller({ role: 'customer' }),
+    membership: { ok: true, member: true, role: 'owner' },
+    org,
+    bulk: true,
+  });
+  assert.equal(allowed.ok, true);
+  if (allowed.ok) assert.equal(allowed.caller.role, 'owner');
+
+  const denied = decideStorefrontSellerAccess({
+    caller: caller({ role: 'owner', orgType: 'laser_clinic' }),
+    membership: { ok: true, member: true, role: 'customer' },
+    org: { ...org, type: 'laser_clinic' },
+    bulk: true,
+  });
+  assert.equal(denied.ok, false);
+  if (!denied.ok) assert.equal(denied.status, 403);
+});
+
+test('membership lookup failures fail closed', () => {
+  const decision = decideStorefrontSellerAccess({
+    caller: caller(),
+    membership: { ok: false, status: 503, error: MEMBERSHIP_LOOKUP_ERROR },
+    org,
+  });
+  assert.equal(decision.ok, false);
+  if (!decision.ok) {
+    assert.equal(decision.status, 503);
+    assert.equal(decision.error, MEMBERSHIP_LOOKUP_ERROR);
+  }
+});
+
+test('storefront and upload routes require current membership before service-role work', () => {
+  const helper = readFileSync(join(web, 'lib/marketplace/storefront-server.ts'), 'utf8');
+  assert.match(helper, /lookupCurrentOrgMembershipRole/);
+  assert.match(helper, /decideStorefrontSellerAccess/);
+  const storefront = readFileSync(join(web, 'app/api/marketplace/storefront/route.ts'), 'utf8');
+  assert.match(storefront, /requireCurrentOrgMembershipRole/);
+  assert.match(storefront, /requireStorefrontSeller/);
+  const uploads = readFileSync(join(web, 'app/api/marketplace/uploads/route.ts'), 'utf8');
+  assert.match(uploads, /requireStorefrontSeller/);
+  assert.match(uploads, /requireCurrentOrgMembershipRole/);
+  assert.match(uploads, /canManageMarketplaceListing/);
+  const parts = readFileSync(join(web, 'app/api/marketplace/parts/[id]/route.ts'), 'utf8');
+  assert.match(parts, /requireCurrentOrgMembershipRole/);
+  const checkout = readFileSync(join(web, 'app/api/marketplace/parts/[id]/checkout/route.ts'), 'utf8');
+  assert.match(checkout, /requireCurrentOrgMembershipRole/);
+});
