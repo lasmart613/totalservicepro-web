@@ -50,6 +50,10 @@ test('overlapping checkout deliveries credit a session only once', async () => {
           filters[col] = val;
           return api;
         },
+        is(col: string, val: unknown) {
+          filters[col] = val;
+          return api;
+        },
         or(filter: string) {
           if (table === 'service_invoices') lastFilter = filter;
           return api;
@@ -241,6 +245,9 @@ function invoiceWriter(opts: {
         eq() {
           return api;
         },
+        is() {
+          return api;
+        },
         or() {
           return api;
         },
@@ -356,6 +363,9 @@ test('a retry after a successful invoice write credits the session only once', a
         eq() {
           return api;
         },
+        is() {
+          return api;
+        },
         or() {
           return api;
         },
@@ -417,6 +427,7 @@ test('an ambiguous legacy session is flagged once and a failed flag write is ret
   let failWrite = true;
   const writer = {
     from(table: string) {
+      const filters: Record<string, unknown> = {};
       let op: 'select' | 'update' | 'insert' = 'select';
       let payload: Record<string, unknown> | null = null;
       const api = {
@@ -432,7 +443,12 @@ test('an ambiguous legacy session is flagged once and a failed flag write is ret
           if (table === 'notifications') notes += 1;
           return Promise.resolve({ error: null });
         },
-        eq() {
+        eq(col: string, val: unknown) {
+          filters[col] = val;
+          return api;
+        },
+        is(col: string, val: unknown) {
+          filters[col] = val;
           return api;
         },
         or() {
@@ -447,6 +463,7 @@ test('an ambiguous legacy session is flagged once and a failed flag write is ret
           }
           if (table === 'service_invoices' && op === 'update') {
             if (failWrite) return { data: null, error: { message: 'flag write failed' } };
+            if (!invoiceStateMatches(stored, filters)) return { data: null, error: null };
             writes += 1;
             stored = { ...stored, ...payload };
             return { data: { id: '44' }, error: null };
@@ -491,4 +508,202 @@ test('an ambiguous legacy session is flagged once and a failed flag write is ret
   assert.equal(writes, 1);
   assert.equal(notes, 1);
   assert.equal(Number(stored.amount_paid), 100);
+});
+
+function invoiceStateMatches(stored: Record<string, unknown>, filters: Record<string, unknown>): boolean {
+  for (const [col, val] of Object.entries(filters)) {
+    if (col === 'invoice_data') {
+      if (JSON.stringify(stored.invoice_data ?? null) !== JSON.stringify(val ?? null)) return false;
+      continue;
+    }
+    if (val == null) {
+      if (stored[col] != null) return false;
+      continue;
+    }
+    if (String(stored[col] ?? '') !== String(val)) return false;
+  }
+  return true;
+}
+
+test('a concurrent invoice change is not overwritten by a reconciliation flag', async () => {
+  let stored: Record<string, unknown> = {
+    id: '44',
+    total: 100,
+    status: 'paid',
+    amount_paid: 100,
+    payment_method: 'Check',
+    invoice_number: '1044',
+    customer_name: 'Clinic',
+    created_by: 'user-1',
+    organization_id: 42,
+    updated_at: '2026-12-01T00:00:00.000Z',
+    invoice_data: {
+      deposit: 100,
+      stripe_checkout_session_id: 'cs_test_retry1',
+      stripe_checkout_session_ids: ['cs_test_retry1'],
+      last_payment_method: 'Check',
+    },
+  };
+  let writes = 0;
+  let notes = 0;
+  let raced = false;
+  const writer = {
+    from(table: string) {
+      const filters: Record<string, unknown> = {};
+      let op: 'select' | 'update' | 'insert' = 'select';
+      let payload: Record<string, unknown> | null = null;
+      const api = {
+        select() {
+          return api;
+        },
+        update(next: Record<string, unknown>) {
+          op = 'update';
+          payload = next;
+          return api;
+        },
+        insert() {
+          if (table === 'notifications') notes += 1;
+          return Promise.resolve({ error: null });
+        },
+        eq(col: string, val: unknown) {
+          filters[col] = val;
+          return api;
+        },
+        is(col: string, val: unknown) {
+          filters[col] = val;
+          return api;
+        },
+        or() {
+          return api;
+        },
+        limit() {
+          return api;
+        },
+        maybeSingle: async () => {
+          if (table === 'service_invoices' && op === 'select') {
+            return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
+          }
+          if (table === 'service_invoices' && op === 'update') {
+            if (!raced) {
+              raced = true;
+              stored = {
+                ...stored,
+                amount_paid: 140,
+                updated_at: '2026-12-01T00:01:00.000Z',
+                invoice_data: {
+                  ...(stored.invoice_data as Record<string, unknown>),
+                  deposit: 140,
+                  note: 'concurrent payment',
+                },
+              };
+            }
+            if (!invoiceStateMatches(stored, filters)) return { data: null, error: null };
+            writes += 1;
+            stored = { ...stored, ...payload };
+            return { data: { id: '44' }, error: null };
+          }
+          return { data: null, error: null };
+        },
+      };
+      return api;
+    },
+  };
+
+  const result = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.applied.needsReconciliation, true);
+    assert.equal(result.applied.amountPaid, 140);
+  }
+  assert.equal(writes, 1);
+  assert.equal(notes, 1);
+  assert.equal(Number(stored.amount_paid), 140);
+  const data = stored.invoice_data as Record<string, unknown>;
+  assert.equal(data.note, 'concurrent payment');
+  assert.equal(data.deposit, 140);
+  assert.deepEqual(data.stripe_checkout_sessions_needing_reconciliation, ['cs_test_retry1']);
+});
+
+test('legacy JSON-string invoice_data can still be flagged for reconciliation', async () => {
+  const raw = JSON.stringify({
+    deposit: 100,
+    stripe_checkout_session_id: 'cs_test_retry1',
+    stripe_checkout_session_ids: ['cs_test_retry1'],
+    last_payment_method: 'Check',
+  });
+  let stored: Record<string, unknown> = {
+    id: '44',
+    total: 100,
+    status: 'paid',
+    amount_paid: 100,
+    payment_method: 'Check',
+    invoice_number: '1044',
+    created_by: 'user-1',
+    organization_id: 42,
+    invoice_data: raw,
+  };
+  let writes = 0;
+  const writer = {
+    from(table: string) {
+      const filters: Record<string, unknown> = {};
+      let op: 'select' | 'update' | 'insert' = 'select';
+      let payload: Record<string, unknown> | null = null;
+      const api = {
+        select() {
+          return api;
+        },
+        update(next: Record<string, unknown>) {
+          op = 'update';
+          payload = next;
+          return api;
+        },
+        insert() {
+          return Promise.resolve({ error: null });
+        },
+        eq(col: string, val: unknown) {
+          filters[col] = val;
+          return api;
+        },
+        is(col: string, val: unknown) {
+          filters[col] = val;
+          return api;
+        },
+        or() {
+          return api;
+        },
+        limit() {
+          return api;
+        },
+        maybeSingle: async () => {
+          if (table === 'service_invoices' && op === 'select') {
+            return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
+          }
+          if (table === 'service_invoices' && op === 'update') {
+            if (!invoiceStateMatches(stored, filters)) return { data: null, error: null };
+            writes += 1;
+            stored = { ...stored, ...payload };
+            return { data: { id: '44' }, error: null };
+          }
+          return { data: null, error: null };
+        },
+      };
+      return api;
+    },
+  };
+
+  const result = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(result.ok, true);
+  if (result.ok) assert.equal(result.applied.needsReconciliation, true);
+  assert.equal(writes, 1);
+  assert.equal(typeof stored.invoice_data, 'object');
+  assert.deepEqual(
+    (stored.invoice_data as Record<string, unknown>).stripe_checkout_sessions_needing_reconciliation,
+    ['cs_test_retry1']
+  );
 });

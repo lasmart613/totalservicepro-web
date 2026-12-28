@@ -15,6 +15,7 @@ export type InvoicePaymentRow = {
   invoice_data?: unknown;
   amount_paid?: number | string | null;
   payment_method?: string | null;
+  updated_at?: string | null;
   /** Claim column. Set only when a Checkout payment is applied. */
   stripe_session_id?: string | null;
 };

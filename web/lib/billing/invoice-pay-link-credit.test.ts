@@ -44,6 +44,7 @@ function sharedDb(invoice: Row) {
   let notes = 0;
   const client = {
     notes: () => notes,
+    notifications: () => tables.notifications,
     invoice: () => tables.service_invoices[0],
     auth: {
       getUser: async () => ({ data: { user: { id: 'user-1', email: 'ada@cedar.test' } }, error: null }),
@@ -74,6 +75,10 @@ function sharedDb(invoice: Row) {
           filters.push({ col, val });
           return api;
         },
+        is(col: string, val: unknown) {
+          filters.push({ col, val });
+          return api;
+        },
         or(filter: string) {
           orFilter = filter;
           return api;
@@ -84,7 +89,13 @@ function sharedDb(invoice: Row) {
         maybeSingle: async () => {
           const rows = tables[table] || [];
           const found = rows.find((row) =>
-            filters.every((filter) => row[filter.col] != null && String(row[filter.col]) === String(filter.val))
+            filters.every((filter) => {
+              if (filter.col === 'invoice_data') {
+                return JSON.stringify(row[filter.col] ?? null) === JSON.stringify(filter.val ?? null);
+              }
+              if (filter.val == null) return row[filter.col] == null;
+              return row[filter.col] != null && String(row[filter.col]) === String(filter.val);
+            })
           );
           if (op === 'select') return { data: found ? { ...found, invoice_data: found.invoice_data } : null, error: null };
           if (op === 'update' && found && payload) {
@@ -352,6 +363,8 @@ test('a cash-copied unpaid link is flagged through webhook and confirm instead o
     assert.equal(first.needsReconciliation, true);
     assert.equal(Number(db.invoice().amount_paid), 100);
     assert.equal(db.notes(), 1);
+    assert.equal(db.notifications()[0].type, 'general');
+    assert.equal(db.notifications()[0].link, '/invoices/new?id=42');
     const flagged = db.invoice().invoice_data as Record<string, unknown>;
     assert.deepEqual(flagged.stripe_checkout_sessions_needing_reconciliation, ['cs_test_copied']);
 

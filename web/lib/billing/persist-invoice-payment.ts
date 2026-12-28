@@ -29,6 +29,31 @@ export type AppliedInvoicePayment = {
   needsReconciliation?: boolean;
 };
 
+/**
+ * Live `notifications_type_check` allowlist. Reconciliation notices use
+ * `general`. notifyShopOfPayment is unchanged here; draft #438 updates that
+ * existing payment notice separately.
+ */
+export const LIVE_NOTIFICATION_TYPES = [
+  'thread_reply',
+  'post_reply',
+  'answer_accepted',
+  'mention',
+  'reaction',
+  'ticket_assigned',
+  'ticket_updated',
+  'ticket_scheduled',
+  'listing_offer',
+  'offer_accepted',
+  'offer_declined',
+  'bid_accepted',
+  'bid_declined',
+  'general',
+  'system',
+] as const;
+
+export const INVOICE_RECONCILIATION_NOTIFICATION_TYPE = 'general' as const;
+
 function meta(session: StripeObject): Record<string, string> {
   const m = session.metadata;
   if (!m || typeof m !== 'object') return {};
@@ -165,28 +190,39 @@ export async function applyInvoiceCheckoutSession(input: {
  * unchanged, the session is recorded for a person to check in Stripe, and a
  * replay does not notify again.
  */
-async function flagAmbiguousLegacySession(
-  writer: SupabaseClient,
-  row: InvoicePaymentRow,
-  invoiceId: string,
-  sessionId: string
-): Promise<InvoiceCheckoutApplyResult> {
-  const alreadyFlagged = sessionAlreadyFlaggedForReconciliation(row, sessionId);
-  if (!alreadyFlagged) {
-    const invoice_data = flagLegacySessionForReconciliation(row.invoice_data, sessionId);
-    const { error } = await writer
-      .from('service_invoices')
-      .update({ invoice_data, updated_at: new Date().toISOString() })
-      .eq('id', invoiceId)
-      .select('id')
-      .maybeSingle();
-    if (error) return { ok: false, reason: error.message || 'update_failed', retry: true };
-    console.warn('[billing/invoice-payment] legacy checkout session needs reconciliation', {
-      invoiceId,
-      sessionId,
-    });
-    await notifyShopOfReconciliation(writer, row);
+type InvoiceStateQuery = {
+  eq: (col: string, val: unknown) => InvoiceStateQuery;
+  is: (col: string, val: null) => InvoiceStateQuery;
+  select: (cols: string) => { maybeSingle: () => Promise<{ data: { id?: unknown } | null; error: { message?: string } | null }> };
+};
+
+function applyPreviousInvoiceState(query: InvoiceStateQuery, row: InvoicePaymentRow): InvoiceStateQuery {
+  let next = query;
+  if (row.updated_at != null && String(row.updated_at).trim()) {
+    next = next.eq('updated_at', row.updated_at);
   }
+  if (row.amount_paid != null && row.amount_paid !== '') {
+    next = next.eq('amount_paid', row.amount_paid);
+  }
+  if (row.invoice_data == null) {
+    next = next.is('invoice_data', null);
+  } else {
+    // Keep the previously read value as-is so a legacy JSON string still matches.
+    next = next.eq('invoice_data', row.invoice_data);
+  }
+  return next;
+}
+
+async function loadInvoiceRow(
+  writer: SupabaseClient,
+  invoiceId: string
+): Promise<{ ok: true; row: InvoicePaymentRow | null } | { ok: false; reason: string }> {
+  const { data, error } = await writer.from('service_invoices').select('*').eq('id', invoiceId).maybeSingle();
+  if (error) return { ok: false, reason: error.message || 'load_failed' };
+  return { ok: true, row: (data as InvoicePaymentRow | null) || null };
+}
+
+function reconciliationResult(row: InvoicePaymentRow, invoiceId: string): InvoiceCheckoutApplyResult {
   return {
     ok: true,
     applied: {
@@ -197,6 +233,60 @@ async function flagAmbiguousLegacySession(
       needsReconciliation: true,
     },
   };
+}
+
+async function flagAmbiguousLegacySession(
+  writer: SupabaseClient,
+  row: InvoicePaymentRow,
+  invoiceId: string,
+  sessionId: string
+): Promise<InvoiceCheckoutApplyResult> {
+  let current = row;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (alreadyAppliedSession(current, sessionId)) {
+      return {
+        ok: true,
+        applied: {
+          invoiceId,
+          status: String(current.status || 'paid'),
+          amountPaid: money2(Number(current.amount_paid) || 0),
+          alreadyApplied: true,
+        },
+      };
+    }
+    if (!checkoutSessionNeedsReconciliation(current, sessionId)) {
+      return { ok: false, reason: 'invoice_changed', retry: true };
+    }
+    if (sessionAlreadyFlaggedForReconciliation(current, sessionId)) {
+      return reconciliationResult(current, invoiceId);
+    }
+
+    const invoice_data = flagLegacySessionForReconciliation(current.invoice_data, sessionId);
+    const query = applyPreviousInvoiceState(
+      writer
+        .from('service_invoices')
+        .update({ invoice_data, updated_at: new Date().toISOString() })
+        .eq('id', invoiceId) as unknown as InvoiceStateQuery,
+      current
+    );
+    const { data, error } = await query.select('id').maybeSingle();
+    if (error) return { ok: false, reason: error.message || 'update_failed', retry: true };
+    if (!data) {
+      const loaded = await loadInvoiceRow(writer, invoiceId);
+      if (!loaded.ok) return { ok: false, reason: loaded.reason, retry: true };
+      if (!loaded.row) return { ok: false, reason: 'invoice_not_found', retry: false };
+      current = loaded.row;
+      continue;
+    }
+
+    console.warn('[billing/invoice-payment] legacy checkout session needs reconciliation', {
+      invoiceId,
+      sessionId,
+    });
+    await notifyShopOfReconciliation(writer, current);
+    return reconciliationResult(current, invoiceId);
+  }
+  return { ok: false, reason: 'invoice_changed', retry: true };
 }
 
 /**
@@ -273,7 +363,7 @@ async function notifyShopOfReconciliation(
     try {
       const row: Record<string, unknown> = {
         user_id: userId,
-        type: 'invoice_paid',
+        type: INVOICE_RECONCILIATION_NOTIFICATION_TYPE,
         message,
         is_read: false,
         link,
