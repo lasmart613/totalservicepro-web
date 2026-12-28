@@ -12,7 +12,9 @@ export function isClientLockedInvoicePaymentKey(key: string): boolean {
     name.includes('checkout_session') ||
     name === 'stripe_checkout_expired_ids' ||
     name === 'stripe_checkout_expired_at' ||
-    name === 'stripe_session_id'
+    name === 'stripe_session_id' ||
+    name === 'stripe_credited_session_id' ||
+    name === 'stripe_open_checkout_session_id'
   );
 }
 

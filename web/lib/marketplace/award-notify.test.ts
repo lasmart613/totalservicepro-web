@@ -100,6 +100,47 @@ test('award notify writes the accepted awarded bid and skips other bids', async 
   assert.equal(pending.inserts.length, 0);
 });
 
+test('an older awarded request can notify only its single accepted bid', async () => {
+  const legacy = fakeAdmin({
+    bids: [
+      { id: 'bid-win', request_id: 'req-1', bidder_id: 'winner-1', status: 'accepted' },
+      { id: 'bid-lose', request_id: 'req-1', bidder_id: 'loser-1', status: 'rejected' },
+    ],
+    service_requests: [
+      {
+        id: 'req-1',
+        title: 'Laser repair',
+        created_by: 'owner-1',
+        posted_by: 'owner-1',
+        status: 'awarded',
+        awarded_bid_id: null,
+      },
+    ],
+  });
+  const ok = await runAwardNotify(request({ requestId: 'req-1', bidId: 'bid-win' }), deps(legacy.admin));
+  assert.equal(ok.status, 200);
+  assert.equal(legacy.inserts.length, 1);
+
+  const ambiguous = fakeAdmin({
+    bids: [
+      { id: 'bid-win', request_id: 'req-1', bidder_id: 'winner-1', status: 'accepted' },
+      { id: 'bid-other', request_id: 'req-1', bidder_id: 'other-1', status: 'accepted' },
+    ],
+    service_requests: [
+      {
+        id: 'req-1',
+        title: 'Laser repair',
+        created_by: 'owner-1',
+        posted_by: 'owner-1',
+        status: 'awarded',
+      },
+    ],
+  });
+  const denied = await runAwardNotify(request({ requestId: 'req-1', bidId: 'bid-win' }), deps(ambiguous.admin));
+  assert.equal(denied.status, 409);
+  assert.equal(ambiguous.inserts.length, 0);
+});
+
 test('award notify refuses a non-owner and writes nothing', async () => {
   const db = fakeAdmin(awarded);
   const denied = await runAwardNotify(

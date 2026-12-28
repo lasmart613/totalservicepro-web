@@ -109,10 +109,73 @@ function recordedWelcomeRecipient(value: unknown): string {
   return email;
 }
 
-async function loadFounderEmail(admin: AdminLike, createdBy: string | null | undefined): Promise<string> {
+async function currentMemberIds(admin: AdminLike, organizationId: string | number): Promise<Set<string>> {
+  const { data } = await admin
+    .from('organization_memberships')
+    .select('user_id')
+    .eq('organization_id', organizationId);
+  const ids = new Set<string>();
+  for (const row of data || []) {
+    if (row?.user_id) ids.add(String(row.user_id));
+  }
+  return ids;
+}
+
+async function profilesForEmail(admin: AdminLike, email: string): Promise<Array<{ id: string; email: string }>> {
+  const { data } = await admin.from('user_profiles').select('id, email');
+  const want = recordedWelcomeRecipient(email);
+  const hits: Array<{ id: string; email: string }> = [];
+  for (const row of data || []) {
+    if (recordedWelcomeRecipient(row?.email) === want && row?.id) {
+      hits.push({ id: String(row.id), email: want });
+    }
+  }
+  return hits;
+}
+
+/**
+ * A welcome recipient is eligible when it is a current member's address, or a
+ * shared business inbox that is not tied to a former member. A former member's
+ * address is never eligible, including when it is stored as the organization email.
+ */
+async function welcomeRecipientEligible(
+  admin: AdminLike,
+  organizationId: string | number,
+  email: string
+): Promise<boolean> {
+  const recipient = recordedWelcomeRecipient(email);
+  if (!recipient) return false;
+  const members = await currentMemberIds(admin, organizationId);
+  const profiles = await profilesForEmail(admin, recipient);
+  if (profiles.length === 0) return true;
+  return profiles.some((profile) => members.has(profile.id));
+}
+
+async function loadFounderEmail(
+  admin: AdminLike,
+  organizationId: string | number,
+  createdBy: string | null | undefined
+): Promise<string> {
   if (!createdBy) return '';
+  const members = await currentMemberIds(admin, organizationId);
+  if (!members.has(String(createdBy))) return '';
   const { data } = await admin.from('user_profiles').select('email').eq('id', createdBy).maybeSingle();
-  return recordedWelcomeRecipient(data?.email);
+  const email = recordedWelcomeRecipient(data?.email);
+  if (!email) return '';
+  return (await welcomeRecipientEligible(admin, organizationId, email)) ? email : '';
+}
+
+async function resolveWelcomeRecipient(
+  admin: AdminLike,
+  organizationId: string | number,
+  candidates: unknown[]
+): Promise<string> {
+  for (const candidate of candidates) {
+    const email = recordedWelcomeRecipient(candidate);
+    if (!email) continue;
+    if (await welcomeRecipientEligible(admin, organizationId, email)) return email;
+  }
+  return '';
 }
 
 async function loadProfileFirstName(admin: AdminLike, userId: string | null | undefined): Promise<string | null> {
@@ -214,12 +277,13 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
     const org = await loadOrg(admin, orgId);
     const orgType = String(input.orgType || org?.type || '');
     const bucket = mapOrgTypeToWelcomeBucket(orgType);
-    const priorRecipient = recordedWelcomeRecipient(prior.row?.recipient_email);
-    const recipientRaw =
-      priorRecipient ||
-      String(input.recipientEmail || org?.email || '')
-        .trim()
-        .toLowerCase();
+    const founderEmail = await loadFounderEmail(admin, orgId, org?.created_by);
+    const recipientRaw = await resolveWelcomeRecipient(admin, orgId, [
+      prior.row?.recipient_email,
+      org?.email,
+      founderEmail,
+      input.recipientEmail,
+    ]);
     const companyName = input.companyName ?? org?.name ?? null;
     const profileFirst = await loadProfileFirstName(admin, input.userId);
     const contactName = welcomeContactFirstName(input.contactName, profileFirst, org?.contact_name);
@@ -257,6 +321,9 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
 
     if (!bucket) return writeSkip('skipped', 'unknown_org_type');
     if (!recipientRaw) return writeSkip('skipped', 'missing_recipient');
+    if (!(await welcomeRecipientEligible(admin, orgId, recipientRaw))) {
+      return writeSkip('skipped', 'ineligible_recipient');
+    }
     if (isForbiddenWelcomeRecipient(recipientRaw, env) || isForbiddenWelcomeRecipient(to, env)) {
       return writeSkip('skipped', 'blocked_recipient');
     }
@@ -329,6 +396,13 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
     const from = orgWelcomeFromAddress(env);
 
     try {
+      if (!(await welcomeRecipientEligible(admin, orgId, recipientRaw))) {
+        await admin
+          .from('org_welcome_emails')
+          .update({ status: 'skipped', skip_reason: 'ineligible_recipient' })
+          .eq('id', welcomeId);
+        return { ok: true, status: 'skipped', skip_reason: 'ineligible_recipient', welcome_id: welcomeId };
+      }
       const sent = await (input.sendEmail ?? ((m) => defaultSend(resendKey, m)))({
         to: [to],
         from,
@@ -450,11 +524,15 @@ export async function runOrgWelcomeTrigger(req: NextRequest, deps: OrgWelcomeRou
   const org = await loadOrg(admin, organizationId as string | number);
   const metaFirst =
     user.user_metadata && typeof user.user_metadata.first_name === 'string' ? user.user_metadata.first_name : null;
-  const founderEmail = await loadFounderEmail(admin, org?.created_by);
+  const founderEmail = await loadFounderEmail(admin, organizationId as string | number, org?.created_by);
+  const orgEmail = recordedWelcomeRecipient(org?.email);
+  const orgEmailOk = orgEmail
+    ? await welcomeRecipientEligible(admin, organizationId as string | number, orgEmail)
+    : false;
   await maybeSendOrgWelcomeSafe({
     organizationId: organizationId as string | number,
     orgType: org?.type,
-    recipientEmail: recordedWelcomeRecipient(org?.email) || founderEmail || null,
+    recipientEmail: (orgEmailOk ? orgEmail : '') || founderEmail || null,
     companyName: org?.name,
     contactName: welcomeContactFirstName(metaFirst, org?.contact_name),
     userId: user.id,

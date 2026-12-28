@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { NextRequest } from 'next/server';
-import { invoiceDataObject, parseInvoiceData } from './apply-invoice-payment.ts';
+import { parseInvoiceData } from './apply-invoice-payment.ts';
 import { INVOICE_PAYMENT_LINK_UNAVAILABLE } from './invoice-payment-url.ts';
 import { runInvoicePayStatus, type InvoicePayStatusDeps } from '../../app/api/billing/invoices/pay-status/route.ts';
 
@@ -65,19 +65,30 @@ test('a bad payment_url is the same unavailable response as a missing link', asy
   }
 });
 
-test('string invoice_data never redirects', async () => {
-  const planted = JSON.stringify({
+test('string invoice_data still pays only an allowed Checkout URL', async () => {
+  const stored = JSON.stringify({
     payment_url: CHECKOUT,
     stripe_checkout_session_id: SESSION,
   });
-  assert.equal(parseInvoiceData(planted).payment_url, CHECKOUT);
-  assert.equal(invoiceDataObject(planted), null);
-  const res = await runInvoicePayStatus(
+  assert.equal(parseInvoiceData(stored).payment_url, CHECKOUT);
+  const ok = await runInvoicePayStatus(
+    request('?id=9&session=' + SESSION),
+    deps({ status: 'sent', invoice_data: stored })
+  );
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { voided: false, payable: true, paymentUrl: CHECKOUT });
+
+  const planted = JSON.stringify({
+    payment_url: 'https://evil.example/phish',
+    stripe_checkout_session_id: SESSION,
+  });
+  const blocked = await runInvoicePayStatus(
     request('?id=9&session=' + SESSION),
     deps({ status: 'sent', invoice_data: planted })
   );
-  assert.equal(res.status, 404);
-  const body = await res.json();
-  assert.equal(body.error, 'Invoice not found.');
-  assert.equal(JSON.stringify(body).includes('checkout.stripe.com'), false);
+  assert.equal(blocked.status, 200);
+  const body = await blocked.json();
+  assert.equal(body.payable, false);
+  assert.equal(body.paymentUrl, undefined);
+  assert.equal(JSON.stringify(body).includes('evil.example'), false);
 });

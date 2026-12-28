@@ -99,7 +99,19 @@ export async function runAwardNotify(req: NextRequest, deps: AwardNotifyDeps = {
 
     const bidStatus = String(bid.status || '').toLowerCase();
     const awardedBidId = request.awarded_bid_id == null ? '' : String(request.awarded_bid_id);
-    if (bidStatus !== 'accepted' || !awardedBidId || awardedBidId !== String(bid.id)) {
+    const requestStatus = String(request.status || '').toLowerCase();
+    let acceptedAward = bidStatus === 'accepted' && Boolean(awardedBidId) && awardedBidId === String(bid.id);
+    if (!acceptedAward && bidStatus === 'accepted' && !awardedBidId && requestStatus === 'awarded') {
+      const { data: requestBids } = await admin
+        .from('bids')
+        .select('id, status')
+        .eq('request_id', requestId);
+      const accepted = (requestBids || []).filter(
+        (row: { status?: unknown }) => String(row.status || '').toLowerCase() === 'accepted'
+      );
+      acceptedAward = accepted.length === 1 && String(accepted[0].id) === String(bid.id);
+    }
+    if (!acceptedAward) {
       return NextResponse.json({ error: 'Accept the bid before notifying' }, { status: 409 });
     }
 

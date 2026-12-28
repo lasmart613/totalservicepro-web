@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
-import { invoiceDataObject } from '@/lib/billing/apply-invoice-payment';
+import { parseInvoiceData } from '@/lib/billing/apply-invoice-payment';
 import { isVoidInvoiceStatus, sessionMatchesInvoice, VOIDED_INVOICE_MESSAGE } from '@/lib/billing/void-invoice';
 import {
   INVOICE_PAYMENT_LINK_UNAVAILABLE,
@@ -47,7 +47,7 @@ export async function runInvoicePayStatus(req: NextRequest, deps: InvoicePayStat
   const { data, error } = await load(id);
   if (error || !data) return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
 
-  const dataRecord = invoiceDataObject(data.invoice_data);
+  const dataRecord = invoicePayData(data.invoice_data);
   if (!dataRecord) return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
 
   if (isVoidInvoiceStatus(data.status) || dataRecord.voided === true) {
@@ -65,6 +65,14 @@ export async function runInvoicePayStatus(req: NextRequest, deps: InvoicePayStat
     });
   }
   return NextResponse.json({ voided: false, payable: true, paymentUrl });
+}
+
+/** Object invoice_data, including a JSON string that parses to an object. */
+function invoicePayData(val: unknown): Record<string, unknown> | null {
+  if (val && typeof val === 'object' && !Array.isArray(val)) return { ...(val as Record<string, unknown>) };
+  if (typeof val !== 'string' || !val.trim()) return null;
+  const parsed = parseInvoiceData(val);
+  return Object.keys(parsed).length ? parsed : null;
 }
 
 async function loadInvoicePayRow(id: string) {
