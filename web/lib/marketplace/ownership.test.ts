@@ -144,6 +144,30 @@ test('a stale profile admin role does not manage a teammate listing without the 
   );
 });
 
+test('a current supplier founder can manage a teammate listing', () => {
+  assert.equal(
+    canManageMarketplaceListing(listing, {
+      userId: 'founder-1',
+      membershipOrgIds: [42],
+      memberships: [{ organization_id: 42, role: 'parts_supplier' }],
+      supplierPrincipalOrgIds: [42],
+    }),
+    true
+  );
+});
+
+test('a former supplier founder cannot manage a teammate listing', () => {
+  assert.equal(
+    canManageMarketplaceListing(listing, {
+      userId: 'founder-1',
+      membershipOrgIds: [],
+      memberships: [],
+      supplierPrincipalOrgIds: [42],
+    }),
+    false
+  );
+});
+
 test('other current members cannot manage a teammate listing', () => {
   assert.equal(
     canManageMarketplaceListing(listing, {

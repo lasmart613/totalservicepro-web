@@ -309,7 +309,8 @@ export function canManageWanted(post: WantedRecord | null | undefined, actor: Li
   const membershipRole = (actor.memberships || []).find((row) =>
     String(row.organization_id) === String(post.organization_id)
   )?.role;
-  return isAdmin(membershipRole) || normalizeRole(membershipRole) === 'owner';
+  if (isAdmin(membershipRole) || normalizeRole(membershipRole) === 'owner') return true;
+  return (actor.supplierPrincipalOrgIds || []).some((id) => sameOrg(id, post.organization_id));
 }
 
 export function prefillWantedFromOrg(

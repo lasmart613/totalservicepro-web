@@ -41,6 +41,17 @@ test('a current owner member can manage the storefront', () => {
   if (decision.ok) assert.equal(decision.caller.role, 'owner');
 });
 
+test('a current supplier founder can change storefront settings', () => {
+  const decision = decideStorefrontSellerAccess({
+    caller: caller({ role: 'parts_supplier', memberships: [{ organization_id: 42, role: 'parts_supplier' }] }),
+    membership: { ok: true, member: true, role: 'parts_supplier' },
+    org,
+    settings: true,
+    supplierPrincipal: true,
+  });
+  assert.equal(decision.ok, true);
+});
+
 test('a current parts_supplier member cannot change organization-wide storefront settings', () => {
   const decision = decideStorefrontSellerAccess({
     caller: caller({ role: 'parts_supplier', memberships: [{ organization_id: 42, role: 'parts_supplier' }] }),

@@ -143,6 +143,23 @@ test('org resolution and manage rights follow membership', () => {
   );
   assert.equal(resolveWantedOrgId(null, { orgId: 2655, membershipOrgIds: [] }), null);
   assert.equal(canManageWanted(post, { userId: 'stranger', orgId: 4, role: 'owner', membershipOrgIds: [4] }), false);
+  assert.equal(
+    canManageWanted(post, {
+      userId: 'founder',
+      membershipOrgIds: [2655],
+      memberships: [{ organization_id: 2655, role: 'parts_supplier' }],
+      supplierPrincipalOrgIds: [2655],
+    }),
+    true
+  );
+  assert.equal(
+    canManageWanted(post, {
+      userId: 'former-founder',
+      membershipOrgIds: [],
+      supplierPrincipalOrgIds: [2655],
+    }),
+    false
+  );
 });
 
 test('filters match modality, condition, and text', () => {

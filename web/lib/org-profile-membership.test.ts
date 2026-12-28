@@ -198,6 +198,40 @@ test('a current supplier member can save other profile fields when the name is u
   assert.equal(res.status, 200, JSON.stringify(json));
   assert.equal(admin.writes.length, 1);
   assert.equal(admin.writes[0].payload.phone, '555-0100');
+  assert.equal('name' in admin.writes[0].payload, false);
+});
+
+test('a current supplier founder with role parts_supplier can rename the organization', async () => {
+  const admin = memoryAdmin({
+    user_profiles: [{ id: 'user-1', organization_id: 42, role: 'owner' }],
+    organization_memberships: [{ user_id: 'user-1', organization_id: 42, role: 'parts_supplier' }],
+    organizations: [{ ...supplierOrg, created_by: 'user-1', creator_shop_org_id: null }],
+    organization_customers: [],
+    directory_listing_invites: [],
+  });
+  const res = await runOrgProfileSave(request({ name: 'Founder Parts' }), {
+    user: { id: 'user-1' },
+    adminClient: admin as never,
+    serviceRole: true,
+  });
+  const json = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(json));
+  assert.equal(admin.writes[0].payload.name, 'Founder Parts');
+});
+
+test('a former supplier founder cannot rename the organization', async () => {
+  const admin = memoryAdmin({
+    user_profiles: [{ id: 'user-1', organization_id: 42, role: 'parts_supplier' }],
+    organization_memberships: [],
+    organizations: [{ ...supplierOrg, created_by: 'user-1', creator_shop_org_id: null }],
+  });
+  const res = await runOrgProfileSave(request({ name: 'Former Founder' }), {
+    user: { id: 'user-1' },
+    adminClient: admin as never,
+    serviceRole: true,
+  });
+  assert.equal(res.status, 403);
+  assert.equal(admin.writes.length, 0);
 });
 
 test('a current supplier owner can rename a supplier organization', async () => {

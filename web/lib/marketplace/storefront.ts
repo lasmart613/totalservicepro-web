@@ -165,8 +165,8 @@ export function canManageSupplierStorefront(actor: ListingActor | null | undefin
 }
 
 /** Organization-wide storefront settings: current owner, admin, or company_admin. */
-export function canManageStorefrontSettings(role?: RoleLike): boolean {
-  return canManageAllOrgListings(role);
+export function canManageStorefrontSettings(role?: RoleLike, supplierPrincipal = false): boolean {
+  return canManageAllOrgListings(role) || supplierPrincipal;
 }
 
 export function publicStorefrontContact(

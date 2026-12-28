@@ -21,6 +21,7 @@ import {
   resolveStorefrontSlug,
 } from '@/lib/marketplace/storefront-server';
 import { MEMBERSHIP_LOOKUP_ERROR } from '@/lib/org-current-membership';
+import { lookupSupplierPrincipal } from '@/lib/marketplace/supplier-principal';
 
 export const dynamic = 'force-dynamic';
 
@@ -64,7 +65,10 @@ export async function GET(req: NextRequest) {
       ...payload(org, eligible),
       orgType: org.type,
       organizationId: org.id ?? caller.orgId,
-      canManageSettings: canManageStorefrontSettings(memberCaller.role),
+      canManageSettings: canManageStorefrontSettings(
+        memberCaller.role,
+        await lookupSupplierPrincipal(getSupabaseAdmin(), caller.userId, caller.orgId, true)
+      ),
     });
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : 'Server error';

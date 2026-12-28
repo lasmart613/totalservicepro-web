@@ -123,6 +123,7 @@ DROP FUNCTION IF EXISTS public.organizations_guard_storefront_settings();
 
 DROP FUNCTION IF EXISTS public.marketplace_listing_can_manage(bigint, uuid, uuid);
 DROP FUNCTION IF EXISTS public.marketplace_listing_is_org_admin(bigint);
+DROP FUNCTION IF EXISTS public.marketplace_supplier_org_principal(bigint);
 
 CREATE OR REPLACE FUNCTION public.marketplace_wanted_can_manage(p_org bigint, p_created_by uuid)
 RETURNS boolean

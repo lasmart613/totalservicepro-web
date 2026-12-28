@@ -14,6 +14,7 @@ import {
 } from '../org-current-membership.ts';
 import { getSupabaseAdmin, hasServiceRole } from '../supabase/admin.ts';
 import { getMarketplaceCaller, type MarketplaceCaller } from './caller.ts';
+import { lookupSupplierPrincipal } from './supplier-principal.ts';
 import {
   canBulkUploadSupplierInventory,
   canEnableSupplierStorefront,
@@ -136,6 +137,7 @@ export function decideStorefrontSellerAccess(input: {
   org: SellerStorefrontFields | null;
   bulk?: boolean;
   settings?: boolean;
+  supplierPrincipal?: boolean;
 }):
   | { ok: true; caller: MarketplaceCaller; role: string | null }
   | { ok: false; status: number; error: string; upgrade?: string } {
@@ -155,7 +157,7 @@ export function decideStorefrontSellerAccess(input: {
   if (!input.org) return { ok: false, status: 404, error: 'Organization not found' };
   const caller = callerWithMembershipRole(input.caller, input.caller.orgId, input.membership.role);
   if (input.settings) {
-    if (!canManageStorefrontSettings(caller.role)) {
+    if (!canManageStorefrontSettings(caller.role, !!input.supplierPrincipal)) {
       return {
         ok: false,
         status: 403,
@@ -219,12 +221,17 @@ export async function requireStorefrontSeller(
   }
   const membership = await requireCurrentOrgMembershipRole(caller.userId, caller.orgId);
   const org = membership.ok && membership.member ? await loadSellerOrg(caller.orgId) : null;
+  const supplierPrincipal =
+    membership.ok && membership.member
+      ? await lookupSupplierPrincipal(getSupabaseAdmin(), caller.userId, caller.orgId, true)
+      : false;
   const decision = decideStorefrontSellerAccess({
     caller,
     membership,
     org,
     bulk: opts.bulk,
     settings: opts.settings,
+    supplierPrincipal,
   });
   if (!decision.ok) {
     return {

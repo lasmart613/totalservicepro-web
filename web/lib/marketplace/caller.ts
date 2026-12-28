@@ -6,6 +6,8 @@ import { createClient } from '@supabase/supabase-js';
 import type { NextRequest } from 'next/server';
 import { getSupabaseAnonKey, getSupabaseUrl } from '../supabase/client.ts';
 import type { ListingActor } from './ownership.ts';
+import { lookupSupplierPrincipal } from './supplier-principal.ts';
+import { getSupabaseAdmin, hasServiceRole } from '../supabase/admin.ts';
 
 export type MarketplaceCaller = ListingActor & {
   userId: string;
@@ -100,6 +102,24 @@ export async function getMarketplaceCaller(req: NextRequest): Promise<Marketplac
     /* memberships table may be missing locally */
   }
 
+  const supplierPrincipalOrgIds: Array<string | number> = [];
+  if (hasServiceRole()) {
+    try {
+      const admin = getSupabaseAdmin();
+      for (const membership of memberships) {
+        const principal = await lookupSupplierPrincipal(
+          admin,
+          user.id,
+          membership.organization_id,
+          true
+        );
+        if (principal) supplierPrincipalOrgIds.push(membership.organization_id);
+      }
+    } catch {
+      /* principal lookup is optional when the service role is unavailable */
+    }
+  }
+
   return {
     userId: user.id,
     email: user.email || null,
@@ -108,5 +128,6 @@ export async function getMarketplaceCaller(req: NextRequest): Promise<Marketplac
     orgType,
     membershipOrgIds,
     memberships,
+    supplierPrincipalOrgIds,
   };
 }

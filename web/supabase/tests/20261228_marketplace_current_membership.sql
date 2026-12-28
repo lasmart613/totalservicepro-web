@@ -50,6 +50,12 @@ CREATE TABLE public.service_tickets (
   id bigserial PRIMARY KEY,
   customer_organization_id bigint
 );
+CREATE TABLE public.directory_listing_invites (
+  id bigserial PRIMARY KEY,
+  organization_id bigint NOT NULL,
+  consumed_by uuid,
+  consumed_at timestamptz
+);
 ALTER TABLE public.organizations ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, UPDATE ON public.organizations TO authenticated;
 GRANT ALL ON public.organizations TO service_role;
@@ -247,7 +253,10 @@ INSERT INTO auth.users (id) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000004'),
   ('aaaaaaaa-0000-4000-8000-000000000005'),
   ('aaaaaaaa-0000-4000-8000-000000000006'),
-  ('aaaaaaaa-0000-4000-8000-000000000007');
+  ('aaaaaaaa-0000-4000-8000-000000000007'),
+  ('aaaaaaaa-0000-4000-8000-000000000008'),
+  ('aaaaaaaa-0000-4000-8000-000000000009'),
+  ('aaaaaaaa-0000-4000-8000-000000000010');
 CREATE POLICY organizations_member_update ON public.organizations
   FOR UPDATE TO authenticated
   USING (public.org_creator_access(id, created_by, created_at))
@@ -265,7 +274,10 @@ VALUES
   (88502, 'vendor', 'Other Vendor', 'aaaaaaaa-0000-4000-8000-000000000001', now() - interval '10 days', false, NULL, NULL),
   (88503, 'service_company', 'Shop Co', 'aaaaaaaa-0000-4000-8000-000000000005', now() - interval '10 days', false, NULL, NULL),
   (88504, 'laser_clinic', 'CRM Clinic', 'aaaaaaaa-0000-4000-8000-000000000005', now() - interval '2 days', false, NULL, NULL),
-  (88505, 'parts_supplier', 'New Supplier', 'aaaaaaaa-0000-4000-8000-000000000006', now(), false, NULL, NULL);
+  (88505, 'parts_supplier', 'New Supplier', 'aaaaaaaa-0000-4000-8000-000000000006', now(), false, NULL, NULL),
+  (88506, 'parts_supplier', 'Founded Parts', 'aaaaaaaa-0000-4000-8000-000000000008', now() - interval '10 days', true, 'founded-parts', 'Founded'),
+  (88508, 'parts_supplier', 'Former Founded', 'aaaaaaaa-0000-4000-8000-000000000009', now() - interval '10 days', false, NULL, NULL),
+  (88509, 'parts_supplier', 'Claimed Parts', NULL, now() - interval '10 days', true, 'claimed-parts', 'Claimed');
 INSERT INTO public.user_profiles (id, organization_id, role) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000001', 88501, 'owner'),
   ('aaaaaaaa-0000-4000-8000-000000000002', 88501, 'parts_supplier'),
@@ -273,14 +285,26 @@ INSERT INTO public.user_profiles (id, organization_id, role) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000004', 88501, 'owner'),
   ('aaaaaaaa-0000-4000-8000-000000000005', 88503, 'fse'),
   ('aaaaaaaa-0000-4000-8000-000000000006', NULL, 'owner'),
-  ('aaaaaaaa-0000-4000-8000-000000000007', 88503, 'fse');
+  ('aaaaaaaa-0000-4000-8000-000000000007', 88503, 'fse'),
+  ('aaaaaaaa-0000-4000-8000-000000000008', 88506, 'parts_supplier'),
+  ('aaaaaaaa-0000-4000-8000-000000000009', 88508, 'parts_supplier'),
+  ('aaaaaaaa-0000-4000-8000-000000000010', 88509, 'parts_supplier');
 INSERT INTO public.organization_memberships (user_id, organization_id, role) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000001', 88501, 'owner'),
   ('aaaaaaaa-0000-4000-8000-000000000002', 88501, 'parts_supplier'),
   ('aaaaaaaa-0000-4000-8000-000000000003', 88501, 'fse'),
-  ('aaaaaaaa-0000-4000-8000-000000000005', 88503, 'fse');
+  ('aaaaaaaa-0000-4000-8000-000000000005', 88503, 'fse'),
+  ('aaaaaaaa-0000-4000-8000-000000000008', 88506, 'parts_supplier'),
+  ('aaaaaaaa-0000-4000-8000-000000000010', 88509, 'parts_supplier');
 INSERT INTO public.organization_customers (customer_organization_id, service_organization_id)
 VALUES (88504, 88503);
+INSERT INTO public.directory_listing_invites (organization_id, consumed_by, consumed_at)
+VALUES (88509, 'aaaaaaaa-0000-4000-8000-000000000010', now());
+INSERT INTO public.marketplace_listings (id, seller_id, created_by, organization_id, title, status)
+VALUES
+  ('11111111-0000-4000-8000-000000000008', 'aaaaaaaa-0000-4000-8000-000000000002', 'aaaaaaaa-0000-4000-8000-000000000002', 88506, 'Founded teammate', 'draft');
+INSERT INTO public.marketplace_wanted (id, created_by, organization_id, title, status)
+VALUES ('22222222-0000-4000-8000-000000000008', 'aaaaaaaa-0000-4000-8000-000000000002', 88506, 'Founded wanted', 'open');
 -- user 4 is a former member: profile still names the org, membership is gone.
 -- user 7 is a former shop member: created nothing, membership on the shop is gone.
 
@@ -467,6 +491,65 @@ DO $$ BEGIN
     RAISE EXCEPTION 'FAIL former member renamed supplier organization';
   END IF;
   RAISE NOTICE 'PASS former member cannot rename a supplier organization';
+END $$;
+
+-- Current supplier founder with role parts_supplier can rename, change storefront settings,
+-- and manage a teammate listing and Wanted post.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000008');
+SET ROLE authenticated;
+DO $$ BEGIN
+  UPDATE public.organizations
+     SET name = 'Founded Parts West', storefront_enabled = false
+   WHERE id = 88506;
+  IF (SELECT name FROM public.organizations WHERE id = 88506) IS DISTINCT FROM 'Founded Parts West' THEN
+    RAISE EXCEPTION 'FAIL supplier founder rename or storefront';
+  END IF;
+  UPDATE public.marketplace_listings SET title = 'Founder edit' WHERE id = '11111111-0000-4000-8000-000000000008';
+  IF (SELECT title FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000008') IS DISTINCT FROM 'Founder edit' THEN
+    RAISE EXCEPTION 'FAIL supplier founder listing manage';
+  END IF;
+  IF NOT public.marketplace_wanted_can_manage(88506, 'aaaaaaaa-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'FAIL supplier founder wanted manage';
+  END IF;
+  RAISE NOTICE 'PASS current supplier founder manages name, storefront, listings, and Wanted posts';
+END $$;
+RESET ROLE;
+
+-- Current directory claimant is recorded on consumed_by. Client org updates still
+-- follow org_creator_access; the principal check is what grants manage rights.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000010');
+SET ROLE authenticated;
+DO $$ BEGIN
+  IF NOT public.marketplace_supplier_org_principal(88509) THEN
+    RAISE EXCEPTION 'FAIL supplier claimant principal';
+  END IF;
+  IF NOT public.marketplace_listing_is_org_admin(88509) THEN
+    RAISE EXCEPTION 'FAIL supplier claimant manage rights';
+  END IF;
+  RAISE NOTICE 'PASS current supplier claimant is a current organization principal';
+END $$;
+RESET ROLE;
+
+-- Former supplier founder cannot rename.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000009');
+SET ROLE authenticated;
+DO $$ DECLARE n int; BEGIN
+  BEGIN
+    UPDATE public.organizations SET name = 'Former founder rename' WHERE id = 88508;
+    GET DIAGNOSTICS n = ROW_COUNT;
+  EXCEPTION WHEN insufficient_privilege THEN
+    n := 0;
+  END;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL former supplier founder renamed organization';
+  END IF;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+  IF (SELECT name FROM public.organizations WHERE id = 88508) IS DISTINCT FROM 'Former Founded' THEN
+    RAISE EXCEPTION 'FAIL former supplier founder renamed organization';
+  END IF;
+  RAISE NOTICE 'PASS former supplier founder cannot rename the organization';
 END $$;
 
 -- Current parts_supplier cannot manage a teammate listing.

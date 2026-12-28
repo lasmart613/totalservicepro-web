@@ -26,6 +26,7 @@ export type ListingActor = {
   orgType?: OrgTypeLike;
   membershipOrgIds?: Array<string | number | null | undefined>;
   memberships?: ListingMembership[];
+  supplierPrincipalOrgIds?: Array<string | number | null | undefined>;
 };
 
 /** Statuses that stay off the public marketplace (sold can still show as sold-out). */
@@ -98,5 +99,14 @@ export function canManageMarketplaceListing(
   if (listing.organization_id == null) return isListingOwner(listing, actor.userId);
   if (!actorIsCurrentOrgMember(listing, actor)) return false;
   if (isListingOwner(listing, actor.userId)) return true;
+  if (actorIsSupplierPrincipal(listing.organization_id, actor)) return true;
   return canManageAllOrgListings(actorListingOrgRole(listing, actor));
+}
+
+export function actorIsSupplierPrincipal(
+  organizationId: string | number | null | undefined,
+  actor: ListingActor
+): boolean {
+  if (organizationId == null) return false;
+  return (actor.supplierPrincipalOrgIds || []).some((id) => sameOrg(id, organizationId));
 }

@@ -29,11 +29,22 @@ export function supplierOrgNameChangeAllowed(
   membershipRole: string | null | undefined,
   orgType: string | null | undefined,
   currentName: unknown,
-  nextName: unknown
+  nextName: unknown,
+  supplierPrincipal = false
 ): boolean {
   if (!isSupplierOrgType(orgType)) return true;
   const current = String(currentName ?? '').trim();
   const next = String(nextName ?? '').trim();
   if (next === current) return true;
-  return canManageAllOrgListings(membershipRole);
+  return canManageAllOrgListings(membershipRole) || supplierPrincipal;
+}
+
+export function omitUnchangedOrgName(
+  payload: Record<string, unknown>,
+  currentName: unknown
+): void {
+  if (!('name' in payload)) return;
+  const current = String(currentName ?? '').trim();
+  const next = String(payload.name ?? '').trim();
+  if (next === current) delete payload.name;
 }

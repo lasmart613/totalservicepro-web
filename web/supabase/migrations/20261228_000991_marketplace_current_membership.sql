@@ -20,12 +20,16 @@
 -- Wanted: marketplace_wanted_can_manage and the message SELECT policy
 -- require a current organization_memberships row.
 --
--- Storefront settings and supplier organization names are restricted to a
--- current owner, admin, or company_admin membership. CRM clinic renames by
--- the shop creator, and onboarding renames of a newly created unclaimed
--- organization, stay allowed through org_creator_access. Client updates
--- cannot change organizations.type. Former members stay blocked. Other
--- current members still manage listings they created.
+-- Storefront settings, supplier organization names, and manage-all listing
+-- and Wanted rights go to a current owner, admin, or company_admin, and to
+-- a current supplier founder or directory claimant. A founder is
+-- organizations.created_by, still an active member, with no shop stamp and
+-- no organization_customers link. A claimant is
+-- directory_listing_invites.consumed_by. CRM clinic renames by the shop
+-- creator, and onboarding renames of a newly created unclaimed organization,
+-- stay allowed through org_creator_access. Client updates cannot change
+-- organizations.type. Former members stay blocked. Other current members
+-- still manage listings they created.
 --
 -- Does not UPDATE listing or Wanted rows. Repo only. Do not apply from
 -- this pull request. Apply after 000935 and 000953.
@@ -55,6 +59,59 @@ BEGIN
   END IF;
 END $$;
 
+CREATE OR REPLACE FUNCTION public.marketplace_supplier_org_principal(p_org bigint)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_type text;
+  v_created_by uuid;
+  v_stamp bigint;
+BEGIN
+  IF auth.uid() IS NULL OR p_org IS NULL THEN
+    RETURN false;
+  END IF;
+  IF NOT public.is_active_org_member(p_org) THEN
+    RETURN false;
+  END IF;
+  SELECT pg_catalog.lower(pg_catalog.btrim(coalesce(o.type, ''))), o.created_by, o.creator_shop_org_id
+    INTO v_type, v_created_by, v_stamp
+  FROM public.organizations o
+  WHERE o.id = p_org;
+  IF v_type IS NULL OR v_type NOT IN ('parts_supplier', 'vendor', 'supplier') THEN
+    RETURN false;
+  END IF;
+  IF v_created_by = auth.uid()
+     AND v_stamp IS NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM public.organization_customers oc
+       WHERE oc.customer_organization_id = p_org
+     ) THEN
+    RETURN true;
+  END IF;
+  IF to_regclass('public.directory_listing_invites') IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.directory_listing_invites i
+       WHERE i.organization_id = p_org
+         AND i.consumed_by = auth.uid()
+         AND i.consumed_at IS NOT NULL
+     ) THEN
+    RETURN true;
+  END IF;
+  RETURN false;
+END;
+$$;
+
+COMMENT ON FUNCTION public.marketplace_supplier_org_principal(bigint) IS
+  '000991: current member who founded this supplier org, or who claimed it on a consumed directory invite.';
+
+REVOKE ALL ON FUNCTION public.marketplace_supplier_org_principal(bigint) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.marketplace_supplier_org_principal(bigint) TO authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.marketplace_listing_is_org_admin(p_org bigint)
 RETURNS boolean
 LANGUAGE sql
@@ -64,18 +121,22 @@ SET search_path = ''
 AS $$
   SELECT auth.uid() IS NOT NULL
     AND p_org IS NOT NULL
-    AND EXISTS (
-      SELECT 1
-      FROM public.organization_memberships m
-      WHERE m.user_id = auth.uid()
-        AND m.organization_id = p_org
-        AND pg_catalog.lower(pg_catalog.btrim(coalesce(m.role, '')))
-            IN ('owner', 'admin', 'company_admin')
+    AND public.is_active_org_member(p_org)
+    AND (
+      EXISTS (
+        SELECT 1
+        FROM public.organization_memberships m
+        WHERE m.user_id = auth.uid()
+          AND m.organization_id = p_org
+          AND pg_catalog.lower(pg_catalog.btrim(coalesce(m.role, '')))
+              IN ('owner', 'admin', 'company_admin')
+      )
+      OR public.marketplace_supplier_org_principal(p_org)
     );
 $$;
 
 COMMENT ON FUNCTION public.marketplace_listing_is_org_admin(bigint) IS
-  '000991: current owner, admin, or company_admin membership on this org.';
+  '000991: current owner, admin, or company_admin, or a current supplier founder or claimant.';
 
 REVOKE ALL ON FUNCTION public.marketplace_listing_is_org_admin(bigint) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.marketplace_listing_is_org_admin(bigint) TO authenticated, service_role;
@@ -226,13 +287,7 @@ AS $$
     AND public.is_active_org_member(p_org)
     AND (
       p_created_by = auth.uid()
-      OR EXISTS (
-        SELECT 1
-        FROM public.organization_memberships m
-        WHERE m.user_id = auth.uid()
-          AND m.organization_id = p_org
-          AND lower(pg_catalog.btrim(coalesce(m.role, ''))) IN ('owner', 'admin', 'company_admin')
-      )
+      OR public.marketplace_listing_is_org_admin(p_org)
     );
 $$;
 
@@ -340,8 +395,14 @@ BEGIN
   ) OR NOT EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'organizations' AND column_name = 'type'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'organizations' AND column_name = 'creator_shop_org_id'
   ) THEN
     RAISE EXCEPTION '000991 drift: apply storefront columns before 000991';
+  END IF;
+  IF to_regclass('public.organization_customers') IS NULL THEN
+    RAISE EXCEPTION '000991 drift: public.organization_customers is missing';
   END IF;
 END $$;
 
