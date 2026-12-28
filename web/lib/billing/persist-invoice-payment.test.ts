@@ -404,6 +404,26 @@ test('a retry after a successful invoice write credits the session only once', a
   assert.equal(notes, 1);
 });
 
+function parseStoredInvoiceData(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'string') return JSON.parse(raw) as Record<string, unknown>;
+  return { ...((raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>) };
+}
+
+function applyReconcileRpc(
+  stored: Record<string, unknown>,
+  sessionId: string
+): { added: boolean } {
+  const data = parseStoredInvoiceData(stored.invoice_data);
+  const flagged = Array.isArray(data.stripe_checkout_sessions_needing_reconciliation)
+    ? [...(data.stripe_checkout_sessions_needing_reconciliation as unknown[])].map(String)
+    : [];
+  const added = Boolean(sessionId) && !flagged.includes(sessionId);
+  if (added) flagged.push(sessionId);
+  data.stripe_checkout_sessions_needing_reconciliation = flagged;
+  stored.invoice_data = typeof stored.invoice_data === 'string' ? JSON.stringify(data) : data;
+  return { added };
+}
+
 test('an ambiguous legacy session is flagged once and a failed flag write is retryable', async () => {
   let stored: Record<string, unknown> = {
     id: '44',
@@ -426,30 +446,33 @@ test('an ambiguous legacy session is flagged once and a failed flag write is ret
   let writes = 0;
   let notes = 0;
   let failWrite = true;
+  let patches = 0;
   const writer = {
+    async rpc(name: string, args: { p_session_id?: unknown }) {
+      if (name !== 'flag_service_invoice_checkout_reconciliation') {
+        return { data: null, error: { message: `missing function ${name}` } };
+      }
+      if (failWrite) return { data: null, error: { message: 'flag write failed' } };
+      writes += 1;
+      return { data: applyReconcileRpc(stored, String(args.p_session_id || '')), error: null };
+    },
     from(table: string) {
-      const filters: Record<string, unknown> = {};
-      let op: 'select' | 'update' | 'insert' = 'select';
-      let payload: Record<string, unknown> | null = null;
       const api = {
         select() {
           return api;
         },
-        update(next: Record<string, unknown>) {
-          op = 'update';
-          payload = next;
+        update() {
+          patches += 1;
           return api;
         },
         insert() {
           if (table === 'notifications') notes += 1;
           return Promise.resolve({ error: null });
         },
-        eq(col: string, val: unknown) {
-          filters[col] = val;
+        eq() {
           return api;
         },
-        is(col: string, val: unknown) {
-          filters[col] = val;
+        is() {
           return api;
         },
         or() {
@@ -459,15 +482,8 @@ test('an ambiguous legacy session is flagged once and a failed flag write is ret
           return api;
         },
         maybeSingle: async () => {
-          if (table === 'service_invoices' && op === 'select') {
+          if (table === 'service_invoices') {
             return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
-          }
-          if (table === 'service_invoices' && op === 'update') {
-            if (failWrite) return { data: null, error: { message: 'flag write failed' } };
-            if (!invoiceStateMatches(stored, filters)) return { data: null, error: null };
-            writes += 1;
-            stored = { ...stored, ...payload };
-            return { data: { id: '44' }, error: null };
           }
           return { data: null, error: null };
         },
@@ -486,6 +502,7 @@ test('an ambiguous legacy session is flagged once and a failed flag write is ret
     assert.equal(invoiceCheckoutWebhookDecision(failed).action, 'retry');
   }
   assert.equal(writes, 0);
+  assert.equal(patches, 0);
   assert.equal(notes, 0);
   assert.equal(Number(stored.amount_paid), 100);
 
@@ -507,33 +524,68 @@ test('an ambiguous legacy session is flagged once and a failed flag write is ret
   }
   if (second.ok) assert.equal(second.applied.needsReconciliation, true);
   assert.equal(writes, 1);
+  assert.equal(patches, 0);
   assert.equal(notes, 1);
   assert.equal(Number(stored.amount_paid), 100);
 });
 
-function invoiceStateMatches(stored: Record<string, unknown>, filters: Record<string, unknown>): boolean {
-  for (const [col, val] of Object.entries(filters)) {
-    if (col === 'invoice_data') return false;
-    if (val == null) {
-      if (stored[col] != null) return false;
-      continue;
-    }
-    if (String(stored[col] ?? '') !== String(val)) return false;
-  }
-  return true;
-}
-
-function assertSafeFlagFilters(filters: Record<string, unknown>) {
-  assert.equal('invoice_data' in filters, false);
-  assert.equal('customer_name' in filters, false);
-  assert.deepEqual(Object.keys(filters).sort(), ['id', 'updated_at']);
-  const serialized = new URLSearchParams(
-    Object.entries(filters).map(([col, val]) => [col, String(val)])
-  ).toString();
-  assert.equal(serialized.includes('invoice_data'), false);
-  assert.equal(serialized.includes('Clinic'), false);
-  assert.equal(serialized.includes('cs_test_retry1'), false);
-}
+test('a missing reconciliation function is retryable and does not write the invoice', async () => {
+  let patches = 0;
+  let notes = 0;
+  const stored = {
+    id: '44',
+    total: 100,
+    status: 'paid',
+    amount_paid: 100,
+    payment_method: 'Check',
+    invoice_number: '1044',
+    created_by: 'user-1',
+    organization_id: 42,
+    invoice_data: {
+      deposit: 100,
+      stripe_checkout_session_id: 'cs_test_retry1',
+      stripe_checkout_session_ids: ['cs_test_retry1'],
+      last_payment_method: 'Check',
+    },
+  };
+  const writer = {
+    async rpc() {
+      return { data: null, error: { message: 'Could not find the function public.flag_service_invoice_checkout_reconciliation' } };
+    },
+    from(table: string) {
+      const api = {
+        select() {
+          return api;
+        },
+        update() {
+          patches += 1;
+          return api;
+        },
+        insert() {
+          if (table === 'notifications') notes += 1;
+          return Promise.resolve({ error: null });
+        },
+        eq() {
+          return api;
+        },
+        maybeSingle: async () => ({ data: { ...stored }, error: null }),
+      };
+      return api;
+    },
+  };
+  const result = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.retry, true);
+  assert.equal(patches, 0);
+  assert.equal(notes, 0);
+  assert.equal(
+    (stored.invoice_data as Record<string, unknown>).stripe_checkout_sessions_needing_reconciliation,
+    undefined
+  );
+});
 
 test('a concurrent invoice change is not overwritten by a reconciliation flag', async () => {
   let stored: Record<string, unknown> = {
@@ -556,32 +608,42 @@ test('a concurrent invoice change is not overwritten by a reconciliation flag', 
   };
   let writes = 0;
   let notes = 0;
-  let raced = false;
-  let lastUpdateFilters: Record<string, unknown> = {};
+  let patches = 0;
   const writer = {
+    async rpc(name: string, args: { p_session_id?: unknown }) {
+      if (name !== 'flag_service_invoice_checkout_reconciliation') {
+        return { data: null, error: { message: `missing function ${name}` } };
+      }
+      stored = {
+        ...stored,
+        amount_paid: 140,
+        updated_at: '2026-12-01T00:01:00.000Z',
+        invoice_data: {
+          ...(stored.invoice_data as Record<string, unknown>),
+          deposit: 140,
+          note: 'concurrent payment',
+        },
+      };
+      writes += 1;
+      return { data: applyReconcileRpc(stored, String(args.p_session_id || '')), error: null };
+    },
     from(table: string) {
-      const filters: Record<string, unknown> = {};
-      let op: 'select' | 'update' | 'insert' = 'select';
-      let payload: Record<string, unknown> | null = null;
       const api = {
         select() {
           return api;
         },
-        update(next: Record<string, unknown>) {
-          op = 'update';
-          payload = next;
+        update() {
+          patches += 1;
           return api;
         },
         insert() {
           if (table === 'notifications') notes += 1;
           return Promise.resolve({ error: null });
         },
-        eq(col: string, val: unknown) {
-          filters[col] = val;
+        eq() {
           return api;
         },
-        is(col: string, val: unknown) {
-          filters[col] = val;
+        is() {
           return api;
         },
         or() {
@@ -591,28 +653,8 @@ test('a concurrent invoice change is not overwritten by a reconciliation flag', 
           return api;
         },
         maybeSingle: async () => {
-          if (table === 'service_invoices' && op === 'select') {
+          if (table === 'service_invoices') {
             return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
-          }
-          if (table === 'service_invoices' && op === 'update') {
-            lastUpdateFilters = { ...filters };
-            if (!raced) {
-              raced = true;
-              stored = {
-                ...stored,
-                amount_paid: 140,
-                updated_at: '2026-12-01T00:01:00.000Z',
-                invoice_data: {
-                  ...(stored.invoice_data as Record<string, unknown>),
-                  deposit: 140,
-                  note: 'concurrent payment',
-                },
-              };
-            }
-            if (!invoiceStateMatches(stored, filters)) return { data: null, error: null };
-            writes += 1;
-            stored = { ...stored, ...payload };
-            return { data: { id: '44' }, error: null };
           }
           return { data: null, error: null };
         },
@@ -631,9 +673,9 @@ test('a concurrent invoice change is not overwritten by a reconciliation flag', 
     assert.equal(result.applied.amountPaid, 140);
   }
   assert.equal(writes, 1);
+  assert.equal(patches, 0);
   assert.equal(notes, 1);
   assert.equal(Number(stored.amount_paid), 140);
-  assertSafeFlagFilters(lastUpdateFilters);
   const data = stored.invoice_data as Record<string, unknown>;
   assert.equal(data.note, 'concurrent payment');
   assert.equal(data.deposit, 140);
@@ -660,30 +702,31 @@ test('legacy JSON-string invoice_data can still be flagged for reconciliation', 
     invoice_data: raw,
   };
   let writes = 0;
-  let lastUpdateFilters: Record<string, unknown> = {};
+  let patches = 0;
   const writer = {
+    async rpc(name: string, args: { p_session_id?: unknown }) {
+      if (name !== 'flag_service_invoice_checkout_reconciliation') {
+        return { data: null, error: { message: `missing function ${name}` } };
+      }
+      writes += 1;
+      return { data: applyReconcileRpc(stored, String(args.p_session_id || '')), error: null };
+    },
     from(table: string) {
-      const filters: Record<string, unknown> = {};
-      let op: 'select' | 'update' | 'insert' = 'select';
-      let payload: Record<string, unknown> | null = null;
       const api = {
         select() {
           return api;
         },
-        update(next: Record<string, unknown>) {
-          op = 'update';
-          payload = next;
+        update() {
+          patches += 1;
           return api;
         },
         insert() {
           return Promise.resolve({ error: null });
         },
-        eq(col: string, val: unknown) {
-          filters[col] = val;
+        eq() {
           return api;
         },
-        is(col: string, val: unknown) {
-          filters[col] = val;
+        is() {
           return api;
         },
         or() {
@@ -693,15 +736,8 @@ test('legacy JSON-string invoice_data can still be flagged for reconciliation', 
           return api;
         },
         maybeSingle: async () => {
-          if (table === 'service_invoices' && op === 'select') {
+          if (table === 'service_invoices') {
             return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
-          }
-          if (table === 'service_invoices' && op === 'update') {
-            lastUpdateFilters = { ...filters };
-            if (!invoiceStateMatches(stored, filters)) return { data: null, error: null };
-            writes += 1;
-            stored = { ...stored, ...payload };
-            return { data: { id: '44' }, error: null };
           }
           return { data: null, error: null };
         },
@@ -717,11 +753,10 @@ test('legacy JSON-string invoice_data can still be flagged for reconciliation', 
   assert.equal(result.ok, true);
   if (result.ok) assert.equal(result.applied.needsReconciliation, true);
   assert.equal(writes, 1);
-  assertSafeFlagFilters(lastUpdateFilters);
-  assert.equal(lastUpdateFilters.updated_at, '2026-12-01T00:00:00+00:00');
-  assert.equal(typeof stored.invoice_data, 'object');
+  assert.equal(patches, 0);
+  assert.equal(typeof stored.invoice_data, 'string');
   assert.deepEqual(
-    (stored.invoice_data as Record<string, unknown>).stripe_checkout_sessions_needing_reconciliation,
+    parseStoredInvoiceData(stored.invoice_data).stripe_checkout_sessions_needing_reconciliation,
     ['cs_test_retry1']
   );
 });

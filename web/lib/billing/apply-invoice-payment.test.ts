@@ -117,6 +117,43 @@ test('a form deposit and an open pay link are not a credited Checkout session', 
   assert.equal(alreadyAppliedSession(inv, 'cs_live_deposit30'), false);
 });
 
+test('a credited legacy Stripe session stays a duplicate after a later cash payment', () => {
+  const inv = {
+    id: 41,
+    total: 120,
+    amount_paid: 120,
+    status: 'paid',
+    payment_method: 'Check',
+    stripe_session_id: 'cs_live_legacy_paid',
+    invoice_data: {
+      deposit: 120,
+      stripe_checkout_session_id: 'cs_live_legacy_paid',
+      stripe_checkout_session_ids: ['cs_live_legacy_paid'],
+      last_payment_method: 'Check',
+    },
+  };
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_legacy_paid'), true);
+  assert.equal(checkoutSessionNeedsReconciliation(inv, 'cs_live_legacy_paid'), false);
+});
+
+test('a list-only legacy session after a later cash payment stays flagged', () => {
+  const inv = {
+    id: 42,
+    total: 120,
+    amount_paid: 120,
+    status: 'paid',
+    payment_method: 'Check',
+    invoice_data: {
+      deposit: 120,
+      stripe_checkout_session_id: 'cs_live_legacy_list',
+      stripe_checkout_session_ids: ['cs_live_legacy_list'],
+      last_payment_method: 'Check',
+    },
+  };
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_legacy_list'), false);
+  assert.equal(checkoutSessionNeedsReconciliation(inv, 'cs_live_legacy_list'), true);
+});
+
 test('a cash payment that copied an unpaid pay-link id is not treated as credited', () => {
   const inv = {
     id: 4,

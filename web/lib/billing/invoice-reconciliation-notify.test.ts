@@ -40,6 +40,21 @@ function notifyWriter() {
   let stored = reconcileInvoice();
   const writer = {
     notes: () => notes,
+    async rpc(name: string, args: { p_session_id?: unknown }) {
+      if (name !== 'flag_service_invoice_checkout_reconciliation') {
+        return { data: null, error: { message: `missing function ${name}` } };
+      }
+      const data = { ...(stored.invoice_data as Record<string, unknown>) };
+      const sessionId = String(args.p_session_id || '');
+      const flagged = Array.isArray(data.stripe_checkout_sessions_needing_reconciliation)
+        ? [...(data.stripe_checkout_sessions_needing_reconciliation as unknown[])].map(String)
+        : [];
+      const added = Boolean(sessionId) && !flagged.includes(sessionId);
+      if (added) flagged.push(sessionId);
+      data.stripe_checkout_sessions_needing_reconciliation = flagged;
+      stored = { ...stored, invoice_data: data };
+      return { data: { added }, error: null };
+    },
     from(table: string) {
       const filters: Record<string, unknown> = {};
       let op: 'select' | 'update' | 'insert' = 'select';

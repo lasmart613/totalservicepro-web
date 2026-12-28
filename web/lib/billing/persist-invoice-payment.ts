@@ -8,10 +8,8 @@ import {
   buildInvoicePaymentPatch,
   checkoutLooksLikeInvoicePay,
   checkoutSessionNeedsReconciliation,
-  flagLegacySessionForReconciliation,
   invoiceSessionClaimFilter,
   money2,
-  parseInvoiceData,
   sessionAlreadyFlaggedForReconciliation,
   type InvoicePaymentPatch,
   type InvoicePaymentRow,
@@ -193,29 +191,12 @@ export async function applyInvoiceCheckoutSession(input: {
  * A mixed legacy list id is not credited and not skipped. The amount stays
  * unchanged, the session is recorded for a person to check in Stripe, and a
  * replay does not notify again.
+ *
+ * The flag is written by flag_service_invoice_checkout_reconciliation. That
+ * call sends the invoice id and session id in the request body. A missing
+ * function is a retryable error. There is no fallback write.
  */
-type InvoiceStateQuery = {
-  eq: (col: string, val: unknown) => InvoiceStateQuery;
-  select: (cols: string) => { maybeSingle: () => Promise<{ data: { id?: unknown } | null; error: { message?: string } | null }> };
-};
-
-/** Compare-and-swap token. Never put invoice_data or customer fields in the filter URL. */
-export function invoiceUpdatedAtToken(row: InvoicePaymentRow): string | null {
-  const value = String(row.updated_at || '').trim();
-  return value || null;
-}
-
-function applyPreviousInvoiceState(query: InvoiceStateQuery, updatedAt: string): InvoiceStateQuery {
-  return query.eq('updated_at', updatedAt);
-}
-
-function invoiceSnapshotChanged(before: InvoicePaymentRow, after: InvoicePaymentRow): boolean {
-  if (invoiceUpdatedAtToken(before) !== invoiceUpdatedAtToken(after)) return true;
-  if (String(before.amount_paid ?? '') !== String(after.amount_paid ?? '')) return true;
-  if (String(before.status ?? '') !== String(after.status ?? '')) return true;
-  if (String(before.stripe_session_id ?? '') !== String(after.stripe_session_id ?? '')) return true;
-  return JSON.stringify(parseInvoiceData(before.invoice_data)) !== JSON.stringify(parseInvoiceData(after.invoice_data));
-}
+export const INVOICE_RECONCILIATION_FLAG_RPC = 'flag_service_invoice_checkout_reconciliation';
 
 async function loadInvoiceRow(
   writer: SupabaseClient,
@@ -224,6 +205,13 @@ async function loadInvoiceRow(
   const { data, error } = await writer.from('service_invoices').select('*').eq('id', invoiceId).maybeSingle();
   if (error) return { ok: false, reason: error.message || 'load_failed' };
   return { ok: true, row: (data as InvoicePaymentRow | null) || null };
+}
+
+function reconciliationFlagAdded(data: unknown): boolean | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const added = (data as { added?: unknown }).added;
+  if (added === true || added === false) return added;
+  return null;
 }
 
 function reconciliationResult(row: InvoicePaymentRow, invoiceId: string): InvoiceCheckoutApplyResult {
@@ -245,66 +233,51 @@ async function flagAmbiguousLegacySession(
   invoiceId: string,
   sessionId: string
 ): Promise<InvoiceCheckoutApplyResult> {
-  let current = row;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    if (alreadyAppliedSession(current, sessionId)) {
-      return {
-        ok: true,
-        applied: {
-          invoiceId,
-          status: String(current.status || 'paid'),
-          amountPaid: money2(Number(current.amount_paid) || 0),
-          alreadyApplied: true,
-        },
-      };
-    }
-    if (!checkoutSessionNeedsReconciliation(current, sessionId)) {
-      return { ok: false, reason: 'invoice_changed', retry: true };
-    }
-    if (sessionAlreadyFlaggedForReconciliation(current, sessionId)) {
-      return reconciliationResult(current, invoiceId);
-    }
+  if (sessionAlreadyFlaggedForReconciliation(row, sessionId)) {
+    return reconciliationResult(row, invoiceId);
+  }
 
-    const seenAt = invoiceUpdatedAtToken(current);
-    if (!seenAt) return { ok: false, reason: 'invoice_changed', retry: true };
+  const invoiceKey = Number(invoiceId);
+  if (!Number.isFinite(invoiceKey)) {
+    return { ok: false, reason: 'bad_invoice_id', retry: false };
+  }
 
-    const latest = await loadInvoiceRow(writer, invoiceId);
-    if (!latest.ok) return { ok: false, reason: latest.reason, retry: true };
-    if (!latest.row) return { ok: false, reason: 'invoice_not_found', retry: false };
-    if (invoiceSnapshotChanged(current, latest.row)) {
-      current = latest.row;
-      continue;
-    }
-    current = latest.row;
-    const updatedAt = invoiceUpdatedAtToken(current);
-    if (!updatedAt) return { ok: false, reason: 'invoice_changed', retry: true };
+  const { data, error } = await writer.rpc(INVOICE_RECONCILIATION_FLAG_RPC, {
+    p_invoice_id: invoiceKey,
+    p_session_id: sessionId,
+  });
+  if (error) {
+    return { ok: false, reason: error.message || 'flag_failed', retry: true };
+  }
+  const added = reconciliationFlagAdded(data);
+  if (added == null) {
+    return { ok: false, reason: 'flag_failed', retry: true };
+  }
 
-    const invoice_data = flagLegacySessionForReconciliation(current.invoice_data, sessionId);
-    const query = applyPreviousInvoiceState(
-      writer
-        .from('service_invoices')
-        .update({ invoice_data, updated_at: new Date().toISOString() })
-        .eq('id', invoiceId) as unknown as InvoiceStateQuery,
-      updatedAt
-    );
-    const { data, error } = await query.select('id').maybeSingle();
-    if (error) return { ok: false, reason: error.message || 'update_failed', retry: true };
-    if (!data) {
-      const loaded = await loadInvoiceRow(writer, invoiceId);
-      if (!loaded.ok) return { ok: false, reason: loaded.reason, retry: true };
-      if (!loaded.row) return { ok: false, reason: 'invoice_not_found', retry: false };
-      current = loaded.row;
-      continue;
-    }
+  const loaded = await loadInvoiceRow(writer, invoiceId);
+  if (!loaded.ok) return { ok: false, reason: loaded.reason, retry: true };
+  if (!loaded.row) return { ok: false, reason: 'invoice_not_found', retry: false };
+  const current = loaded.row;
+  if (alreadyAppliedSession(current, sessionId)) {
+    return {
+      ok: true,
+      applied: {
+        invoiceId,
+        status: String(current.status || 'paid'),
+        amountPaid: money2(Number(current.amount_paid) || 0),
+        alreadyApplied: true,
+      },
+    };
+  }
 
+  if (added) {
     console.warn('[billing/invoice-payment] legacy checkout session needs reconciliation', {
       invoiceId,
       sessionId,
     });
     await notifyShopOfReconciliation(writer, current);
-    return reconciliationResult(current, invoiceId);
   }
-  return { ok: false, reason: 'invoice_changed', retry: true };
+  return reconciliationResult(current, invoiceId);
 }
 
 /**

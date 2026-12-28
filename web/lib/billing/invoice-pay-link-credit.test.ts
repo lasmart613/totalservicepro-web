@@ -49,6 +49,26 @@ function sharedDb(invoice: Row) {
     auth: {
       getUser: async () => ({ data: { user: { id: 'user-1', email: 'ada@cedar.test' } }, error: null }),
     },
+    async rpc(name: string, args: { p_invoice_id?: unknown; p_session_id?: unknown }) {
+      if (name !== 'flag_service_invoice_checkout_reconciliation') {
+        return { data: null, error: { code: 'PGRST202', message: `Could not find the function public.${name}` } };
+      }
+      const row = tables.service_invoices[0];
+      const raw = row.invoice_data;
+      const data =
+        typeof raw === 'string'
+          ? (JSON.parse(raw) as Row)
+          : { ...((raw && typeof raw === 'object' ? raw : {}) as Row) };
+      const sessionId = String(args.p_session_id || '');
+      const flagged = Array.isArray(data.stripe_checkout_sessions_needing_reconciliation)
+        ? [...(data.stripe_checkout_sessions_needing_reconciliation as unknown[])].map(String)
+        : [];
+      const added = Boolean(sessionId) && !flagged.includes(sessionId);
+      if (added) flagged.push(sessionId);
+      data.stripe_checkout_sessions_needing_reconciliation = flagged;
+      row.invoice_data = typeof raw === 'string' ? JSON.stringify(data) : data;
+      return { data: { added, invoice_id: args.p_invoice_id }, error: null };
+    },
     from(table: string) {
       const filters: { col: string; val: unknown }[] = [];
       let op: 'select' | 'update' | 'insert' = 'select';
