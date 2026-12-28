@@ -1,19 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
-import { retrieveCheckoutSession, StripeSubscriptionError } from '@/lib/billing/stripe-subscription';
+import { retrieveCheckoutSession, StripeSubscriptionError, type StripeObject } from '@/lib/billing/stripe-subscription';
 import { applyInvoiceCheckoutSession } from '@/lib/billing/persist-invoice-payment';
 import { VOIDED_INVOICE_MESSAGE } from '@/lib/billing/void-invoice';
+
+const CONFIRM_REFUSED = 'This payment could not be applied.';
 
 export const dynamic = 'force-dynamic';
 
 /** Apply a paid Stripe Checkout session onto the TSP invoice. Public: Stripe is the source of truth. */
+type ConfirmDeps = {
+  retrieve?: (sessionId: string) => Promise<StripeObject>;
+  retrieveSession?: (sessionId: string) => Promise<StripeObject>;
+  writer?: SupabaseClient;
+  serviceRole?: boolean;
+  checkoutReview?: import('@/lib/billing/invoice-review-checkout').ReviewCheckoutDeps;
+};
+
 export async function GET(req: NextRequest) {
   const sessionId = String(new URL(req.url).searchParams.get('session_id') || '').trim();
   return confirm(sessionId);
-}
-
-export async function runConfirmInvoice(sessionId: string, deps: ConfirmDeps = {}) {
-  return confirm(sessionId, deps);
 }
 
 export async function POST(req: NextRequest) {
@@ -27,26 +34,36 @@ export async function POST(req: NextRequest) {
   return confirm(sessionId);
 }
 
-type ConfirmDeps = {
-  writer?: ReturnType<typeof getSupabaseAdmin>;
-  retrieveSession?: typeof retrieveCheckoutSession;
-};
+/** Public confirm. Tests pass a mocked Stripe retrieve and the service-role writer. */
+export async function runConfirmInvoice(sessionId: string, deps: ConfirmDeps = {}) {
+  return confirm(sessionId, deps);
+}
 
 async function confirm(sessionId: string, deps: ConfirmDeps = {}) {
   if (!sessionId) {
     return NextResponse.json({ ok: false, error: 'session_id required' }, { status: 400 });
   }
-  if (!deps.writer && !hasServiceRole()) {
+  const serviceRole = deps.serviceRole ?? hasServiceRole();
+  if (!deps.writer && !serviceRole) {
     return NextResponse.json({ ok: false, error: 'Server cannot write invoice status.' }, { status: 503 });
   }
   try {
-    const retrieveSession = deps.retrieveSession ?? retrieveCheckoutSession;
-    const session = await retrieveSession(sessionId);
+    const retrieve = deps.retrieve ?? deps.retrieveSession ?? retrieveCheckoutSession;
+    const writer = deps.writer ?? getSupabaseAdmin();
+    const session = await retrieve(sessionId);
     const result = await applyInvoiceCheckoutSession({
-      writer: deps.writer ?? getSupabaseAdmin(),
+      writer,
       session,
+      checkoutReview: deps.checkoutReview,
     });
     if (!result.ok) {
+      console.warn('[billing] invoice confirm refused', { reason: result.reason });
+      if (result.reason === 'invoice_data_invalid') {
+        console.error('[billing] invoice confirm recorded a paid session for review', {
+          sessionId,
+          reason: result.reason,
+        });
+      }
       if (result.reason === 'invoice_void') {
         return NextResponse.json(
           { ok: false, voided: true, error: VOIDED_INVOICE_MESSAGE },
@@ -54,9 +71,9 @@ async function confirm(sessionId: string, deps: ConfirmDeps = {}) {
         );
       }
       if (result.retry) {
-        return NextResponse.json({ ok: false, error: result.reason }, { status: 500 });
+        return NextResponse.json({ ok: false, error: CONFIRM_REFUSED }, { status: 500 });
       }
-      return NextResponse.json({ ok: false, error: result.reason }, { status: 409 });
+      return NextResponse.json({ ok: false, error: CONFIRM_REFUSED }, { status: 409 });
     }
     return NextResponse.json({ ok: true, ...result.applied });
   } catch (e: unknown) {

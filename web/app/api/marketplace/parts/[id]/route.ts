@@ -26,6 +26,7 @@ import { resolveListingStorefront } from '@/lib/marketplace/storefront-server';
 import { listingOrgIdVisibleToViewer } from '@/lib/billing/listing-invoice';
 import { stripPrivatePartFields, viewerSeesPartSerial } from '@/lib/marketplace/part-public';
 import { listingRemovalOutcome } from '@/lib/marketplace/listing-remove';
+import { isMarketplaceListingId } from '@/lib/marketplace/listing-id';
 import type { MarketplaceCaller } from '@/lib/marketplace/caller';
 
 export const dynamic = 'force-dynamic';
@@ -79,8 +80,12 @@ export async function GET(
   ctx: { params: Promise<{ id: string }> | { id: string } }
 ) {
   try {
-    const id = await listingParams(ctx);
+    const id = (await listingParams(ctx)).trim();
     if (!id) return NextResponse.json({ error: 'Missing id' }, { status: 400 });
+    // marketplace_listings.id is uuid-only; reject malformed ids before any DB read.
+    if (!isMarketplaceListingId(id)) {
+      return NextResponse.json({ error: 'Invalid id' }, { status: 400 });
+    }
 
     const listing = (await loadMarketplaceListing(id)) as ListingRow | null;
     if (!listing) return NextResponse.json({ error: 'Listing not found' }, { status: 404 });
@@ -110,9 +115,9 @@ export async function GET(
       seller_storefront: sellerStorefront,
     });
   } catch (e: unknown) {
-    const status = e instanceof StripeMarketplaceError ? e.status : 500;
-    const message = e instanceof Error ? e.message : 'Server error';
     console.error('[marketplace/parts GET]', e);
+    const status = e instanceof StripeMarketplaceError && e.status === 503 ? 503 : 500;
+    const message = status === 503 && e instanceof Error ? e.message : 'Server error';
     return NextResponse.json({ error: message }, { status });
   }
 }

@@ -7,6 +7,7 @@ import {
   INVOICE_ROW_SELECTS,
   loadInvoiceRow,
   mergePaymentFieldsIntoInvoiceData,
+  saveInvoicePayLink,
   type StripeLinkFields,
 } from './invoice-row-load.ts';
 
@@ -198,11 +199,75 @@ test('unreadable invoice_data is not written', () => {
   assert.equal(mergePaymentFieldsIntoInvoiceData(null, link), null);
 });
 
+test('saveInvoicePayLink keeps line items and refuses unreadable invoice_data', async () => {
+  const row = {
+    id: 42,
+    invoice_data: {
+      line_items: [{ description: 'Service' }],
+      stripe_checkout_session_id: 'cs_test_old',
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_test_old',
+    },
+  };
+  const invoices = {
+    select() {
+      return this;
+    },
+    eq() {
+      return this;
+    },
+    filter() {
+      return this;
+    },
+    update(patch: Record<string, unknown>) {
+      row.invoice_data = patch.invoice_data as typeof row.invoice_data;
+      return this;
+    },
+    maybeSingle: async () => ({ data: { invoice_data: row.invoice_data }, error: null }),
+    then(onFulfilled: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
+      return Promise.resolve({ data: [{ id: 42 }], error: null }).then(onFulfilled, onRejected);
+    },
+  };
+  const saved = await saveInvoicePayLink(invoices, 42, {
+    paymentUrl: 'https://checkout.stripe.com/c/pay/cs_test_new',
+    sessionId: 'cs_test_new',
+    paymentAmount: 80,
+    paymentKind: 'full',
+    paymentCurrency: 'eur',
+    paymentAmountMinor: 8000,
+    expectedSessionId: 'cs_test_old',
+    replacedSessionId: 'cs_test_old',
+  });
+  assert.equal(saved.saved, true);
+  assert.deepEqual(row.invoice_data.line_items, [{ description: 'Service' }]);
+  assert.equal(row.invoice_data.payment_currency, 'eur');
+  assert.equal(row.invoice_data.payment_amount_minor, 8000);
+  assert.equal(row.invoice_data.stripe_open_checkout_session_id, 'cs_test_new');
+  assert.deepEqual(row.invoice_data.replaced_checkout_session_ids, ['cs_test_old']);
+
+  const blocked = {
+    select() {
+      return this;
+    },
+    eq() {
+      return this;
+    },
+    update() {
+      throw new Error('must not write unreadable invoice_data');
+    },
+    maybeSingle: async () => ({ data: { invoice_data: '{not json' }, error: null }),
+  };
+  const refused = await saveInvoicePayLink(blocked, 42, {
+    paymentUrl: 'https://checkout.stripe.com/c/pay/cs_test_new',
+    sessionId: 'cs_test_new',
+  });
+  assert.equal(refused.saved, false);
+});
+
 test('send-invoice merges payment fields and does not select a row without invoice_data', () => {
   const src = readFileSync(join(here, '../../app/api/billing/send-invoice/route.ts'), 'utf8');
-  assert.match(src, /mergePaymentFieldsIntoInvoiceData/);
+  assert.match(src, /saveInvoicePayLink/);
   assert.match(src, /loadInvoiceRow/);
-  assert.match(src, /if \(merged\)/);
+  assert.match(src, /if \(saved\.saved \|\| saved\.currentSessionId === pay\.sessionId\)/);
   assert.doesNotMatch(src, /id, created_by, organization_id, total'/);
   assert.doesNotMatch(src, /invoice_data:\s*\{[^}]*payment_url/);
 });

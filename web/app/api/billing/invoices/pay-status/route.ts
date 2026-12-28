@@ -1,15 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
-import { parseInvoiceData } from '@/lib/billing/apply-invoice-payment';
-import { isVoidInvoiceStatus, sessionMatchesInvoice, VOIDED_INVOICE_MESSAGE } from '@/lib/billing/void-invoice';
+import { invoicePayStatusDecision } from '@/lib/billing/invoice-pay-status';
 import {
-  INVOICE_PAYMENT_LINK_UNAVAILABLE,
-  allowedInvoicePaymentUrl,
-} from '@/lib/billing/invoice-payment-url';
+  INVOICE_PAY_PAGE_NEEDS_REVIEW,
+  invoicePaymentReviewState,
+} from '@/lib/billing/invoice-payment-review';
+import { invoiceCheckoutCleanupPending } from '@/lib/billing/invoice-review-checkout';
 
 export const dynamic = 'force-dynamic';
-
-const INVOICE_NOT_FOUND = 'Invoice not found.';
 
 type InvoicePayRow = {
   id?: string | number;
@@ -23,6 +21,8 @@ export type InvoicePayStatusDeps = {
     data: InvoicePayRow | null;
     error: { message?: string } | null;
   }>;
+  checkReview?: (invoiceId: string) => Promise<'clear' | 'needs_review' | 'unchecked'>;
+  checkCleanup?: (invoiceId: string) => Promise<{ pending: boolean; cutoffAt: string | null } | null>;
 };
 
 /**
@@ -45,34 +45,29 @@ export async function runInvoicePayStatus(req: NextRequest, deps: InvoicePayStat
 
   const load = deps.loadInvoice ?? loadInvoicePayRow;
   const { data, error } = await load(id);
-  if (error || !data) return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
-
-  const dataRecord = invoicePayData(data.invoice_data);
-  if (!dataRecord) return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
-
-  if (isVoidInvoiceStatus(data.status) || dataRecord.voided === true) {
-    return NextResponse.json({ voided: true, message: VOIDED_INVOICE_MESSAGE });
+  if (error || !data) return NextResponse.json({ error: 'Invoice not found.' }, { status: 404 });
+  const decision = invoicePayStatusDecision(data, session);
+  if (decision.body.payable === true) {
+    const review = deps.checkReview
+      ? await deps.checkReview(id)
+      : await invoicePaymentReviewState(getSupabaseAdmin(), id);
+    if (review !== 'clear') {
+      return NextResponse.json(
+        { voided: false, payable: false, message: INVOICE_PAY_PAGE_NEEDS_REVIEW },
+        { status: 200 }
+      );
+    }
+    const cleanup = deps.checkCleanup
+      ? await deps.checkCleanup(id)
+      : await invoiceCheckoutCleanupPending(getSupabaseAdmin(), id);
+    if (!cleanup || cleanup.pending) {
+      return NextResponse.json(
+        { voided: false, payable: false, message: INVOICE_PAY_PAGE_NEEDS_REVIEW },
+        { status: 200 }
+      );
+    }
   }
-  if (!session || !sessionMatchesInvoice(dataRecord, session)) {
-    return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
-  }
-  const paymentUrl = allowedInvoicePaymentUrl(dataRecord.payment_url);
-  if (!paymentUrl) {
-    return NextResponse.json({
-      voided: false,
-      payable: false,
-      message: INVOICE_PAYMENT_LINK_UNAVAILABLE,
-    });
-  }
-  return NextResponse.json({ voided: false, payable: true, paymentUrl });
-}
-
-/** Object invoice_data, including a JSON string that parses to an object. */
-function invoicePayData(val: unknown): Record<string, unknown> | null {
-  if (val && typeof val === 'object' && !Array.isArray(val)) return { ...(val as Record<string, unknown>) };
-  if (typeof val !== 'string' || !val.trim()) return null;
-  const parsed = parseInvoiceData(val);
-  return Object.keys(parsed).length ? parsed : null;
+  return NextResponse.json(decision.body, { status: decision.httpStatus });
 }
 
 async function loadInvoicePayRow(id: string) {

@@ -3,7 +3,8 @@ import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { applyBillingSubscriptionEvent } from '@/lib/billing/apply-org-downgrade';
 import { applyPaidCheckoutSession, isCheckoutStatusRefusal } from '@/lib/billing/apply-org-upgrade';
 import {
-  isCheckoutSessionCompleted,
+  isCheckoutPaymentEvent,
+  isCheckoutSessionAsyncPaymentSucceeded,
   isInvoicePaymentFailed,
   isSubscriptionDeleted,
   isSubscriptionLifecycle,
@@ -21,8 +22,9 @@ import {
 import {
   applyInvoiceCheckoutSession,
   invoiceCheckoutWebhookDecision,
+  invoiceCheckoutWebhookResult,
 } from '@/lib/billing/persist-invoice-payment';
-import { applyPartCheckoutSession } from '@/lib/billing/apply-part-order';
+import { applyPartCheckoutSession, partOrderRouteOutcome } from '@/lib/billing/apply-part-order';
 import { webhookCheckoutAction } from '@/lib/billing/stripe-connect';
 import { syncConnectedAccount } from '@/lib/billing/stripe-connect-api';
 
@@ -45,6 +47,11 @@ export const dynamic = 'force-dynamic';
  *
  * Stripe Dashboard endpoint events:
  * - checkout.session.completed
+ * - checkout.session.async_payment_succeeded
+ *   Delayed payment methods can complete Checkout before funds settle.
+ *   Invoice and part-order credit waits until this event reports paid.
+ *   The webhook endpoint must later be subscribed to this event.
+ *   This change does not update Stripe.
  * - customer.subscription.created
  * - customer.subscription.updated
  * - customer.subscription.deleted
@@ -97,29 +104,17 @@ export async function runUpgradeWebhook(req: NextRequest, deps: UpgradeWebhookDe
       return NextResponse.json({ ok: true, kind: 'connect_account', ...synced });
     }
 
-    if (isCheckoutSessionCompleted(event.type)) {
+    if (isCheckoutPaymentEvent(event.type)) {
       const obj = stripeWebhookObject(event);
       const sessionId = obj && typeof obj.id === 'string' ? obj.id : '';
       if (!sessionId) return NextResponse.json({ ok: true, ignored: 'missing_session_id' });
       const session = await retrieveSession(sessionId);
+      const delayedPayment = isCheckoutSessionAsyncPaymentSucceeded(event.type);
       const action = webhookCheckoutAction(session);
       if (action === 'part') {
         const part = await applyPartCheckoutSession({ writer, session });
-        if (!part.ok) {
-          if (part.retry) {
-            return NextResponse.json({ error: part.reason }, { status: 500 });
-          }
-          return NextResponse.json({ ok: true, ignored: part.reason, kind: 'part' });
-        }
-        return NextResponse.json({
-          ok: true,
-          applied: true,
-          kind: 'part',
-          orderId: part.applied.orderId,
-          listingId: part.applied.listingId,
-          payoutStatus: part.applied.payoutStatus,
-          alreadyApplied: part.applied.alreadyApplied,
-        });
+        const outcome = partOrderRouteOutcome(part);
+        return NextResponse.json(outcome.body, { status: outcome.httpStatus });
       }
       const invoicePay = await applyInvoiceCheckoutSession({ writer, session });
       const invoiceDecision = invoiceCheckoutWebhookDecision(invoicePay);
@@ -131,6 +126,7 @@ export async function runUpgradeWebhook(req: NextRequest, deps: UpgradeWebhookDe
           invoiceId: invoicePay.applied.invoiceId,
           status: invoicePay.applied.status,
           alreadyApplied: invoicePay.applied.alreadyApplied,
+          ...(invoicePay.applied.needsReconciliation ? { needsReconciliation: true } : {}),
         });
       }
       if (invoiceDecision.action === 'void') {
@@ -140,7 +136,25 @@ export async function runUpgradeWebhook(req: NextRequest, deps: UpgradeWebhookDe
         return NextResponse.json({ error: invoicePay.reason }, { status: 500 });
       }
       if (invoiceDecision.action === 'ignore' && !invoicePay.ok) {
+        const invoiceFailure = invoiceCheckoutWebhookResult(invoicePay.reason);
+        if (invoiceFailure?.body.review) {
+          console.error('[billing/upgrade/webhook] invoice checkout recorded for review', {
+            sessionId,
+            reason: invoicePay.reason,
+          });
+          return NextResponse.json(invoiceFailure.body, { status: 200 });
+        }
+        console.warn('[billing/upgrade/webhook] invoice checkout acknowledged without a retry', {
+          sessionId,
+          reason: invoicePay.reason,
+        });
         return NextResponse.json({ ok: true, ignored: invoicePay.reason, kind: 'invoice' });
+      }
+      if (invoiceDecision.action !== 'not_invoice') {
+        return NextResponse.json({ ok: true, ignored: invoicePay.ok ? 'invoice' : invoicePay.reason, kind: 'invoice' });
+      }
+      if (delayedPayment) {
+        return NextResponse.json({ ok: true, ignored: 'async_payment_not_invoice_or_part' });
       }
       const result = await applyPaidCheckoutSession({
         writer,

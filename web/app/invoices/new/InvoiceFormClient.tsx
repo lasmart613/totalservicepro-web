@@ -43,7 +43,7 @@ import {
   estimatePartsDeposit,
   resolveInvoiceCollectable,
 } from '@/lib/billing/invoice-collectable';
-import { invoiceDataForSave, loadStoredInvoiceData } from '@/lib/billing/invoice-form-data';
+import { invoiceDataForSave, loadStoredInvoiceData, loadStoredInvoicePayment } from '@/lib/billing/invoice-form-data';
 import { duplicateInvoiceDraft, resolveDuplicateInvoiceOrg } from '@/lib/billing/duplicate-invoice';
 import {
   emptyInvoiceCustomerDraft,
@@ -56,13 +56,17 @@ import {
 import {
   applyInvoiceStatusGuard,
   invoiceDraftLockedHint,
+  INVOICE_PAYMENT_NOT_SAVED,
+  invoicePaymentBlocksStatusChange,
+  invoicePaymentWriteRejected,
   invoiceStatusBlocksDraftDowngrade,
+  preserveUnchangedLegacyDeposit,
   resolveInvoiceSaveStatus,
 } from '@/lib/billing/invoice-status-guard';
 import {
   invoicePayeeWrite,
+  persistSentInvoicePayeeWrite,
   profileDisplayName,
-  sentInvoicePayeePatch,
   storedInvoicePayee,
   type InvoicePayeeKind,
 } from '@/lib/billing/invoice-payee';
@@ -166,6 +170,7 @@ export default function InvoiceFormClient() {
   const [tax, setTax] = useState(0);
   const [totalOverride, setTotalOverride] = useState<number | null>(null);
   const [deposit, setDeposit] = useState(0);
+  const loadedReceivedRef = useRef(0);
   const [depositDate, setDepositDate] = useState('');
   const [depositMethod, setDepositMethod] = useState('');
   /** Unpaid parts/travel deposit due now. Null = charge the full remaining total. */
@@ -342,6 +347,7 @@ export default function InvoiceFormClient() {
         invoice_data: idata,
       });
       setDeposit(split.amountPaid);
+      loadedReceivedRef.current = split.amountPaid;
       setDepositDate(idata.depositDate || '');
       setDepositMethod(idata.depositMethod || '');
       if (split.hasDeferredSplit) {
@@ -800,11 +806,19 @@ export default function InvoiceFormClient() {
       // status is omitted from the write. The button itself is not Save Draft.
       const requestedStatus =
         opts?.preserveStatus && invoiceStatusBlocksDraftDowngrade(status) ? 'draft' : nextStatus;
+      if (existingId && invoicePaymentBlocksStatusChange(status, requestedStatus) && !opts?.preserveStatus) {
+        toast.error(t('Recorded payments stay on this invoice. Status cannot move backward.'));
+        setDeposit(loadedReceivedRef.current);
+        return null;
+      }
       const statusDecision = resolveInvoiceSaveStatus(status, requestedStatus);
       const previousInvoiceData =
         statusDecision.downgradeBlocked && existingId
           ? await loadStoredInvoiceData(supabase, existingId)
           : undefined;
+      const storedPayment = existingId ? await loadStoredInvoicePayment(supabase, existingId) : undefined;
+      const receivedUnchanged =
+        Boolean(existingId) && Math.abs(received - loadedReceivedRef.current) < 0.005;
 
       const payload: Record<string, any> = {
         customer_name: name,
@@ -836,7 +850,18 @@ export default function InvoiceFormClient() {
       }
 
       // A draft request after send keeps the stored status. Field edits still write.
-      const guarded = applyInvoiceStatusGuard(payload, status, requestedStatus, previousInvoiceData);
+      const guarded = applyInvoiceStatusGuard(
+        preserveUnchangedLegacyDeposit(payload, storedPayment, receivedUnchanged),
+        status,
+        requestedStatus,
+        previousInvoiceData,
+        storedPayment
+      );
+      if (invoicePaymentWriteRejected(guarded.payload, storedPayment ?? { status })) {
+        toast.error(t(INVOICE_PAYMENT_NOT_SAVED));
+        setDeposit(loadedReceivedRef.current);
+        return null;
+      }
       const signature = JSON.stringify(guarded.payload);
       if (payloadSignatureRef.current != null && payloadSignatureRef.current === signature) {
         formTouchedRef.current = false;
@@ -856,6 +881,7 @@ export default function InvoiceFormClient() {
       }
       payloadSignatureRef.current = signature;
       formTouchedRef.current = false;
+      loadedReceivedRef.current = received;
       savedCustomerRef.current = { ...customerRef.current };
 
       if (result.id) {
@@ -921,19 +947,14 @@ export default function InvoiceFormClient() {
       toast.error(t('Add your first and last name on your profile to send an invoice in your name.'));
       return false;
     }
-    const stored = await loadStoredInvoiceData(supabase, existingId);
-    const patch = sentInvoicePayeePatch({
+    const kept = await persistSentInvoicePayeeWrite({
+      client: supabase,
+      invoiceId: existingId,
       existingStatus: status,
-      storedInvoiceData: stored,
       payee,
     });
-    if (!patch) {
-      toast.error(t('Could not update the payable name without changing this invoice.'));
-      return false;
-    }
-    const result = await writeWithColumnRetry(supabase, 'service_invoices', patch, existingId);
-    if (result.error) {
-      toast.error(result.error.message || t('Could not update the payable name without changing this invoice.'));
+    if (!kept.ok) {
+      toast.error(t(kept.message));
       return false;
     }
     setStoredPayeeKind(payee.payee_kind);
@@ -1218,7 +1239,11 @@ export default function InvoiceFormClient() {
         toast.message(`Invoice re-sent to ${result.to} without a card-payment link.`);
         return;
       }
-      toast.success(`Invoice re-sent to ${result.to}`);
+      toast.success(
+        result.paymentUrl
+          ? `Invoice re-sent to ${result.to}`
+          : `Invoice re-sent to ${result.to}${result.stripeSkippedReason ? ` (${result.stripeSkippedReason})` : ''}`
+      );
     } finally {
       setEmailing(false);
     }
@@ -1237,6 +1262,8 @@ export default function InvoiceFormClient() {
     ) {
       return;
     }
+    const wasReleased = deferredReleased;
+    const wasChargeOnly = chargeDepositOnly;
     setDeferredReleased(true);
     setChargeDepositOnly(false);
     const id = await saveInvoice(status || 'draft', { quiet: true, deferredReleased: true });
@@ -1247,6 +1274,9 @@ export default function InvoiceFormClient() {
           money(remain),
         )
       );
+    } else {
+      setDeferredReleased(wasReleased);
+      setChargeDepositOnly(wasChargeOnly);
     }
   }
 
@@ -2038,10 +2068,14 @@ export default function InvoiceFormClient() {
           <button
             type="button"
             className="btn btn-secondary min-w-[100px] text-xs"
-            disabled={saving || emailing || duplicating}
+            disabled={saving || emailing || duplicating || invoicePaymentBlocksStatusChange(status, 'sent')}
             onClick={() => markSentWithoutEmail()}
             aria-label={t('Mark sent (no email)')}
-            title={t('Sets status to sent without calling Resend')}
+            title={
+              invoicePaymentBlocksStatusChange(status, 'sent')
+                ? t('Recorded payments stay on this invoice. Status cannot move backward.')
+                : t('Sets status to sent without calling Resend')
+            }
           >{t('Mark sent (no email)')}</button>
           {collectable.hasDeferredSplit && !collectable.deferredReleased && (
             <button
@@ -2056,7 +2090,7 @@ export default function InvoiceFormClient() {
           <button
             type="button"
             className="btn btn-secondary min-w-[100px]"
-            disabled={saving || emailing || duplicating}
+            disabled={saving || emailing || duplicating || invoicePaymentBlocksStatusChange(status, 'partially_paid')}
             onClick={() => {
               const rec = received;
               const tot = Number(total) || 0;

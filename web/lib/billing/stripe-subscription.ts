@@ -278,14 +278,21 @@ export async function searchCheckoutSessions(query: string, limit = 20): Promise
   const q = String(query || '').trim();
   if (!q) return [];
   try {
-    const listed = await stripeRequest(
-      `checkout/sessions/search?query=${encodeURIComponent(q)}&limit=${Math.min(limit, 100)}`,
-      'GET'
-    );
-    return Array.isArray(listed.data) ? listed.data : [];
+    return await searchCheckoutSessionsStrict(q, limit);
   } catch {
     return [];
   }
+}
+
+/** Same search, but a Stripe failure is thrown so a review sweep can retry. */
+export async function searchCheckoutSessionsStrict(query: string, limit = 100): Promise<StripeObject[]> {
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const listed = await stripeRequest(
+    `checkout/sessions/search?query=${encodeURIComponent(q)}&limit=${Math.min(limit, 100)}`,
+    'GET'
+  );
+  return Array.isArray(listed.data) ? listed.data : [];
 }
 
 export function checkoutSessionSearchQuery(input: {

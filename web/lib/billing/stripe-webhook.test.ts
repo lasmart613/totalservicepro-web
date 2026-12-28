@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHmac } from 'node:crypto';
 import {
+  isCheckoutPaymentEvent,
+  isCheckoutSessionAsyncPaymentSucceeded,
   isCheckoutSessionCompleted,
   isSubscriptionLifecycle,
   parseStripeSignatureHeader,
@@ -61,6 +63,11 @@ test('Connect account.updated verifies with STRIPE_CONNECT_WEBHOOK_SECRET', () =
 test('only checkout.session.completed and subscription lifecycle apply upgrades', () => {
   assert.equal(isCheckoutSessionCompleted('checkout.session.completed'), true);
   assert.equal(isCheckoutSessionCompleted('invoice.paid'), false);
+  assert.equal(isCheckoutSessionAsyncPaymentSucceeded('checkout.session.async_payment_succeeded'), true);
+  assert.equal(isCheckoutSessionAsyncPaymentSucceeded('checkout.session.completed'), false);
+  assert.equal(isCheckoutPaymentEvent('checkout.session.completed'), true);
+  assert.equal(isCheckoutPaymentEvent('checkout.session.async_payment_succeeded'), true);
+  assert.equal(isCheckoutPaymentEvent('checkout.session.async_payment_failed'), false);
   assert.equal(isSubscriptionLifecycle('customer.subscription.updated'), true);
   assert.equal(isSubscriptionLifecycle('customer.subscription.deleted'), false);
   assert.deepEqual(stripeWebhookObject({ data: { object: { id: 'cs_1' } } })?.id, 'cs_1');
