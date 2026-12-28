@@ -11,13 +11,16 @@
 -- the public pay page or to satisfy its session check:
 --   * payment_url
 --   * any top-level key whose name contains checkout_session
+--     (including stripe_open_checkout_session_id)
+--   * stripe_credited_session_id
 --   * stripe_checkout_expired_ids
+--   * stripe_checkout_expired_at
 -- Other invoice_data keys still save. A signed-in write that keeps these
 -- values is allowed.
 --
--- invoice_data must be a JSON object for a signed-in write. A string, array,
--- or other non-object is rejected. A non-object OLD value is locked as a
--- whole for client writes.
+-- A signed-in INSERT cannot store invoice_data that is not a JSON object.
+-- An UPDATE that leaves a legacy non-object invoice_data unchanged may still
+-- change other columns. Changing that non-object value is rejected.
 --
 -- The guard runs when current_user is authenticated or anon, and also when
 -- auth.uid() is set. The bypass is a non-client role with no JWT subject,
@@ -75,7 +78,12 @@ BEGIN
   END IF;
 
   IF NEW.invoice_data IS NOT NULL
-     AND jsonb_typeof(NEW.invoice_data::jsonb) IS DISTINCT FROM 'object' THEN
+     AND jsonb_typeof(NEW.invoice_data::jsonb) IS DISTINCT FROM 'object'
+     AND (
+       TG_OP = 'INSERT'
+       OR OLD.invoice_data IS NULL
+       OR NEW.invoice_data::jsonb IS DISTINCT FROM OLD.invoice_data::jsonb
+     ) THEN
     RAISE EXCEPTION 'invoice_data must be a JSON object';
   END IF;
 
@@ -90,7 +98,9 @@ BEGIN
   WHERE (
     lower(e.key) = 'payment_url'
     OR position('checkout_session' IN lower(e.key)) > 0
+    OR lower(e.key) = 'stripe_credited_session_id'
     OR lower(e.key) = 'stripe_checkout_expired_ids'
+    OR lower(e.key) = 'stripe_checkout_expired_at'
   )
   AND jsonb_typeof(e.value) IS DISTINCT FROM 'null';
 
@@ -128,7 +138,9 @@ BEGIN
   WHERE (
     lower(e.key) = 'payment_url'
     OR position('checkout_session' IN lower(e.key)) > 0
+    OR lower(e.key) = 'stripe_credited_session_id'
     OR lower(e.key) = 'stripe_checkout_expired_ids'
+    OR lower(e.key) = 'stripe_checkout_expired_at'
   )
   AND jsonb_typeof(e.value) IS DISTINCT FROM 'null';
 

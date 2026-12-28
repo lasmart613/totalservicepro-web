@@ -23,6 +23,9 @@ test('000986 locks payment fields and the rollback restores the 000803 guard', (
   assert.match(forward, /current_user NOT IN \('authenticated', 'anon'\) AND auth\.uid\(\) IS NULL/);
   assert.match(forward, /lower\(e\.key\) = 'payment_url'/);
   assert.match(forward, /checkout_session/);
+  assert.match(forward, /stripe_credited_session_id/);
+  assert.match(forward, /stripe_checkout_expired_at/);
+  assert.match(forward, /TG_OP = 'INSERT'/);
   assert.match(forward, /invoice payment fields cannot be changed by the client/);
   assert.match(forward, /Do not apply this file to production/);
   assert.match(rollback, /stripe_session_id cannot be changed by the client/);
