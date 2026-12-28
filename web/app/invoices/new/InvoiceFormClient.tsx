@@ -43,7 +43,12 @@ import {
   estimatePartsDeposit,
   resolveInvoiceCollectable,
 } from '@/lib/billing/invoice-collectable';
-import { invoiceDataForSave, loadStoredInvoiceData, loadStoredInvoicePayment } from '@/lib/billing/invoice-form-data';
+import {
+  invoiceDataForSave,
+  INVOICE_STORED_PAYMENT_LOAD_FAILED,
+  loadStoredInvoiceData,
+  prepareInvoiceFormPaymentWrite,
+} from '@/lib/billing/invoice-form-data';
 import { duplicateInvoiceDraft, resolveDuplicateInvoiceOrg } from '@/lib/billing/duplicate-invoice';
 import {
   emptyInvoiceCustomerDraft,
@@ -54,13 +59,10 @@ import {
   type InvoiceCustomerDraft,
 } from '@/lib/billing/invoice-customer-save';
 import {
-  applyInvoiceStatusGuard,
   invoiceDraftLockedHint,
   INVOICE_PAYMENT_NOT_SAVED,
   invoicePaymentBlocksStatusChange,
-  invoicePaymentWriteRejected,
   invoiceStatusBlocksDraftDowngrade,
-  preserveUnchangedLegacyDeposit,
   resolveInvoiceSaveStatus,
 } from '@/lib/billing/invoice-status-guard';
 import {
@@ -816,7 +818,6 @@ export default function InvoiceFormClient() {
         statusDecision.downgradeBlocked && existingId
           ? await loadStoredInvoiceData(supabase, existingId)
           : undefined;
-      const storedPayment = existingId ? await loadStoredInvoicePayment(supabase, existingId) : undefined;
       const receivedUnchanged =
         Boolean(existingId) && Math.abs(received - loadedReceivedRef.current) < 0.005;
 
@@ -850,18 +851,25 @@ export default function InvoiceFormClient() {
       }
 
       // A draft request after send keeps the stored status. Field edits still write.
-      const guarded = applyInvoiceStatusGuard(
-        preserveUnchangedLegacyDeposit(payload, storedPayment, receivedUnchanged),
-        status,
+      // A failed payment load stops here so an unrelated save cannot replace a
+      // legacy deposit with the recorded payment, and send cannot continue.
+      const prepared = await prepareInvoiceFormPaymentWrite({
+        client: supabase,
+        existingId,
+        payload,
+        receivedUnchanged,
+        existingStatus: status,
         requestedStatus,
         previousInvoiceData,
-        storedPayment
-      );
-      if (invoicePaymentWriteRejected(guarded.payload, storedPayment ?? { status })) {
-        toast.error(t(INVOICE_PAYMENT_NOT_SAVED));
+      });
+      if (!prepared.ok) {
+        toast.error(
+          t(prepared.reason === 'load_failed' ? INVOICE_STORED_PAYMENT_LOAD_FAILED : INVOICE_PAYMENT_NOT_SAVED)
+        );
         setDeposit(loadedReceivedRef.current);
         return null;
       }
+      const guarded = prepared.guarded;
       const signature = JSON.stringify(guarded.payload);
       if (payloadSignatureRef.current != null && payloadSignatureRef.current === signature) {
         formTouchedRef.current = false;

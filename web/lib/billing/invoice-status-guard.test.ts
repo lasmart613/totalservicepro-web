@@ -322,7 +322,7 @@ test('invoice form disables Save Draft after send and saves edits without drafti
   const saveStart = src.indexOf('async function saveInvoice');
   const saveEnd = src.indexOf('function buildInvoiceEmailHtml');
   const saveFn = src.slice(saveStart, saveEnd);
-  const guardAt = saveFn.indexOf('applyInvoiceStatusGuard');
+  const guardAt = saveFn.indexOf('prepareInvoiceFormPaymentWrite');
   const writeAt = saveFn.indexOf('writeWithColumnRetry');
   assert.ok(guardAt > 0 && writeAt > guardAt, 'guard runs before the service_invoices write');
   assert.match(saveFn, /preserveStatus/);
@@ -338,11 +338,10 @@ test('invoice form disables Save Draft after send and saves edits without drafti
   assert.match(src, /t\('Save changes'\)/);
   assert.match(src, /saveInvoice\(status, \{ preserveStatus: true \}\)/);
   assert.match(src, /invoicePaymentBlocksStatusChange/);
-  assert.match(src, /loadStoredInvoicePayment/);
+  assert.match(src, /prepareInvoiceFormPaymentWrite/);
   assert.match(src, /Recorded payments stay on this invoice/);
-  assert.match(src, /invoicePaymentWriteRejected/);
   assert.match(src, /INVOICE_PAYMENT_NOT_SAVED/);
-  assert.match(src, /preserveUnchangedLegacyDeposit/);
+  assert.match(src, /INVOICE_STORED_PAYMENT_LOAD_FAILED/);
   assert.match(src, /setDeposit\(loadedReceivedRef\.current\)/);
   const blockedReturn = saveFn.slice(saveFn.indexOf('invoicePaymentBlocksStatusChange'));
   assert.match(blockedReturn, /return null;/);
@@ -350,10 +349,10 @@ test('invoice form disables Save Draft after send and saves edits without drafti
     saveFn.slice(saveFn.indexOf('invoicePaymentBlocksStatusChange'), saveFn.indexOf('resolveInvoiceSaveStatus')),
     /return existingId/
   );
-  const rejectedReturn = saveFn.slice(saveFn.indexOf('invoicePaymentWriteRejected'));
+  const rejectedReturn = saveFn.slice(saveFn.indexOf('if (!prepared.ok)'));
   assert.match(rejectedReturn, /return null;/);
   assert.doesNotMatch(
-    saveFn.slice(saveFn.indexOf('invoicePaymentWriteRejected'), saveFn.indexOf('payloadSignatureRef')),
+    saveFn.slice(saveFn.indexOf('if (!prepared.ok)'), saveFn.indexOf('payloadSignatureRef')),
     /return existingId/
   );
   const collect = src.slice(src.indexOf('async function collectRemainingBalance'), src.indexOf('function noteCardPayout'));
@@ -381,7 +380,7 @@ test('a rejected payment save returns null so callers do not treat it as saved',
   assert.match(blocked, /return null;/);
   assert.doesNotMatch(blocked, /return existingId/);
   const rejected = saveFn.slice(
-    saveFn.indexOf('invoicePaymentWriteRejected'),
+    saveFn.indexOf('if (!prepared.ok)'),
     saveFn.indexOf('payloadSignatureRef')
   );
   assert.match(rejected, /toast\.error/);

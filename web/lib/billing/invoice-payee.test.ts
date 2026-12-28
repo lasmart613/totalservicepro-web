@@ -386,7 +386,7 @@ test('invoice form offers company and personal names and does not hardcode a sho
   const saveStart = src.indexOf('async function saveInvoice');
   const saveEnd = src.indexOf('function buildInvoiceEmailHtml');
   const saveFn = src.slice(saveStart, saveEnd);
-  const guardAt = saveFn.indexOf('applyInvoiceStatusGuard');
+  const guardAt = saveFn.indexOf('prepareInvoiceFormPaymentWrite');
   const writeAt = saveFn.indexOf('writeWithColumnRetry');
   assert.ok(guardAt > 0 && writeAt > guardAt);
   assert.match(saveFn, /guarded\.payload/);
