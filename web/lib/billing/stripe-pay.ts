@@ -395,8 +395,10 @@ export async function listOpenCheckoutSessions(input: {
         : `Stripe checkout session list failed (${res.status})`;
     throw new Error(message);
   }
-  const data = Array.isArray(body?.data) ? body.data : [];
-  return { data, hasMore: body?.has_more === true };
+  if (!body || typeof body !== 'object' || !Array.isArray(body.data) || typeof body.has_more !== 'boolean') {
+    throw new Error('Stripe checkout session list returned an incomplete response');
+  }
+  return { data: body.data, hasMore: body.has_more };
 }
 
 /**

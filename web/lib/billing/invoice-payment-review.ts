@@ -17,19 +17,17 @@ export const INVOICE_PAY_PAGE_NEEDS_REVIEW =
 
 export type InvoicePaymentReviewState = 'clear' | 'needs_review' | 'unchecked';
 
+type ReviewQuery = {
+  select: (columns: string) => ReviewQuery;
+  eq: (column: string, value: unknown) => ReviewQuery;
+  limit: (count: number) => PromiseLike<{
+    data: { session_id?: unknown }[] | null;
+    error: { message?: string } | null;
+  }>;
+};
+
 type ReviewClient = {
-  from: (table: string) => {
-    select: (columns: string) => {
-      eq: (column: string, value: unknown) => {
-        eq: (column: string, value: unknown) => {
-          limit: (count: number) => PromiseLike<{
-            data: { session_id?: unknown }[] | null;
-            error: { message?: string } | null;
-          }>;
-        };
-      };
-    };
-  };
+  from: (table: string) => ReviewQuery;
 };
 
 /** Unresolved review rows for one invoice. A failed read is unchecked, not clear. */
@@ -40,7 +38,8 @@ export async function invoicePaymentReviewState(
   const id = invoiceId == null ? '' : String(invoiceId).trim();
   if (!client || !id) return 'unchecked';
   try {
-    const { data, error } = await client
+    const reader = client as ReviewClient;
+    const { data, error } = await reader
       .from('service_invoice_stripe_payments')
       .select('session_id')
       .eq('invoice_id', id)

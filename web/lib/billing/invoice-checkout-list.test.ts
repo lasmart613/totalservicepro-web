@@ -23,6 +23,12 @@ test('open Checkout discovery uses the paginated Checkout Sessions list endpoint
     assert.equal(parsed.searchParams.get('status'), 'open');
     assert.equal(parsed.searchParams.get('created[gte]'), '1700000000');
     assert.equal(parsed.pathname.includes('/search'), false);
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ object: 'list' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    await assert.rejects(() => listOpenCheckoutSessions({ createdGte: 1_700_000_000 }), /incomplete/);
   } finally {
     globalThis.fetch = original;
     if (previous == null) delete process.env.STRIPE_SECRET_KEY;

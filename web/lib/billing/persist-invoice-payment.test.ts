@@ -71,7 +71,7 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
   let paymentInsertFailures = options.failPaymentInserts ?? 0;
   let lastFilter = '';
   let reads = 0;
-  const cleanup = new Map<string, { pending: boolean; cutoff_at: string | null }>();
+  const cleanup = new Map<string, { pending: boolean; cutoff_at: string | null; scan_after: string | null }>();
   const payments = new Map<
     string,
     {
@@ -295,9 +295,12 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
         upsert(next?: Record<string, unknown>) {
           op = 'insert';
           if (table === 'service_invoice_checkout_cleanup' && next) {
+            const previous = cleanup.get(String(next.invoice_id));
             cleanup.set(String(next.invoice_id), {
               pending: next.pending === true,
               cutoff_at: next.cutoff_at == null ? null : String(next.cutoff_at),
+              scan_after:
+                next.scan_after == null ? previous?.scan_after ?? null : String(next.scan_after),
             });
           }
           return Promise.resolve({ error: null });
@@ -360,10 +363,16 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
         ) {
           if (table === 'service_invoice_checkout_cleanup' && op === 'update' && payload) {
             const id = String(filters.invoice_id || '');
-            const current = cleanup.get(id) || { pending: true, cutoff_at: null };
+            const current = cleanup.get(id) || { pending: true, cutoff_at: null, scan_after: null };
             cleanup.set(id, {
               pending: payload.pending === true,
               cutoff_at: payload.cutoff_at == null ? current.cutoff_at : String(payload.cutoff_at),
+              scan_after:
+                payload.scan_after === undefined
+                  ? current.scan_after
+                  : payload.scan_after == null
+                    ? null
+                    : String(payload.scan_after),
             });
             return Promise.resolve({ error: null }).then(onFulfilled, onRejected);
           }
@@ -394,7 +403,14 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
           if (table === 'service_invoice_checkout_cleanup') {
             const rowCleanup = cleanup.get(String(filters.invoice_id || ''));
             if (!rowCleanup) return { data: null, error: null };
-            return { data: { pending: rowCleanup.pending, cutoff_at: rowCleanup.cutoff_at }, error: null };
+            return {
+              data: {
+                pending: rowCleanup.pending,
+                cutoff_at: rowCleanup.cutoff_at,
+                scan_after: rowCleanup.scan_after,
+              },
+              error: null,
+            };
           }
           if (table === 'service_invoice_stripe_payments') {
             const payment = payments.get(String(filters.session_id || ''));

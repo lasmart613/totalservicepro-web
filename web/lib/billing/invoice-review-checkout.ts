@@ -114,24 +114,41 @@ export async function markInvoiceCheckoutCleanupPending(
 export async function invoiceCheckoutCleanupPending(
   writer: SupabaseClient,
   invoiceId: string
-): Promise<{ pending: boolean; cutoffAt: string | null } | null> {
+): Promise<{ pending: boolean; cutoffAt: string | null; scanAfter: string | null } | null> {
   const { data, error } = await writer
     .from('service_invoice_checkout_cleanup')
-    .select('pending, cutoff_at')
+    .select('pending, cutoff_at, scan_after')
     .eq('invoice_id', invoiceId)
     .maybeSingle();
   if (error) return null;
-  if (!data) return { pending: false, cutoffAt: null };
+  if (!data) return { pending: false, cutoffAt: null, scanAfter: null };
   return {
     pending: data.pending === true,
     cutoffAt: data.cutoff_at == null ? null : String(data.cutoff_at),
+    scanAfter: data.scan_after == null || String(data.scan_after).trim() === '' ? null : String(data.scan_after),
   };
+}
+
+async function saveInvoiceCheckoutScanAfter(
+  writer: SupabaseClient,
+  invoiceId: string,
+  scanAfter: string | null
+): Promise<boolean> {
+  const { error } = await writer
+    .from('service_invoice_checkout_cleanup')
+    .update({ scan_after: scanAfter, pending: true, updated_at: new Date().toISOString() })
+    .eq('invoice_id', invoiceId);
+  if (error) {
+    console.warn('[billing] checkout cleanup scan position failed', error.message || error);
+    return false;
+  }
+  return true;
 }
 
 async function clearInvoiceCheckoutCleanup(writer: SupabaseClient, invoiceId: string): Promise<boolean> {
   const { error } = await writer
     .from('service_invoice_checkout_cleanup')
-    .update({ pending: false, updated_at: new Date().toISOString() })
+    .update({ pending: false, scan_after: null, updated_at: new Date().toISOString() })
     .eq('invoice_id', invoiceId);
   if (error) {
     console.warn('[billing] checkout cleanup clear failed', error.message || error);
@@ -176,24 +193,16 @@ async function recordCompletedSessionForReview(
   return String(again.data.invoice_id) === invoiceId;
 }
 
-async function listOpenSessionsForInvoice(
-  invoiceId: string,
-  createdGte: number,
-  listOpen: NonNullable<ReviewCheckoutDeps['listOpenCheckout']>
-): Promise<string[]> {
-  const ids: string[] = [];
-  let startingAfter: string | null = null;
-  for (let page = 0; page < 20; page += 1) {
-    const listed = await listOpen({ createdGte, startingAfter });
-    for (const session of listed.data || []) {
-      if (!sessionBelongsToInvoice(session, invoiceId)) continue;
-      addSessionId(ids, session.id);
-    }
-    if (!listed.hasMore || listed.data.length === 0) break;
-    startingAfter = String(listed.data[listed.data.length - 1]?.id || '');
-    if (!startingAfter) break;
-  }
-  return ids;
+function listedPage(value: unknown): { data: StripeObject[]; hasMore: boolean } | null {
+  if (!value || typeof value !== 'object') return null;
+  const page = value as { data?: unknown; hasMore?: unknown };
+  if (!Array.isArray(page.data) || typeof page.hasMore !== 'boolean') return null;
+  return { data: page.data as StripeObject[], hasMore: page.hasMore };
+}
+
+function pageCursor(data: StripeObject[]): string | null {
+  const id = String(data[data.length - 1]?.id || '').trim();
+  return id || null;
 }
 
 /**
@@ -232,42 +241,35 @@ export async function expireInvoiceCheckoutSessionsForReview(
   if (!ledgerIds) return false;
   for (const id of ledgerIds) addSessionId(ids, id);
 
-  let discoveryFailed = false;
-  const createdGte = nowSeconds() - INVOICE_CHECKOUT_LIST_WINDOW_SECONDS;
-  try {
-    const found = await listOpenSessionsForInvoice(invoiceId, createdGte, listOpen);
-    for (const id of found) addSessionId(ids, id);
-  } catch (e) {
-    console.warn('[billing] invoice checkout list failed', e);
-    discoveryFailed = true;
-  }
-
   const skip = String(exceptSessionId || '').trim();
   const cutoffMs = pending.cutoffAt ? Date.parse(pending.cutoffAt) : Number.NaN;
+  const handled = new Set<string>();
   let expireFailed = false;
-  for (const sessionId of ids) {
-    if (sessionId === skip) continue;
+
+  const expireOne = async (sessionId: string) => {
+    if (!sessionId || sessionId === skip || handled.has(sessionId)) return;
+    handled.add(sessionId);
     let session: StripeObject;
     try {
       session = await retrieve(sessionId);
     } catch (e) {
-      if (sessionMissing(e)) continue;
+      if (sessionMissing(e)) return;
       console.warn('[billing] invoice checkout retrieve failed', e);
       expireFailed = true;
-      continue;
+      return;
     }
-    if (!sessionBelongsToInvoice(session, invoiceId)) continue;
+    if (!sessionBelongsToInvoice(session, invoiceId)) return;
     const created = Number(session.created);
     if (pending.cutoffAt && Number.isFinite(cutoffMs) && Number.isFinite(created) && created * 1000 > cutoffMs) {
-      continue;
+      return;
     }
 
     if (sessionPaid(session)) {
       const recorded = await recordCompletedSessionForReview(writer, invoiceId, session);
       if (!recorded) expireFailed = true;
-      continue;
+      return;
     }
-    if (String(session.status || '') !== 'open') continue;
+    if (String(session.status || '') !== 'open') return;
 
     let classification: CheckoutExpireClass = 'failed';
     try {
@@ -276,25 +278,78 @@ export async function expireInvoiceCheckoutSessionsForReview(
       console.warn('[billing] invoice checkout expire failed', e);
       classification = 'failed';
     }
-    if (classification === 'expired' || classification === 'already_expired') continue;
+    if (classification === 'expired' || classification === 'already_expired') return;
     if (classification === 'completed') {
       let latest = session;
       try {
         latest = await retrieve(sessionId);
       } catch (e) {
         if (!sessionMissing(e)) expireFailed = true;
-        continue;
+        return;
       }
       if (sessionPaid(latest)) {
         const recorded = await recordCompletedSessionForReview(writer, invoiceId, latest);
         if (!recorded) expireFailed = true;
       }
-      continue;
+      return;
     }
     expireFailed = true;
+  };
+
+  for (const sessionId of ids) await expireOne(sessionId);
+
+  let discoveryFailed = false;
+  let scanComplete = false;
+  const createdGte = nowSeconds() - INVOICE_CHECKOUT_LIST_WINDOW_SECONDS;
+  let startingAfter = pending.scanAfter;
+  let startedFromBeginning = !startingAfter;
+  try {
+    for (let page = 0; page < 10000; page += 1) {
+      const listed = listedPage(await listOpen({ createdGte, startingAfter }));
+      if (!listed) {
+        discoveryFailed = true;
+        break;
+      }
+      for (const session of listed.data) {
+        if (!sessionBelongsToInvoice(session, invoiceId)) continue;
+        const sessionId = String(session.id || '').trim();
+        if (SESSION_ID.test(sessionId)) await expireOne(sessionId);
+      }
+      if (expireFailed) break;
+      if (!listed.hasMore) {
+        if (!startedFromBeginning) {
+          const reset = await saveInvoiceCheckoutScanAfter(writer, invoiceId, null);
+          if (!reset) {
+            discoveryFailed = true;
+            break;
+          }
+          startingAfter = null;
+          startedFromBeginning = true;
+          handled.clear();
+          continue;
+        }
+        scanComplete = true;
+        break;
+      }
+      const cursor = pageCursor(listed.data);
+      if (!cursor || cursor === startingAfter) {
+        discoveryFailed = true;
+        break;
+      }
+      const saved = await saveInvoiceCheckoutScanAfter(writer, invoiceId, cursor);
+      if (!saved) {
+        discoveryFailed = true;
+        break;
+      }
+      startingAfter = cursor;
+    }
+    if (!scanComplete) discoveryFailed = true;
+  } catch (e) {
+    console.warn('[billing] invoice checkout list failed', e);
+    discoveryFailed = true;
   }
 
-  if (discoveryFailed || expireFailed) return false;
+  if (discoveryFailed || expireFailed || !scanComplete) return false;
   return clearInvoiceCheckoutCleanup(writer, invoiceId);
 }
 
