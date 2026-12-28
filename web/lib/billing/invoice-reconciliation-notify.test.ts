@@ -25,6 +25,7 @@ function reconcileInvoice() {
     customer_name: 'Clinic',
     created_by: 'user-1',
     organization_id: 42,
+    updated_at: '2026-12-01T00:00:00.000Z',
     invoice_data: {
       deposit: 100,
       stripe_checkout_session_id: 'cs_test_recon1',

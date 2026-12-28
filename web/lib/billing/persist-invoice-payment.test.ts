@@ -415,6 +415,7 @@ test('an ambiguous legacy session is flagged once and a failed flag write is ret
     customer_name: 'Clinic',
     created_by: 'user-1',
     organization_id: 42,
+    updated_at: '2026-12-01T00:00:00.000Z',
     invoice_data: {
       deposit: 100,
       stripe_checkout_session_id: 'cs_test_retry1',
@@ -512,10 +513,7 @@ test('an ambiguous legacy session is flagged once and a failed flag write is ret
 
 function invoiceStateMatches(stored: Record<string, unknown>, filters: Record<string, unknown>): boolean {
   for (const [col, val] of Object.entries(filters)) {
-    if (col === 'invoice_data') {
-      if (JSON.stringify(stored.invoice_data ?? null) !== JSON.stringify(val ?? null)) return false;
-      continue;
-    }
+    if (col === 'invoice_data') return false;
     if (val == null) {
       if (stored[col] != null) return false;
       continue;
@@ -523,6 +521,18 @@ function invoiceStateMatches(stored: Record<string, unknown>, filters: Record<st
     if (String(stored[col] ?? '') !== String(val)) return false;
   }
   return true;
+}
+
+function assertSafeFlagFilters(filters: Record<string, unknown>) {
+  assert.equal('invoice_data' in filters, false);
+  assert.equal('customer_name' in filters, false);
+  assert.deepEqual(Object.keys(filters).sort(), ['id', 'updated_at']);
+  const serialized = new URLSearchParams(
+    Object.entries(filters).map(([col, val]) => [col, String(val)])
+  ).toString();
+  assert.equal(serialized.includes('invoice_data'), false);
+  assert.equal(serialized.includes('Clinic'), false);
+  assert.equal(serialized.includes('cs_test_retry1'), false);
 }
 
 test('a concurrent invoice change is not overwritten by a reconciliation flag', async () => {
@@ -547,6 +557,7 @@ test('a concurrent invoice change is not overwritten by a reconciliation flag', 
   let writes = 0;
   let notes = 0;
   let raced = false;
+  let lastUpdateFilters: Record<string, unknown> = {};
   const writer = {
     from(table: string) {
       const filters: Record<string, unknown> = {};
@@ -584,6 +595,7 @@ test('a concurrent invoice change is not overwritten by a reconciliation flag', 
             return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
           }
           if (table === 'service_invoices' && op === 'update') {
+            lastUpdateFilters = { ...filters };
             if (!raced) {
               raced = true;
               stored = {
@@ -621,6 +633,7 @@ test('a concurrent invoice change is not overwritten by a reconciliation flag', 
   assert.equal(writes, 1);
   assert.equal(notes, 1);
   assert.equal(Number(stored.amount_paid), 140);
+  assertSafeFlagFilters(lastUpdateFilters);
   const data = stored.invoice_data as Record<string, unknown>;
   assert.equal(data.note, 'concurrent payment');
   assert.equal(data.deposit, 140);
@@ -643,9 +656,11 @@ test('legacy JSON-string invoice_data can still be flagged for reconciliation', 
     invoice_number: '1044',
     created_by: 'user-1',
     organization_id: 42,
+    updated_at: '2026-12-01T00:00:00+00:00',
     invoice_data: raw,
   };
   let writes = 0;
+  let lastUpdateFilters: Record<string, unknown> = {};
   const writer = {
     from(table: string) {
       const filters: Record<string, unknown> = {};
@@ -682,6 +697,7 @@ test('legacy JSON-string invoice_data can still be flagged for reconciliation', 
             return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
           }
           if (table === 'service_invoices' && op === 'update') {
+            lastUpdateFilters = { ...filters };
             if (!invoiceStateMatches(stored, filters)) return { data: null, error: null };
             writes += 1;
             stored = { ...stored, ...payload };
@@ -701,6 +717,8 @@ test('legacy JSON-string invoice_data can still be flagged for reconciliation', 
   assert.equal(result.ok, true);
   if (result.ok) assert.equal(result.applied.needsReconciliation, true);
   assert.equal(writes, 1);
+  assertSafeFlagFilters(lastUpdateFilters);
+  assert.equal(lastUpdateFilters.updated_at, '2026-12-01T00:00:00+00:00');
   assert.equal(typeof stored.invoice_data, 'object');
   assert.deepEqual(
     (stored.invoice_data as Record<string, unknown>).stripe_checkout_sessions_needing_reconciliation,

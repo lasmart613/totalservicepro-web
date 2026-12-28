@@ -11,6 +11,7 @@ import {
   flagLegacySessionForReconciliation,
   invoiceSessionClaimFilter,
   money2,
+  parseInvoiceData,
   sessionAlreadyFlaggedForReconciliation,
   type InvoicePaymentPatch,
   type InvoicePaymentRow,
@@ -132,7 +133,10 @@ export async function applyInvoiceCheckoutSession(input: {
       sessionId,
       amount: amountCents / 100,
     });
-    await input.writer.from('service_invoices').update({ invoice_data: flagged }).eq('id', invoiceId);
+    await input.writer
+      .from('service_invoices')
+      .update({ invoice_data: flagged, updated_at: new Date().toISOString() })
+      .eq('id', invoiceId);
     return { ok: false, reason: 'invoice_void', retry: false };
   }
   if (sessionId && alreadyAppliedSession(row, sessionId)) {
@@ -192,25 +196,25 @@ export async function applyInvoiceCheckoutSession(input: {
  */
 type InvoiceStateQuery = {
   eq: (col: string, val: unknown) => InvoiceStateQuery;
-  is: (col: string, val: null) => InvoiceStateQuery;
   select: (cols: string) => { maybeSingle: () => Promise<{ data: { id?: unknown } | null; error: { message?: string } | null }> };
 };
 
-function applyPreviousInvoiceState(query: InvoiceStateQuery, row: InvoicePaymentRow): InvoiceStateQuery {
-  let next = query;
-  if (row.updated_at != null && String(row.updated_at).trim()) {
-    next = next.eq('updated_at', row.updated_at);
-  }
-  if (row.amount_paid != null && row.amount_paid !== '') {
-    next = next.eq('amount_paid', row.amount_paid);
-  }
-  if (row.invoice_data == null) {
-    next = next.is('invoice_data', null);
-  } else {
-    // Keep the previously read value as-is so a legacy JSON string still matches.
-    next = next.eq('invoice_data', row.invoice_data);
-  }
-  return next;
+/** Compare-and-swap token. Never put invoice_data or customer fields in the filter URL. */
+export function invoiceUpdatedAtToken(row: InvoicePaymentRow): string | null {
+  const value = String(row.updated_at || '').trim();
+  return value || null;
+}
+
+function applyPreviousInvoiceState(query: InvoiceStateQuery, updatedAt: string): InvoiceStateQuery {
+  return query.eq('updated_at', updatedAt);
+}
+
+function invoiceSnapshotChanged(before: InvoicePaymentRow, after: InvoicePaymentRow): boolean {
+  if (invoiceUpdatedAtToken(before) !== invoiceUpdatedAtToken(after)) return true;
+  if (String(before.amount_paid ?? '') !== String(after.amount_paid ?? '')) return true;
+  if (String(before.status ?? '') !== String(after.status ?? '')) return true;
+  if (String(before.stripe_session_id ?? '') !== String(after.stripe_session_id ?? '')) return true;
+  return JSON.stringify(parseInvoiceData(before.invoice_data)) !== JSON.stringify(parseInvoiceData(after.invoice_data));
 }
 
 async function loadInvoiceRow(
@@ -261,13 +265,27 @@ async function flagAmbiguousLegacySession(
       return reconciliationResult(current, invoiceId);
     }
 
+    const seenAt = invoiceUpdatedAtToken(current);
+    if (!seenAt) return { ok: false, reason: 'invoice_changed', retry: true };
+
+    const latest = await loadInvoiceRow(writer, invoiceId);
+    if (!latest.ok) return { ok: false, reason: latest.reason, retry: true };
+    if (!latest.row) return { ok: false, reason: 'invoice_not_found', retry: false };
+    if (invoiceSnapshotChanged(current, latest.row)) {
+      current = latest.row;
+      continue;
+    }
+    current = latest.row;
+    const updatedAt = invoiceUpdatedAtToken(current);
+    if (!updatedAt) return { ok: false, reason: 'invoice_changed', retry: true };
+
     const invoice_data = flagLegacySessionForReconciliation(current.invoice_data, sessionId);
     const query = applyPreviousInvoiceState(
       writer
         .from('service_invoices')
         .update({ invoice_data, updated_at: new Date().toISOString() })
         .eq('id', invoiceId) as unknown as InvoiceStateQuery,
-      current
+      updatedAt
     );
     const { data, error } = await query.select('id').maybeSingle();
     if (error) return { ok: false, reason: error.message || 'update_failed', retry: true };
