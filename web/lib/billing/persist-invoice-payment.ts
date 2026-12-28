@@ -6,9 +6,11 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   checkoutBelongsToInvoice,
   checkoutLooksLikeInvoicePay,
+  checkoutSessionCreditState,
   invoiceSessionClaimFilter,
   money2,
   parseInvoiceData,
+  sessionAlreadyFlaggedForReconciliation,
   type InvoicePaymentRow,
 } from './apply-invoice-payment.ts';
 import { checkoutCurrencyCode, currencyMajorScale, fromStripeMinorUnits, loadChargeCurrency } from './stripe-currency.ts';
@@ -373,6 +375,14 @@ export async function applyInvoiceCheckoutSession(input: {
     }
   }
 
+  // The ledger has no backfill. A session credited before this table existed
+  // can still fit in the remaining balance, so recognize it before the RPC.
+  const legacyState = checkoutSessionCreditState(row, sessionId);
+  const legacyReview =
+    legacyState === 'credited' ||
+    legacyState === 'reconcile' ||
+    sessionAlreadyFlaggedForReconciliation(row, sessionId);
+
   const sessionCurrency = checkoutCurrencyCode(session.currency) || (session.currency ? null : 'usd');
   const amountTotal = Number(session.amount_total);
   const stored = readStoredCheckoutCharge(m, row.invoice_data);
@@ -395,7 +405,7 @@ export async function applyInvoiceCheckoutSession(input: {
   const majorAmount = Number.isInteger(amountTotal)
     ? fromStripeMinorUnits(amountTotal, chargeCurrency)
     : Number.NaN;
-  if (mismatch) {
+  if (mismatch && !legacyReview) {
     console.error('[billing] invoice payment not credited', {
       reason: mismatch,
       invoiceId,

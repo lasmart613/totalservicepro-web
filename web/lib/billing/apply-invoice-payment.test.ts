@@ -92,6 +92,7 @@ test('applying a Stripe session is idempotent and adds to prior deposit', () => 
       deposit: 50,
       stripe_checkout_session_id: 'cs_live_old',
       stripe_checkout_session_ids: ['cs_live_old'],
+      last_payment_method: 'Stripe',
       last_payment_at: '2026-08-20T12:00:00Z',
     },
   };

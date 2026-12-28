@@ -3,7 +3,11 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildInvoicePaymentPatch } from './apply-invoice-payment.ts';
+import {
+  buildInvoicePaymentPatch,
+  checkoutSessionCreditState,
+  sessionAlreadyFlaggedForReconciliation,
+} from './apply-invoice-payment.ts';
 import {
   applyInvoiceCheckoutSession,
   INVOICE_NOTIFICATION_TYPE,
@@ -82,6 +86,40 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
         }
         return Promise.resolve({
           data: { ok: true, claimed: false, status: row.status, amount_paid: row.amount_paid },
+          error: null,
+        });
+      }
+      const legacyState = checkoutSessionCreditState(row as never, sessionId);
+      const flagged = sessionAlreadyFlaggedForReconciliation(row as never, sessionId);
+      if (legacyState === 'credited' || legacyState === 'reconcile' || flagged) {
+        const prior = { ...((row.invoice_data as Record<string, unknown>) || {}) };
+        if (legacyState === 'reconcile' && !flagged) {
+          const existing = Array.isArray(prior.stripe_checkout_sessions_needing_reconciliation)
+            ? prior.stripe_checkout_sessions_needing_reconciliation.map(String)
+            : [];
+          if (!existing.includes(sessionId)) existing.push(sessionId);
+          prior.stripe_checkout_sessions_needing_reconciliation = existing;
+        }
+        if (!flagged) {
+          const conflict = Array.isArray(prior.stripe_checkout_session_conflict)
+            ? [...prior.stripe_checkout_session_conflict]
+            : [];
+          conflict.push({ reason: 'verify', sessionId });
+          prior.stripe_checkout_session_conflict = conflict;
+        }
+        row.invoice_data = prior;
+        payments.set(sessionId, { invoiceId, outcome: 'possibly_already_credited' });
+        return Promise.resolve({
+          data: {
+            ok: true,
+            claimed: false,
+            notify: !flagged,
+            already_applied: true,
+            reason: 'possibly_already_credited',
+            status: row.status,
+            amount_paid: row.amount_paid,
+            session_amount: amount,
+          },
           error: null,
         });
       }
@@ -415,6 +453,104 @@ test('a $585 Checkout after a $100 cash payment is recorded once and not credite
   assert.deepEqual((db.row.invoice_data as { line_items?: unknown }).line_items, [{ description: 'Service' }]);
 });
 
+test('replaying an earlier partial payment does not credit it again when the amount still fits', async () => {
+  const db = memoryInvoice(
+    openInvoice({
+      total: 200,
+      amount_paid: 40,
+      status: 'partially_paid',
+      payment_method: 'Stripe',
+      stripe_session_id: 'cs_test_partial_old',
+      invoice_data: {
+        deposit: 40,
+        last_payment_method: 'Stripe',
+        stripe_checkout_session_id: 'cs_test_partial_old',
+        stripe_credited_session_id: 'cs_test_partial_old',
+        stripe_checkout_session_ids: ['cs_test_partial_old'],
+        stripe_open_checkout_session_id: 'cs_test_balance_open',
+      },
+    })
+  );
+  const session = paidSession('cs_test_partial_old', '44', 4000);
+  const first = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  const replay = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  assert.equal(first.ok, false);
+  assert.equal(replay.ok, false);
+  if (!first.ok) assert.equal(first.reason, 'possibly_already_credited');
+  if (!replay.ok) assert.equal(replay.reason, 'possibly_already_credited');
+  assert.equal(db.row.amount_paid, 40);
+  assert.equal(db.creditWrites, 0);
+});
+
+test('an ambiguous legacy session list entry is flagged and does not change the amount', async () => {
+  const db = memoryInvoice(
+    openInvoice({
+      total: 200,
+      amount_paid: 40,
+      status: 'partially_paid',
+      payment_method: 'Check',
+      invoice_data: {
+        deposit: 40,
+        last_payment_method: 'Check',
+        stripe_checkout_session_id: 'cs_test_copied_link',
+        stripe_checkout_session_ids: ['cs_test_copied_link'],
+        stripe_open_checkout_session_id: 'cs_test_copied_link',
+      },
+    })
+  );
+  const session = paidSession('cs_test_copied_link', '44', 4000);
+  const first = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  const replay = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  assert.equal(first.ok, false);
+  assert.equal(replay.ok, false);
+  if (!first.ok) assert.equal(first.reason, 'possibly_already_credited');
+  if (!replay.ok) assert.equal(replay.reason, 'possibly_already_credited');
+  assert.equal(db.row.amount_paid, 40);
+  assert.equal(db.creditWrites, 0);
+  assert.deepEqual(
+    (db.row.invoice_data as { stripe_checkout_sessions_needing_reconciliation?: string[] })
+      .stripe_checkout_sessions_needing_reconciliation,
+    ['cs_test_copied_link']
+  );
+  assert.equal(db.notes, 1);
+});
+
+test('a new payment still credits, including a separate open pay link', async () => {
+  const db = memoryInvoice(
+    openInvoice({
+      total: 200,
+      amount_paid: 40,
+      status: 'partially_paid',
+      payment_method: 'Stripe',
+      stripe_session_id: 'cs_test_partial_old',
+      invoice_data: {
+        deposit: 40,
+        last_payment_method: 'Stripe',
+        payment_currency: 'usd',
+        payment_amount_minor: 5000,
+        stripe_checkout_session_id: 'cs_test_balance_open',
+        stripe_credited_session_id: 'cs_test_partial_old',
+        stripe_checkout_session_ids: ['cs_test_partial_old'],
+        stripe_open_checkout_session_id: 'cs_test_balance_open',
+      },
+    })
+  );
+  const session = {
+    ...paidSession('cs_test_balance_open', '44', 5000),
+    metadata: {
+      kind: 'invoice_pay',
+      invoice_id: '44',
+      charge_currency: 'usd',
+      charge_amount_minor: '5000',
+    },
+  };
+  const result = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  assert.equal(result.ok, true);
+  if (result.ok) assert.equal(result.applied.alreadyApplied, false);
+  assert.equal(db.row.amount_paid, 90);
+  assert.equal(db.creditWrites, 1);
+});
+
 test('a replay of a session stored before the payments table is not an overpayment alert', async () => {
   const db = memoryInvoice(
     openInvoice({
@@ -656,9 +792,9 @@ test('000803 guards stripe_session_id and client invoice edits leave it unchange
     applySrc.indexOf('export function alreadyAppliedSession'),
     applySrc.indexOf('export function invoiceFullyPaid')
   );
-  assert.doesNotMatch(already, /\bstripe_checkout_session_id\b/);
-  assert.match(already, /creditedSessionIds/);
-  assert.match(already, /CREDITED_CHECKOUT_SESSION_KEY/);
+  assert.match(already, /checkoutSessionCreditState/);
+  assert.match(applySrc, /stripe_credited_session_ids/);
+  assert.match(applySrc, /stripe_checkout_sessions_needing_reconciliation/);
   for (const [reason, status] of Object.entries(INVOICE_PAY_WEBHOOK_STATUS)) {
     assert.equal(invoiceCheckoutWebhookResult(reason)?.status, status, reason);
   }

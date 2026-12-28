@@ -16,6 +16,7 @@ export type InvoicePaymentRow = {
   organization_id?: string | number | null;
   invoice_data?: unknown;
   amount_paid?: number | string | null;
+  payment_method?: string | null;
   /** Claim column. Set only when a Checkout payment is applied. */
   stripe_session_id?: string | null;
 };
@@ -114,8 +115,76 @@ function creditedSessionIds(data: Record<string, unknown>): string[] {
   return ids.map(String).map((id) => id.trim()).filter(Boolean);
 }
 
+function idList(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val.map(String).map((id) => id.trim()).filter(Boolean);
+}
+
 export const OPEN_CHECKOUT_SESSION_KEY = 'stripe_open_checkout_session_id';
 export const CREDITED_CHECKOUT_SESSION_KEY = 'stripe_credited_session_id';
+/** Sessions this apply path has credited. Distinct from the legacy mixed list. */
+export const CREDITED_CHECKOUT_SESSIONS_KEY = 'stripe_credited_session_ids';
+/** Legacy list hits that could not be classified without risking a double credit. */
+export const SESSION_RECONCILE_KEY = 'stripe_checkout_sessions_needing_reconciliation';
+
+export type CheckoutSessionCreditState = 'credited' | 'open' | 'reconcile';
+
+function lastPaymentIsStripe(inv: InvoicePaymentRow, data: Record<string, unknown>): boolean {
+  const method = String(data.last_payment_method || data.depositMethod || inv.payment_method || '').trim();
+  return /^stripe$/i.test(method);
+}
+
+/**
+ * Classify a Checkout session against the invoice row.
+ * stripe_checkout_session_ids is not proof by itself: older cash and check
+ * payments copied unpaid pay-link ids into that list. A list hit is credited
+ * only when another field proves the credit. Otherwise a paid amount with
+ * that list hit is flagged for reconciliation so a replay cannot credit again
+ * and a real unpaid link is not silently skipped.
+ */
+export function checkoutSessionCreditState(
+  inv: InvoicePaymentRow,
+  sessionId: string
+): CheckoutSessionCreditState {
+  const id = String(sessionId || '').trim();
+  if (!id) return 'open';
+  if (textId(inv.stripe_session_id) === id) return 'credited';
+  const data = parseInvoiceData(inv.invoice_data);
+  if (textId(data[CREDITED_CHECKOUT_SESSION_KEY]) === id) return 'credited';
+  if (idList(data[CREDITED_CHECKOUT_SESSIONS_KEY]).includes(id)) return 'credited';
+
+  const listed = creditedSessionIds(data).includes(id);
+  if (!listed) return 'open';
+
+  const paid = existingPaidAmount(inv);
+  const current = textId(data.stripe_checkout_session_id);
+  const open = textId(data[OPEN_CHECKOUT_SESSION_KEY]);
+  // Latest legacy Stripe credit: the apply path stored this id as the current
+  // session and recorded Stripe as the last method.
+  if (paid > 0 && lastPaymentIsStripe(inv, data) && current === id) return 'credited';
+  // Same credit after a later unpaid resend, but only when the mixed list
+  // holds this one id. A longer list can still hide an unpaid copied id.
+  if (
+    paid > 0 &&
+    lastPaymentIsStripe(inv, data) &&
+    current &&
+    current !== id &&
+    creditedSessionIds(data).length === 1 &&
+    !creditedSessionIds(data).includes(current) &&
+    (!open || open === current)
+  ) {
+    return 'credited';
+  }
+  // Nothing has been credited yet, so a leftover list id cannot be a replay.
+  if (paid <= 0 && !textId(inv.stripe_session_id)) return 'open';
+  return 'reconcile';
+}
+
+export function sessionAlreadyFlaggedForReconciliation(inv: InvoicePaymentRow, sessionId: string): boolean {
+  const id = String(sessionId || '').trim();
+  if (!id) return false;
+  return idList(parseInvoiceData(inv.invoice_data)[SESSION_RECONCILE_KEY]).includes(id);
+}
 
 /**
  * The Checkout session belongs to one invoice. metadata.invoice_id and
@@ -137,16 +206,11 @@ export function checkoutBelongsToInvoice(session: {
 /**
  * True only when this Checkout session was already credited.
  * send-invoice stores the open pay-link id before payment. That open id is
- * not proof of payment. Credited sessions are the claim column, the credited
- * session marker, and stripe_checkout_session_ids.
+ * not proof of payment. A mixed stripe_checkout_session_ids hit is not proof
+ * by itself.
  */
 export function alreadyAppliedSession(inv: InvoicePaymentRow, sessionId: string): boolean {
-  const id = String(sessionId || '').trim();
-  if (!id) return false;
-  if (textId(inv.stripe_session_id) === id) return true;
-  const data = parseInvoiceData(inv.invoice_data);
-  if (textId(data[CREDITED_CHECKOUT_SESSION_KEY]) === id) return true;
-  return creditedSessionIds(data).includes(id);
+  return checkoutSessionCreditState(inv, sessionId) === 'credited';
 }
 
 /** Status paid, or amount_paid already covers the total. */
@@ -204,8 +268,11 @@ export function buildInvoicePaymentPatch(input: {
       ids.push(priorSession);
     }
     if (!ids.includes(sessionId)) ids.push(sessionId);
+    const creditedIds = idList(data[CREDITED_CHECKOUT_SESSIONS_KEY]);
+    if (!creditedIds.includes(sessionId)) creditedIds.push(sessionId);
     data.stripe_checkout_session_id = sessionId;
     data[CREDITED_CHECKOUT_SESSION_KEY] = sessionId;
+    data[CREDITED_CHECKOUT_SESSIONS_KEY] = creditedIds;
     delete data[OPEN_CHECKOUT_SESSION_KEY];
     data.stripe_checkout_session_ids = ids;
   }

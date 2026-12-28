@@ -5,7 +5,7 @@
  * still be paid. A paid or complete session is never expired.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { existingPaidAmount, money2, parseInvoiceData } from './apply-invoice-payment.ts';
+import { alreadyAppliedSession, existingPaidAmount, money2, parseInvoiceData } from './apply-invoice-payment.ts';
 import { expireCheckoutSession } from './stripe-pay.ts';
 import { retrieveCheckoutSession } from './stripe-subscription.ts';
 import type { CheckoutExpireClass } from './void-invoice.ts';
@@ -83,12 +83,16 @@ export async function checkoutSessionWasCredited(
 export function sessionAlreadyCredited(invoice: PayLinkInvoice, sessionId: string): boolean {
   const id = String(sessionId || '').trim();
   if (!id) return false;
-  if (String(invoice.stripe_session_id || '').trim() === id) return true;
   if ((invoice.creditedSessionIds || []).map(String).includes(id)) return true;
-  const data = parseInvoiceData(invoice.invoice_data);
-  if (String(data.stripe_credited_session_id || '').trim() === id) return true;
-  const credited = data.stripe_checkout_session_ids;
-  return Array.isArray(credited) && credited.map(String).includes(id);
+  return alreadyAppliedSession(
+    {
+      id: invoice.id ?? 0,
+      stripe_session_id: invoice.stripe_session_id,
+      amount_paid: invoice.amount_paid,
+      invoice_data: invoice.invoice_data,
+    },
+    id
+  );
 }
 
 export function invoiceAlreadyPaid(inv: PayLinkInvoice): boolean {

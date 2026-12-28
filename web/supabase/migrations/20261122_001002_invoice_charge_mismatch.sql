@@ -72,6 +72,15 @@ DECLARE
   v_known boolean;
   v_notify boolean;
   v_attempts jsonb;
+  v_legacy boolean;
+  v_listed boolean;
+  v_flagged boolean;
+  v_reconcile jsonb;
+  v_credited_ids jsonb;
+  v_method text;
+  v_current text;
+  v_open text;
+  v_list_len integer;
   v_currency text;
   v_scale integer;
   v_amount numeric;
@@ -156,6 +165,143 @@ BEGIN
     WHEN jsonb_typeof(v_row.invoice_data::jsonb) = 'object' THEN v_row.invoice_data::jsonb
     ELSE '{}'::jsonb
   END;
+
+  -- Recognize a session credited before this ledger existed, even when the
+  -- amount still fits in the remaining balance. The ledger is not backfilled.
+  -- stripe_checkout_session_ids alone is not proof: older manual payments
+  -- copied unpaid pay-link ids into that list. Those hits are flagged for
+  -- reconciliation and the invoice amount is left unchanged.
+  v_legacy := btrim(COALESCE(v_row.stripe_session_id, '')) = v_session
+    OR btrim(COALESCE(v_data->>'stripe_credited_session_id', '')) = v_session;
+  IF NOT v_legacy AND jsonb_typeof(v_data->'stripe_credited_session_ids') = 'array' THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(v_data->'stripe_credited_session_ids') AS prior(id)
+      WHERE btrim(prior.id) = v_session
+    ) INTO v_legacy;
+  END IF;
+  v_flagged := false;
+  IF jsonb_typeof(v_data->'stripe_checkout_sessions_needing_reconciliation') = 'array' THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(v_data->'stripe_checkout_sessions_needing_reconciliation') AS prior(id)
+      WHERE btrim(prior.id) = v_session
+    ) INTO v_flagged;
+  END IF;
+  v_listed := false;
+  v_list_len := 0;
+  IF jsonb_typeof(v_data->'stripe_checkout_session_ids') = 'array' THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(v_data->'stripe_checkout_session_ids') AS prior(id)
+      WHERE btrim(prior.id) = v_session
+    ) INTO v_listed;
+    SELECT count(*) INTO v_list_len
+    FROM jsonb_array_elements_text(v_data->'stripe_checkout_session_ids');
+  END IF;
+  IF NOT v_legacy AND v_listed THEN
+    v_paid := ROUND(COALESCE(v_row.amount_paid, 0), v_scale);
+    IF v_paid <= 0
+       AND jsonb_typeof(v_data->'deposit') = 'number'
+       AND (v_data->>'deposit')::numeric > 0 THEN
+      v_paid := ROUND((v_data->>'deposit')::numeric, v_scale);
+    END IF;
+    v_method := btrim(COALESCE(v_data->>'last_payment_method', v_data->>'depositMethod', v_row.payment_method, ''));
+    v_current := btrim(COALESCE(v_data->>'stripe_checkout_session_id', ''));
+    v_open := btrim(COALESCE(v_data->>'stripe_open_checkout_session_id', ''));
+    IF v_paid > 0 AND v_method ~* '^stripe$' AND v_current = v_session THEN
+      v_legacy := true;
+    ELSIF v_paid > 0
+       AND v_method ~* '^stripe$'
+       AND v_current <> ''
+       AND v_current <> v_session
+       AND v_list_len = 1
+       AND NOT EXISTS (
+         SELECT 1
+         FROM jsonb_array_elements_text(v_data->'stripe_checkout_session_ids') AS prior(id)
+         WHERE btrim(prior.id) = v_current
+       )
+       AND (v_open = '' OR v_open = v_current) THEN
+      v_legacy := true;
+    ELSIF v_paid <= 0 AND btrim(COALESCE(v_row.stripe_session_id, '')) = '' THEN
+      v_listed := false;
+    END IF;
+  END IF;
+  IF v_legacy OR v_flagged OR v_listed THEN
+    v_notify := NOT v_flagged;
+    IF v_listed AND NOT v_legacy THEN
+      v_reconcile := COALESCE(v_data->'stripe_checkout_sessions_needing_reconciliation', '[]'::jsonb);
+      IF jsonb_typeof(v_reconcile) IS DISTINCT FROM 'array' THEN
+        v_reconcile := '[]'::jsonb;
+      END IF;
+      IF NOT v_reconcile @> to_jsonb(v_session) THEN
+        v_reconcile := v_reconcile || to_jsonb(v_session);
+      END IF;
+      v_data := v_data || jsonb_build_object(
+        'stripe_checkout_sessions_needing_reconciliation', v_reconcile
+      );
+    END IF;
+    IF v_notify THEN
+      v_list := v_data->'stripe_checkout_session_conflict';
+      IF jsonb_typeof(v_list) = 'array' THEN
+        NULL;
+      ELSIF jsonb_typeof(v_list) = 'object' THEN
+        v_list := jsonb_build_array(v_list);
+      ELSE
+        v_list := '[]'::jsonb;
+      END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(v_list) AS prior
+        WHERE prior->>'sessionId' = v_session AND prior->>'reason' = 'verify'
+      ) THEN
+        v_list := v_list || jsonb_build_array(jsonb_build_object(
+          'reason', 'verify',
+          'sessionId', v_session,
+          'at', to_jsonb(pg_catalog.now())
+        ));
+      END IF;
+      v_data := v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list);
+    END IF;
+    IF v_notify OR (v_listed AND NOT v_legacy) THEN
+      UPDATE public.service_invoices
+      SET invoice_data = v_data,
+          updated_at = pg_catalog.now()
+      WHERE id = p_invoice_id;
+    END IF;
+    BEGIN
+      INSERT INTO public.service_invoice_stripe_payments (invoice_id, session_id, amount, outcome)
+      VALUES (p_invoice_id, v_session, v_amount, 'possibly_already_credited');
+    EXCEPTION
+      WHEN unique_violation THEN
+        SELECT invoice_id, outcome INTO v_owner, v_outcome
+        FROM public.service_invoice_stripe_payments
+        WHERE session_id = v_session;
+        IF v_owner IS DISTINCT FROM p_invoice_id THEN
+          RETURN jsonb_build_object('ok', false, 'reason', 'invoice_mismatch');
+        END IF;
+        RETURN jsonb_build_object(
+          'ok', true,
+          'claimed', false,
+          'notify', false,
+          'already_applied', true,
+          'reason', 'possibly_already_credited',
+          'invoice_id', p_invoice_id,
+          'status', COALESCE(v_row.status, 'sent'),
+          'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale)
+        );
+    END;
+    RETURN jsonb_build_object(
+      'ok', true,
+      'claimed', false,
+      'notify', v_notify,
+      'already_applied', true,
+      'reason', 'possibly_already_credited',
+      'invoice_id', p_invoice_id,
+      'status', COALESCE(v_row.status, 'sent'),
+      'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale),
+      'session_amount', v_amount
+    );
+  END IF;
 
   -- Legacy rows have no stored charge. Match the organization currency.
   -- A stored payment_currency belongs to the Checkout session metadata path
@@ -440,6 +586,14 @@ BEGIN
     v_ids := v_ids || to_jsonb(v_session);
   END IF;
 
+  v_credited_ids := COALESCE(v_data->'stripe_credited_session_ids', '[]'::jsonb);
+  IF jsonb_typeof(v_credited_ids) IS DISTINCT FROM 'array' THEN
+    v_credited_ids := '[]'::jsonb;
+  END IF;
+  IF NOT v_credited_ids @> to_jsonb(v_session) THEN
+    v_credited_ids := v_credited_ids || to_jsonb(v_session);
+  END IF;
+
   v_extra := '{}'::jsonb;
   IF p_extra IS NOT NULL AND jsonb_typeof(p_extra) = 'object' THEN
     IF p_extra ? 'stripe_destination_account'
@@ -473,7 +627,8 @@ BEGIN
           'last_payment_at', to_jsonb(pg_catalog.now()),
           'stripe_checkout_session_id', v_session,
           'stripe_checkout_session_ids', v_ids,
-          'stripe_credited_session_id', v_session
+          'stripe_credited_session_id', v_session,
+          'stripe_credited_session_ids', v_credited_ids
         ) - 'stripe_open_checkout_session_id'
       )
   WHERE id = p_invoice_id;
