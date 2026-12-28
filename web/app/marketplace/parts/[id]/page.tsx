@@ -115,6 +115,7 @@ function PartDetail() {
     setUserEmail(auth.user?.email || null);
 
     let data: typeof listing = null;
+    let canManageListing = false;
     try {
       const headers = await marketplaceAuthHeaders();
       const res = await fetch(`/api/marketplace/parts/${encodeURIComponent(id)}`, {
@@ -125,7 +126,8 @@ function PartDetail() {
       const json = await res.json().catch(() => ({}));
       if (res.ok && json?.listing) {
         data = json.listing;
-        setCanManage(!!json.can_manage);
+        canManageListing = !!json.can_manage;
+        setCanManage(canManageListing);
         setSellerStorefront(json.seller_storefront || null);
       }
     } catch (e) {
@@ -161,10 +163,11 @@ function PartDetail() {
         const newViews = (data.views || 0) + 1;
         supabase.from('marketplace_listings').update({ views: newViews }).eq('id', id).then(() => {});
       }
-      if (listingAvailability(data).purchasable) {
+      if (canManageListing && listingAvailability(data).purchasable) {
+        const headers = await marketplaceAuthHeaders();
         fetch(`/api/marketplace/parts/${encodeURIComponent(id)}/checkout`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ syncOnly: true }),
         }).catch(() => {});
       }

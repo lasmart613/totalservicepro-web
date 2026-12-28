@@ -134,7 +134,7 @@ async function stripeRequest(
 
 function productFields(listing: MarketplaceListingLike & { id?: string; title?: string; description?: string; notes?: string }, amountCents: number, includeDefaultPrice: boolean) {
   const title = String(listing.title || 'Marketplace part').slice(0, 120);
-  const desc = String(listing.description || listing.notes || title).slice(0, 400);
+  const desc = String(listing.description || title).slice(0, 400);
   const images = listingImages(listing).filter((u) => /^https?:\/\//i.test(u)).slice(0, 8);
   const fields: Record<string, string | number | boolean> = {
     name: title,

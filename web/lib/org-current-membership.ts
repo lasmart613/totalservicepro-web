@@ -30,6 +30,11 @@ export type CurrentMembershipResult =
   | { ok: true; member: boolean }
   | { ok: false; status: 503; error: string };
 
+export type CurrentMembershipRoleResult =
+  | { ok: true; member: false; role: null }
+  | { ok: true; member: true; role: string | null }
+  | { ok: false; status: 503; error: string };
+
 export type CurrentMembershipOrgIdsResult =
   | { ok: true; orgIds: string[] }
   | { ok: false; status: 503; error: string };
@@ -62,6 +67,37 @@ export async function lookupCurrentOrgMembership(
       .maybeSingle();
     if (error) return { ok: false, status: 503, error: MEMBERSHIP_LOOKUP_ERROR };
     return { ok: true, member: Boolean(data) };
+  } catch {
+    return { ok: false, status: 503, error: MEMBERSHIP_LOOKUP_ERROR };
+  }
+}
+
+/**
+ * Current membership plus the role stored on that membership row.
+ * user_profiles.role is not consulted: it can stay elevated after a demotion
+ * or stay set after the person has left the org.
+ */
+export async function lookupCurrentOrgMembershipRole(
+  client: MembershipClient,
+  userId: string,
+  organizationId: unknown
+): Promise<CurrentMembershipRoleResult> {
+  const id = String(userId || '').trim();
+  const orgId = normalizeId(organizationId);
+  if (!id || !orgId) return { ok: true, member: false, role: null };
+
+  try {
+    const { data, error } = await membershipQuery(
+      client.from('organization_memberships').select('user_id, organization_id, role')
+    )
+      .eq('user_id', id)
+      .eq('organization_id', organizationId)
+      .maybeSingle();
+    if (error) return { ok: false, status: 503, error: MEMBERSHIP_LOOKUP_ERROR };
+    if (!data || typeof data !== 'object') return { ok: true, member: false, role: null };
+    const raw = (data as { role?: unknown }).role;
+    const role = raw == null ? null : String(raw).trim() || null;
+    return { ok: true, member: true, role };
   } catch {
     return { ok: false, status: 503, error: MEMBERSHIP_LOOKUP_ERROR };
   }

@@ -52,7 +52,8 @@ function publicListingPayload(
   // No Stripe ids; serial only for the seller org's members; details sanitized.
   const safe = stripPrivatePartFields(
     listing as ListingRow & Record<string, unknown>,
-    viewerSeesPartSerial(listing, caller)
+    viewerSeesPartSerial(listing, caller),
+    canManage
   );
   return {
     ...safe,
@@ -191,11 +192,15 @@ export async function PATCH(
 
     const listing = (data || { ...gate.listing, ...patch, id }) as ListingRow;
     if (isPartListing(listing) && listingAvailability(listing).purchasable) {
+      const auth = req.headers.get('authorization') || '';
       fetch(
         `${req.nextUrl.origin}/api/marketplace/parts/${encodeURIComponent(id)}/checkout`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(auth ? { Authorization: auth } : {}),
+          },
           body: JSON.stringify({ syncOnly: true }),
         }
       ).catch(() => {});
@@ -205,7 +210,7 @@ export async function PATCH(
       ok: true,
       listing: {
         // Manager response: serial kept, Stripe ids still dropped.
-        ...stripPrivatePartFields(listing as ListingRow & Record<string, unknown>, true),
+        ...stripPrivatePartFields(listing as ListingRow & Record<string, unknown>, true, true),
         details: sanitizeListingDetails(listing.details),
         images: listingImages(listing),
         quantity: listingQuantity(listing),

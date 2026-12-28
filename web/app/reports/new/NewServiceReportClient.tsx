@@ -59,6 +59,13 @@ import { isAdmin, normalizeRole } from '@/lib/roles';
 import { createShopCustomerOrg, filterLinkedCustomers, loadLinkedCustomerOrgs } from '@/lib/customer-form';
 import { ORG_READABLE_COLUMNS, ORG_READABLE_COLUMNS_WITHOUT_FAX } from '@/lib/org-columns';
 import { missingFaxOrAddressLine2 } from '@/lib/fax-address';
+import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
+import {
+  applySavedLetterheadToCache,
+  letterheadForReportSave,
+  letterheadFromSavedReport,
+  type ServiceReportLetterhead,
+} from '@/lib/service-report-letterhead';
 import {
   catalogManufacturerValue,
   catalogModelValue,
@@ -235,6 +242,8 @@ export default function NewServiceReport() {
   });
   const [currentProfile, setCurrentProfile] = useState<any>(null);
   const [techCompanyCache, setTechCompanyCache] = useState<any>({});
+  const savedLetterheadRef = useRef<ServiceReportLetterhead | null>(null);
+  const reportOrgIdRef = useRef<string | number | null>(null);
 
   // Customer — full linked set (paged), typeahead is client-side only
   const [customerOptions, setCustomerOptions] = useState<any[]>([]);
@@ -574,19 +583,24 @@ export default function NewServiceReport() {
         setCurrentProfile(profile);
         org = Array.isArray(profile.organizations) ? profile.organizations[0] : profile.organizations;
         const techName = [profile.first_name, profile.last_name].filter(Boolean).join(' ') || user.email || '';
-        setTechCompanyCache({
-          tech_name: techName,
-          tech_phone: profile.phone || '',
-          tech_fax: profile.fax || '',
-          tech_email: user.email || '',
-          company_name: org?.name || '',
-          company_address: org?.address || '',
-          company_address_line2: org?.address_line2 || '',
-          company_fax: org?.fax || '',
-          company_city: org?.city || '',
-          company_state: org?.state || '',
-          company_phone: org?.phone || '',
-          company_logo_url: org?.logo_url || ''
+        setTechCompanyCache(() => {
+          const next = {
+            tech_name: techName,
+            tech_phone: profile.phone || '',
+            tech_fax: profile.fax || '',
+            tech_email: user.email || '',
+            company_name: org?.name || '',
+            company_address: org?.address || '',
+            company_address_line2: org?.address_line2 || '',
+            company_fax: org?.fax || '',
+            company_city: org?.city || '',
+            company_state: org?.state || '',
+            company_phone: org?.phone || '',
+            company_logo_url: org?.logo_url || '',
+          };
+          return savedLetterheadRef.current
+            ? applySavedLetterheadToCache(next, savedLetterheadRef.current)
+            : next;
         });
         // Default Service Engineer to signed-in tech (Android applyEngineerFieldAccess)
         setServiceEngineer((prev) => (prev && prev.trim() ? prev : techName));
@@ -694,6 +708,9 @@ export default function NewServiceReport() {
           return;
         }
         setCurrentReportId(r.id);
+        reportOrgIdRef.current = r.organization_id ?? null;
+        savedLetterheadRef.current = letterheadFromSavedReport(r);
+        setTechCompanyCache((prev: Record<string, unknown>) => applySavedLetterheadToCache(prev, r));
         if (r.status === 'complete') setIsSubmitted(true);
         if (r.report_number) setReportNumber(r.report_number);
         if (r.ticket_id) setLinkedTicketId(String(r.ticket_id));
@@ -1559,6 +1576,16 @@ export default function NewServiceReport() {
       toast.error('Sign in with an organization to save reports');
       return;
     }
+    const writeOrgId = currentReportId ? reportOrgIdRef.current ?? currentUserOrgId : currentUserOrgId;
+    const membership = await lookupCurrentOrgMembership(supabase, currentUser.id, writeOrgId);
+    if (!membership.ok) {
+      toast.error(membership.error);
+      return;
+    }
+    if (!membership.member) {
+      toast.error('You must be a current member of the organization that owns this report.');
+      return;
+    }
     setSaving(true);
     try {
       // 000945 missing: the old schema keeps only electrical / mechanical /
@@ -1674,15 +1701,12 @@ export default function NewServiceReport() {
         tech_name: techCompanyCache.tech_name,
         tech_phone: techCompanyCache.tech_phone,
         tech_email: techCompanyCache.tech_email,
-        tech_company_name: techCompanyCache.company_name,
-        tech_company_address: techCompanyCache.company_address,
-        tech_company_address_line2: techCompanyCache.company_address_line2 || null,
-        tech_company_fax: techCompanyCache.company_fax || null,
+        ...letterheadForReportSave({
+          updating: Boolean(currentReportId),
+          saved: savedLetterheadRef.current,
+          activeCache: techCompanyCache,
+        }),
         tech_fax: techCompanyCache.tech_fax || null,
-        tech_company_city: techCompanyCache.company_city,
-        tech_company_state: techCompanyCache.company_state,
-        tech_company_phone: techCompanyCache.company_phone,
-        tech_company_logo_url: techCompanyCache.company_logo_url,
         // Android parity: service_reports.tech_signature + signed_date (NOT signature_data / signed_at)
         tech_signature: latestSig || (sigClearedRef.current ? null : currentProfile?.signature_data) || null,
         signed_date:
