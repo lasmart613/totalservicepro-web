@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runOrgProfileSave } from '../app/api/org/profile/route.ts';
 import { MEMBERSHIP_LOOKUP_ERROR } from './org-current-membership.ts';
-import { orgProfileRoleMayEdit } from './org-profile-auth.ts';
+import { orgProfileRoleMayEdit, supplierOrgNameChangeAllowed } from './org-profile-auth.ts';
 
 type Row = Record<string, unknown>;
 
@@ -155,10 +155,90 @@ test('org profile membership lookup errors fail closed', async () => {
   assert.equal(admin.writes.length, 0);
 });
 
+const supplierOrg = { id: 42, type: 'parts_supplier', name: 'Cedar Parts' };
+
+test('supplier name changes are limited to current owners and admins', () => {
+  assert.equal(supplierOrgNameChangeAllowed('owner', 'parts_supplier', 'Cedar Parts', 'Cedar West'), true);
+  assert.equal(supplierOrgNameChangeAllowed('admin', 'vendor', 'Cedar Parts', 'Cedar West'), true);
+  assert.equal(supplierOrgNameChangeAllowed('company_admin', 'parts_supplier', 'Cedar Parts', 'Cedar West'), true);
+  assert.equal(supplierOrgNameChangeAllowed('parts_supplier', 'parts_supplier', 'Cedar Parts', 'Cedar West'), false);
+  assert.equal(supplierOrgNameChangeAllowed('supplier', 'vendor', 'Cedar Parts', 'Cedar West'), false);
+  assert.equal(supplierOrgNameChangeAllowed('service_manager', 'parts_supplier', 'Cedar Parts', 'Cedar West'), false);
+  assert.equal(supplierOrgNameChangeAllowed('parts_supplier', 'parts_supplier', 'Cedar Parts', 'Cedar Parts'), true);
+  assert.equal(supplierOrgNameChangeAllowed('service_manager', 'service_company', 'Shop Co', 'Shop West'), true);
+});
+
+test('a current supplier member cannot rename a supplier organization through the profile route', async () => {
+  const admin = memoryAdmin({
+    user_profiles: [{ id: 'user-1', organization_id: 42, role: 'owner' }],
+    organization_memberships: [{ user_id: 'user-1', organization_id: 42, role: 'parts_supplier' }],
+    organizations: [{ ...supplierOrg }],
+  });
+  const res = await runOrgProfileSave(request({ name: 'Hijacked Parts', phone: '555-0100' }), {
+    user: { id: 'user-1' },
+    adminClient: admin as never,
+    serviceRole: true,
+  });
+  assert.equal(res.status, 403);
+  assert.equal(admin.writes.length, 0);
+});
+
+test('a current supplier member can save other profile fields when the name is unchanged', async () => {
+  const admin = memoryAdmin({
+    user_profiles: [{ id: 'user-1', organization_id: 42, role: 'parts_supplier' }],
+    organization_memberships: [{ user_id: 'user-1', organization_id: 42, role: 'parts_supplier' }],
+    organizations: [{ ...supplierOrg }],
+  });
+  const res = await runOrgProfileSave(request({ name: 'Cedar Parts', phone: '555-0100' }), {
+    user: { id: 'user-1' },
+    adminClient: admin as never,
+    serviceRole: true,
+  });
+  const json = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(json));
+  assert.equal(admin.writes.length, 1);
+  assert.equal(admin.writes[0].payload.phone, '555-0100');
+});
+
+test('a current supplier owner can rename a supplier organization', async () => {
+  const admin = memoryAdmin({
+    user_profiles: [{ id: 'user-1', organization_id: 42, role: 'parts_supplier' }],
+    organization_memberships: [{ user_id: 'user-1', organization_id: 42, role: 'owner' }],
+    organizations: [{ ...supplierOrg }],
+  });
+  const res = await runOrgProfileSave(request({ name: 'Cedar Parts West' }), {
+    user: { id: 'user-1' },
+    adminClient: admin as never,
+    serviceRole: true,
+  });
+  const json = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(json));
+  assert.equal(admin.writes[0].payload.name, 'Cedar Parts West');
+});
+
+test('a service manager can still rename a non-supplier organization', async () => {
+  const admin = memoryAdmin({
+    user_profiles: [{ id: 'user-1', organization_id: 7, role: 'service_manager' }],
+    organization_memberships: [{ user_id: 'user-1', organization_id: 7, role: 'service_manager' }],
+    organizations: [{ id: 7, type: 'service_company', name: 'Shop Co' }],
+  });
+  const res = await runOrgProfileSave(request({ name: 'Shop West' }), {
+    user: { id: 'user-1' },
+    adminClient: admin as never,
+    serviceRole: true,
+  });
+  const json = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(json));
+  assert.equal(admin.writes[0].payload.name, 'Shop West');
+});
+
 test('org profile route authorizes from membership role, not profile role', () => {
   const src = readFileSync(join(web, 'app/api/org/profile/route.ts'), 'utf8');
   assert.match(src, /lookupCurrentOrgMembershipRole/);
   assert.match(src, /orgProfileRoleMayEdit\(membershipRole/);
+  assert.match(src, /supplierOrgNameChangeAllowed/);
+  const storefront = readFileSync(join(web, 'app/api/marketplace/storefront/route.ts'), 'utf8');
+  assert.match(storefront, /requireStorefrontSeller\(req, \{ settings: true \}\)/);
   assert.doesNotMatch(src, /canAccessCompanyProfile\(prof/);
   assert.doesNotMatch(src, /prof\?\.role &&/);
   const android = readFileSync(join(web, '../app/src/main/assets/company_profile.html'), 'utf8');
