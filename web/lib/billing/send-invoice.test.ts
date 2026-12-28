@@ -80,6 +80,13 @@ function memoryClient(tables: Record<string, Record<string, unknown>[]>) {
           );
           return { data: rows, error: null };
         },
+        upsert(next: Record<string, unknown>) {
+          const rows = data[table] || (data[table] = []);
+          const existing = rows.find((row) => String(row.invoice_id) === String(next.invoice_id));
+          if (existing) Object.assign(existing, next);
+          else rows.push({ ...next });
+          return Promise.resolve({ error: null });
+        },
         update(patch: Record<string, unknown>) {
           const match: { col: string; val: unknown }[] = [];
           const upd = {
@@ -1253,6 +1260,140 @@ describe('send invoice', { concurrency: false }, () => {
       });
     } finally {
       fetchLog.restore();
+    }
+  });
+
+  test('a review that starts after the pay link is saved is expired and not emailed', async () => {
+    resetDocumentSendRateLimit();
+    const payments: Record<string, unknown>[] = [];
+    const row = invoiceRow();
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+      service_invoice_stripe_payments: payments,
+    });
+    const originalFrom = db.from.bind(db);
+    let reviewReads = 0;
+    db.from = ((table: string) => {
+      const api = originalFrom(table);
+      if (table !== 'service_invoice_stripe_payments') return api;
+      const originalLimit = api.limit.bind(api);
+      api.limit = async () => {
+        reviewReads += 1;
+        if (reviewReads >= 3) {
+          payments.push({
+            invoice_id: 42,
+            session_id: 'cs_test_review_after_save',
+            outcome: 'invoice_data_invalid',
+            amount: 120,
+          });
+        }
+        return originalLimit();
+      };
+      return api;
+    }) as typeof db.from;
+    const expired: string[] = [];
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-after-save' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: async () => ({
+            ok: true as const,
+            url: 'https://checkout.stripe.com/c/pay/cs_test_saved_then_review',
+            sessionId: 'cs_test_saved_then_review',
+            livemode: null,
+          }),
+          expireCheckout: async (sessionId) => {
+            expired.push(sessionId);
+            return 'expired';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.paymentUrl, null);
+        assert.match(String(json.stripeSkippedReason), /payment that needs review/);
+        assert.deepEqual(expired, ['cs_test_saved_then_review']);
+        assert.equal(json.emailSent, true);
+        assert.equal(fetchLog.calls, 1);
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
+  test('a reused pay link is not returned when a review starts before send', async () => {
+    resetDocumentSendRateLimit();
+    const previousEnforce = process.env.STRIPE_CONNECT_ENFORCE;
+    process.env.STRIPE_CONNECT_ENFORCE = '1';
+    const payments: Record<string, unknown>[] = [];
+    const row = invoiceRow();
+    row.invoice_data = {
+      ...(row.invoice_data as Record<string, unknown>),
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_test_reused',
+      stripe_checkout_session_id: 'cs_test_reused',
+      payment_amount: 120,
+    };
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+      service_invoice_stripe_payments: payments,
+    });
+    const originalFrom = db.from.bind(db);
+    let reviewReads = 0;
+    db.from = ((table: string) => {
+      const api = originalFrom(table);
+      if (table !== 'service_invoice_stripe_payments') return api;
+      const originalLimit = api.limit.bind(api);
+      api.limit = async () => {
+        reviewReads += 1;
+        if (reviewReads >= 2) {
+          payments.push({
+            invoice_id: 42,
+            session_id: 'cs_test_review_reuse',
+            outcome: 'invoice_data_invalid',
+            amount: 120,
+          });
+        }
+        return originalLimit();
+      };
+      return api;
+    }) as typeof db.from;
+    const expired: string[] = [];
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-reuse-review' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          expireCheckout: async (sessionId) => {
+            expired.push(sessionId);
+            return 'expired';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.paymentUrl, null);
+        assert.match(String(json.stripeSkippedReason), /payment that needs review/);
+        assert.deepEqual(expired, ['cs_test_reused']);
+      });
+    } finally {
+      fetchLog.restore();
+      if (previousEnforce == null) delete process.env.STRIPE_CONNECT_ENFORCE;
+      else process.env.STRIPE_CONNECT_ENFORCE = previousEnforce;
     }
   });
 

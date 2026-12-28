@@ -5,6 +5,7 @@ import {
   INVOICE_PAY_PAGE_NEEDS_REVIEW,
   invoicePaymentReviewState,
 } from '@/lib/billing/invoice-payment-review';
+import { invoiceCheckoutCleanupPending } from '@/lib/billing/invoice-review-checkout';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,6 +22,7 @@ export type InvoicePayStatusDeps = {
     error: { message?: string } | null;
   }>;
   checkReview?: (invoiceId: string) => Promise<'clear' | 'needs_review' | 'unchecked'>;
+  checkCleanup?: (invoiceId: string) => Promise<{ pending: boolean; cutoffAt: string | null } | null>;
 };
 
 /**
@@ -50,6 +52,15 @@ export async function runInvoicePayStatus(req: NextRequest, deps: InvoicePayStat
       ? await deps.checkReview(id)
       : await invoicePaymentReviewState(getSupabaseAdmin(), id);
     if (review !== 'clear') {
+      return NextResponse.json(
+        { voided: false, payable: false, message: INVOICE_PAY_PAGE_NEEDS_REVIEW },
+        { status: 200 }
+      );
+    }
+    const cleanup = deps.checkCleanup
+      ? await deps.checkCleanup(id)
+      : await invoiceCheckoutCleanupPending(getSupabaseAdmin(), id);
+    if (!cleanup || cleanup.pending) {
       return NextResponse.json(
         { voided: false, payable: false, message: INVOICE_PAY_PAGE_NEEDS_REVIEW },
         { status: 200 }

@@ -70,6 +70,7 @@ function deps(
     hasServiceRole: () => true,
     loadInvoice: async () => ({ data: invoice, error }),
     checkReview: async () => 'clear',
+    checkCleanup: async () => ({ pending: false, cutoffAt: null }),
   };
 }
 
@@ -133,6 +134,24 @@ test('an unresolved review hides a previously stored pay link', async () => {
   assert.equal(body.payable, false);
   assert.equal(body.paymentUrl, undefined);
   assert.match(String(body.message), /needs review/);
+});
+
+test('a pay link stays hidden while Checkout cleanup is still pending', async () => {
+  const res = await runInvoicePayStatus(request('?id=9&session=' + SESSION), {
+    hasServiceRole: () => true,
+    loadInvoice: async () => ({
+      data: {
+        status: 'sent',
+        invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+      },
+      error: null,
+    }),
+    checkReview: async () => 'clear',
+    checkCleanup: async () => ({ pending: true, cutoffAt: '2026-12-28T03:00:00.000Z' }),
+  });
+  const body = await res.json();
+  assert.equal(body.payable, false);
+  assert.equal(body.paymentUrl, undefined);
 });
 
 test('a pay link stays hidden when the review ledger cannot be checked', async () => {

@@ -25,7 +25,7 @@ import { runConfirmInvoice } from '../../app/api/billing/invoices/confirm/route.
 const here = dirname(fileURLToPath(import.meta.url));
 
 const quietCheckoutReview = {
-  searchCheckout: async () => [],
+  listOpenCheckout: async () => ({ data: [], hasMore: false }),
   retrieveCheckout: async (sessionId: string) => ({
     id: sessionId,
     status: 'expired',
@@ -71,6 +71,7 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
   let paymentInsertFailures = options.failPaymentInserts ?? 0;
   let lastFilter = '';
   let reads = 0;
+  const cleanup = new Map<string, { pending: boolean; cutoff_at: string | null }>();
   const payments = new Map<
     string,
     {
@@ -291,6 +292,16 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
           payload = next;
           return api;
         },
+        upsert(next?: Record<string, unknown>) {
+          op = 'insert';
+          if (table === 'service_invoice_checkout_cleanup' && next) {
+            cleanup.set(String(next.invoice_id), {
+              pending: next.pending === true,
+              cutoff_at: next.cutoff_at == null ? null : String(next.cutoff_at),
+            });
+          }
+          return Promise.resolve({ error: null });
+        },
         insert(next?: Record<string, unknown>) {
           op = 'insert';
           if (table === 'notifications') {
@@ -347,6 +358,15 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
           onFulfilled: (value: unknown) => unknown,
           onRejected?: (reason: unknown) => unknown
         ) {
+          if (table === 'service_invoice_checkout_cleanup' && op === 'update' && payload) {
+            const id = String(filters.invoice_id || '');
+            const current = cleanup.get(id) || { pending: true, cutoff_at: null };
+            cleanup.set(id, {
+              pending: payload.pending === true,
+              cutoff_at: payload.cutoff_at == null ? current.cutoff_at : String(payload.cutoff_at),
+            });
+            return Promise.resolve({ error: null }).then(onFulfilled, onRejected);
+          }
           if (table === 'service_invoice_stripe_payments' && op === 'select') {
             const rows = [...payments.entries()]
               .filter(([sessionId, payment]) => {
@@ -370,6 +390,11 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
               data: { id: row.organization_id, currency_code: row.currency_code ?? null },
               error: null,
             };
+          }
+          if (table === 'service_invoice_checkout_cleanup') {
+            const rowCleanup = cleanup.get(String(filters.invoice_id || ''));
+            if (!rowCleanup) return { data: null, error: null };
+            return { data: { pending: rowCleanup.pending, cutoff_at: rowCleanup.cutoff_at }, error: null };
           }
           if (table === 'service_invoice_stripe_payments') {
             const payment = payments.get(String(filters.session_id || ''));
@@ -2025,7 +2050,7 @@ test('an invalid-data payment expires other open Checkout sessions for the same 
     writer: db.writer as never,
     session: paidSession('cs_test_bad_expire', '44', 10000),
     checkoutReview: {
-      searchCheckout: async () => [],
+      listOpenCheckout: async () => ({ data: [], hasMore: false }),
       retrieveCheckout: async (sessionId) => ({
         id: sessionId,
         status: 'open',
@@ -2057,7 +2082,7 @@ test('a failed Checkout expire stays retryable after the review row is saved', a
     writer: db.writer as never,
     session,
     checkoutReview: {
-      searchCheckout: async () => [],
+      listOpenCheckout: async () => ({ data: [], hasMore: false }),
       retrieveCheckout: async (sessionId) => ({
         id: sessionId,
         status: 'open',
@@ -2078,7 +2103,7 @@ test('a failed Checkout expire stays retryable after the review row is saved', a
     writer: db.writer as never,
     session,
     checkoutReview: {
-      searchCheckout: async () => [],
+      listOpenCheckout: async () => ({ data: [], hasMore: false }),
       retrieveCheckout: async (sessionId) => ({
         id: sessionId,
         status: 'open',
@@ -2103,7 +2128,7 @@ test('a Checkout session that completed before expire is recorded for review and
     writer: db.writer as never,
     session: paidSession('cs_test_bad_race', '44', 10000),
     checkoutReview: {
-      searchCheckout: async () => [],
+      listOpenCheckout: async () => ({ data: [], hasMore: false }),
       retrieveCheckout: async (sessionId) => ({
         id: sessionId,
         status: 'complete',
@@ -2133,7 +2158,7 @@ test('a Checkout session for another invoice is not expired', async () => {
     writer: db.writer as never,
     session: paidSession('cs_test_bad_foreign', '44', 10000),
     checkoutReview: {
-      searchCheckout: async () => [],
+      listOpenCheckout: async () => ({ data: [], hasMore: false }),
       retrieveCheckout: async (sessionId) => ({
         id: sessionId,
         status: 'open',
@@ -2148,5 +2173,118 @@ test('a Checkout session for another invoice is not expired', async () => {
   assert.equal(result.ok, false);
   if (!result.ok) assert.equal(result.reason, 'invoice_data_invalid');
   assert.equal(expired, 0);
+});
+
+test('review discovery lists open Checkout sessions and still expires known sessions if listing fails', async () => {
+  const db = memoryInvoice(
+    openInvoice({
+      invoice_data: ['not', 'an', 'object'],
+      stripe_session_id: 'cs_test_known_open',
+    })
+  );
+  const expired: string[] = [];
+  const listed: string[] = [];
+  const result = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession('cs_test_bad_list', '44', 10000),
+    checkoutReview: {
+      listOpenCheckout: async (input) => {
+        listed.push(`status=open&created[gte]=${input.createdGte}`);
+        throw new Error('list unavailable');
+      },
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'open',
+        payment_status: 'unpaid',
+        created: Math.floor(Date.now() / 1000),
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async (sessionId) => {
+        expired.push(sessionId);
+        return 'expired';
+      },
+    },
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, 'checkout_expire_failed');
+    assert.equal(result.retry, true);
+  }
+  assert.deepEqual(expired, ['cs_test_known_open']);
+  assert.equal(listed.length, 1);
+  assert.match(listed[0] || '', /^status=open&created\[gte\]=/);
+});
+
+test('a permanently missing legacy session does not block expiration of the others', async () => {
+  const db = memoryInvoice(
+    openInvoice({
+      invoice_data: ['not', 'an', 'object'],
+      stripe_session_id: 'cs_test_missing_legacy',
+    })
+  );
+  const expired: string[] = [];
+  const result = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession('cs_test_bad_missing', '44', 10000),
+    checkoutReview: {
+      listOpenCheckout: async () => ({
+        data: [
+          {
+            id: 'cs_test_still_open',
+            status: 'open',
+            metadata: { invoice_id: '44' },
+          },
+        ],
+        hasMore: false,
+      }),
+      retrieveCheckout: async (sessionId) => {
+        if (sessionId === 'cs_test_missing_legacy') {
+          const error = new Error('No such checkout.session') as Error & { stripeHttpStatus?: number };
+          throw error;
+        }
+        return {
+          id: sessionId,
+          status: 'open',
+          payment_status: 'unpaid',
+          metadata: { invoice_id: '44' },
+        };
+      },
+      expireCheckout: async (sessionId) => {
+        expired.push(sessionId);
+        return 'expired';
+      },
+    },
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'invoice_data_invalid');
+  assert.deepEqual(expired, ['cs_test_still_open']);
+});
+
+test('a completed unpaid Checkout session is not recorded as received money', async () => {
+  const db = memoryInvoice(
+    openInvoice({
+      invoice_data: ['not', 'an', 'object'],
+      stripe_session_id: 'cs_test_unpaid_complete',
+    })
+  );
+  const result = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession('cs_test_bad_unpaid', '44', 10000),
+    checkoutReview: {
+      listOpenCheckout: async () => ({ data: [], hasMore: false }),
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'complete',
+        payment_status: 'unpaid',
+        amount_total: 2500,
+        currency: 'usd',
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async () => 'completed',
+    },
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'invoice_data_invalid');
+  assert.equal(db.paymentOutcome('cs_test_unpaid_complete'), null);
 });
 

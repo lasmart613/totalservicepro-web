@@ -37,7 +37,8 @@ for mig in \
   20261118_001000_service_invoice_stripe_payments.sql \
   20261122_001001_invoice_claim_currency.sql \
   20261122_001002_invoice_charge_mismatch.sql \
-  20261122_001003_invoice_data_invalid_resolution.sql
+  20261122_001003_invoice_data_invalid_resolution.sql \
+  20261122_001004_invoice_checkout_cleanup.sql
 do
   $P -c "BEGIN" -f "$ROOT/migrations/$mig" -c "COMMIT" >/tmp/pay-resolve-mig.log 2>&1 || {
     echo "FAIL migration $mig"
@@ -102,6 +103,13 @@ $P -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'invo
 DENIED=$($P -At -c "SET ROLE invoice_client; SELECT public.resolve_service_invoice_invalid_payment(265541, 'cs_test_keep_b', 'release');" 2>&1 || true)
 $P -c "RESET ROLE" >/dev/null
 check "client cannot resolve a review payment" "$(printf '%s' "$DENIED" | grep -c 'permission denied')" "1"
+
+$P -c "BEGIN" -f "$ROOT/migrations/20261122_001004_invoice_checkout_cleanup_rollback.sql" -c "COMMIT" >/tmp/pay-cleanup-rb.log 2>&1 || {
+  echo "FAIL rollback 001004"
+  cat /tmp/pay-cleanup-rb.log
+  exit 1
+}
+check "cleanup rollback drops the cleanup table" "$($P -At -c "SELECT to_regclass('public.service_invoice_checkout_cleanup') IS NULL")" "t"
 
 $P -c "BEGIN" -f "$ROOT/migrations/20261122_001003_invoice_data_invalid_resolution_rollback.sql" -c "COMMIT" >/tmp/pay-resolve-rb-blocked.log 2>&1 || true
 check "rollback stops while a released review row remains" "$(grep -c '001003 rollback aborted' /tmp/pay-resolve-rb-blocked.log)" "1"

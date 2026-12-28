@@ -364,6 +364,41 @@ export type CheckoutExpireResult = {
   status: number;
 };
 
+/** Checkout Sessions expire after 24 hours. The list window covers that lifetime. */
+export const INVOICE_CHECKOUT_LIST_WINDOW_SECONDS = 24 * 60 * 60;
+
+/**
+ * List open Checkout Sessions on the same platform account that creates invoice
+ * sessions. Uses GET /v1/checkout/sessions, not Search.
+ */
+export async function listOpenCheckoutSessions(input: {
+  createdGte: number;
+  startingAfter?: string | null;
+}): Promise<{ data: Record<string, unknown>[]; hasMore: boolean }> {
+  const secret = getStripeSecret();
+  if (!secret) throw new Error('stripe_unavailable');
+  const params = new URLSearchParams();
+  params.set('status', 'open');
+  params.set('limit', '100');
+  params.set('created[gte]', String(Math.max(0, Math.floor(input.createdGte))));
+  const after = String(input.startingAfter || '').trim();
+  if (after) params.set('starting_after', after);
+  const res = await fetch(`https://api.stripe.com/v1/checkout/sessions?${params.toString()}`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${secret}` },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const message =
+      body && typeof body === 'object' && body.error && typeof body.error.message === 'string'
+        ? body.error.message
+        : `Stripe checkout session list failed (${res.status})`;
+    throw new Error(message);
+  }
+  const data = Array.isArray(body?.data) ? body.data : [];
+  return { data, hasMore: body?.has_more === true };
+}
+
 /**
  * Expire an open Checkout Session. Does not create a charge or a refund.
  * A completed session is reported as completed so the caller can refuse to void.

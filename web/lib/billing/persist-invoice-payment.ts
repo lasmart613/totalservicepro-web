@@ -22,6 +22,8 @@ import { loadOrgMoneyPrefs } from '../org-money.ts';
 import { invoicePayoutRecord } from './stripe-connect.ts';
 import {
   expireInvoiceCheckoutSessionsForReview,
+  finishPendingInvoiceCheckoutCleanup,
+  markInvoiceCheckoutCleanupPending,
   type ReviewCheckoutDeps,
 } from './invoice-review-checkout.ts';
 import { isVoidInvoiceStatus } from './void-invoice.ts';
@@ -322,9 +324,15 @@ async function recordInvalidInvoiceData(
     outcome: 'invoice_data_invalid',
   });
   if (payErr) {
-    if (/duplicate|unique|23505/i.test(payErr.message || '')) return { ok: true };
-    return failInvoicePay(payErr.message || 'update_failed');
+    if (/duplicate|unique|23505/i.test(payErr.message || '')) {
+      const again = await recordedCheckoutSession(writer, sessionId);
+      if (!again || again.invoiceId !== String(row.id)) return failInvoicePay('invoice_mismatch');
+    } else {
+      return failInvoicePay(payErr.message || 'update_failed');
+    }
   }
+  const marked = await markInvoiceCheckoutCleanupPending(writer, String(row.id));
+  if (!marked) return failInvoicePay('update_failed');
   console.error('[billing] invoice payment not credited', {
     reason: 'invoice_data_invalid',
     invoiceId: String(row.id),
@@ -453,6 +461,8 @@ export async function applyInvoiceCheckoutSession(input: {
       return failInvoicePay('invoice_mismatch');
     }
     if (recorded.outcome === 'credited') {
+      const cleaned = await finishPendingInvoiceCheckoutCleanup(input.writer, row, input.checkoutReview);
+      if (!cleaned) return failInvoicePay('checkout_expire_failed');
       return {
         ok: true,
         applied: {
@@ -470,7 +480,10 @@ export async function applyInvoiceCheckoutSession(input: {
       recorded.outcome === 'invoice_data_invalid' ||
       recorded.outcome === 'invoice_data_invalid_released'
     ) {
-      if (recorded.outcome === 'invoice_data_invalid') {
+      if (
+        recorded.outcome === 'invoice_data_invalid' ||
+        recorded.outcome === 'invoice_data_invalid_released'
+      ) {
         const expired = await expireInvoiceCheckoutSessionsForReview(
           input.writer,
           row,

@@ -65,9 +65,15 @@ import {
   stripeMinimumMajor,
 } from '@/lib/billing/stripe-currency';
 import {
+  INVOICE_PAYMENT_REVIEW_UNCHECKED,
   invoicePaymentReviewMessage,
   invoicePaymentReviewState,
 } from '@/lib/billing/invoice-payment-review';
+import {
+  finishPendingInvoiceCheckoutCleanup,
+  invoiceCheckoutCleanupTarget,
+  markInvoiceCheckoutCleanupPending,
+} from '@/lib/billing/invoice-review-checkout';
 /** Same body for a missing invoice and an invoice owned by another shop. */
 const INVOICE_NOT_FOUND = 'Invoice not found.';
 
@@ -256,9 +262,13 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
     const chargeCurrency = charged && charged.ok ? charged.currency : null;
     const chargeMinor =
       chargeCurrency != null ? exactStripeMinorUnits(payAmount, chargeCurrency) : null;
-    const reviewMessage = includePay
+    let reviewMessage = includePay
       ? invoicePaymentReviewMessage(await invoicePaymentReviewState(admin, invoiceId))
       : null;
+    if (includePay && !reviewMessage && admin && invoiceId != null && inv) {
+      const cleaned = await finishPendingInvoiceCheckoutCleanup(admin, invoiceCheckoutCleanupTarget(inv));
+      if (!cleaned) reviewMessage = INVOICE_PAYMENT_REVIEW_UNCHECKED;
+    }
     if (isVoidInvoiceStatus(inv.status)) {
       stripeSkippedReason = VOIDED_INVOICE_MESSAGE;
     } else if (includePay && reviewMessage) {
@@ -301,6 +311,24 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
         if (prior) {
           paymentUrl = prior.url;
           stripeSessionId = prior.sessionId;
+        }
+        const reviewAfterReuse = invoicePaymentReviewMessage(await invoicePaymentReviewState(admin, invoiceId));
+        if (reviewAfterReuse) {
+          if (prior) {
+            try {
+              const expire =
+                deps.expireCheckout ??
+                (async (sessionId: string) => (await defaultExpireCheckoutSession(sessionId)).classification);
+              const expired = await expire(prior.sessionId);
+              if (expired === 'failed' && admin) await markInvoiceCheckoutCleanupPending(admin, String(invoiceId));
+            } catch (e) {
+              console.warn('[billing] could not expire a reused Checkout session during payment review', e);
+              if (admin) await markInvoiceCheckoutCleanupPending(admin, String(invoiceId));
+            }
+          }
+          paymentUrl = null;
+          stripeSessionId = null;
+          stripeSkippedReason = reviewAfterReuse;
         }
       } else {
         const plan = await planInvoicePayLink({
@@ -361,9 +389,11 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
             );
             if (reviewAfterCreate) {
               try {
-                await expireNewSession(pay.sessionId);
+                const expired = await expireNewSession(pay.sessionId);
+                if (expired === 'failed' && admin) await markInvoiceCheckoutCleanupPending(admin, String(invoiceId));
               } catch (e) {
                 console.warn('[billing] could not expire a Checkout session created during payment review', e);
+                if (admin) await markInvoiceCheckoutCleanupPending(admin, String(invoiceId));
               }
               stripeSkippedReason = reviewAfterCreate;
             } else if (!checkoutUrl) {
@@ -385,9 +415,25 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
                 replacedSessionId: prior?.sessionId || null,
               });
               if (saved.saved || saved.currentSessionId === pay.sessionId) {
-                checkoutSessionCreated = true;
-                paymentUrl = checkoutUrl;
-                stripeSessionId = pay.sessionId;
+                const reviewAfterSave = invoicePaymentReviewMessage(
+                  await invoicePaymentReviewState(admin, invoiceId)
+                );
+                if (reviewAfterSave) {
+                  try {
+                    const expired = await expireNewSession(pay.sessionId);
+                    if (expired === 'failed' && admin) {
+                      await markInvoiceCheckoutCleanupPending(admin, String(invoiceId));
+                    }
+                  } catch (e) {
+                    console.warn('[billing] could not expire a saved Checkout session during payment review', e);
+                    if (admin) await markInvoiceCheckoutCleanupPending(admin, String(invoiceId));
+                  }
+                  stripeSkippedReason = reviewAfterSave;
+                } else {
+                  checkoutSessionCreated = true;
+                  paymentUrl = checkoutUrl;
+                  stripeSessionId = pay.sessionId;
+                }
               } else {
                 try {
                   await expireNewSession(pay.sessionId);

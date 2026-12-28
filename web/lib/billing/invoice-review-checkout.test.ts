@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  expireInvoiceCheckoutSessionsForReview,
+  finishPendingInvoiceCheckoutCleanup,
+} from './invoice-review-checkout.ts';
+
+type Payment = { invoice_id: number; session_id: string; outcome: string; amount: number };
+type Cleanup = { invoice_id: number; pending: boolean; cutoff_at: string | null };
+
+function writer(input: {
+  payments?: Payment[];
+  cleanup?: Cleanup | null;
+  paymentReadError?: boolean;
+  duplicateInvoiceId?: number;
+}) {
+  const payments = [...(input.payments || [])];
+  let cleanup = input.cleanup === undefined ? null : input.cleanup;
+  return {
+    payments,
+    get cleanup() {
+      return cleanup;
+    },
+    from(table: string) {
+      const filters: Record<string, unknown> = {};
+      const api = {
+        select() {
+          return api;
+        },
+        eq(col: string, val: unknown) {
+          filters[col] = val;
+          return api;
+        },
+        upsert(next: Cleanup) {
+          cleanup = {
+            invoice_id: Number(next.invoice_id),
+            pending: next.pending === true,
+            cutoff_at: next.cutoff_at == null ? null : String(next.cutoff_at),
+          };
+          return Promise.resolve({ error: null });
+        },
+        insert(next: Payment) {
+          if (input.duplicateInvoiceId != null) {
+            payments.push({
+              invoice_id: input.duplicateInvoiceId,
+              session_id: next.session_id,
+              outcome: 'invoice_data_invalid',
+              amount: next.amount,
+            });
+            return Promise.resolve({ error: { message: 'duplicate key value violates unique constraint' } });
+          }
+          payments.push(next);
+          return Promise.resolve({ error: null });
+        },
+        update(next: Partial<Cleanup>) {
+          return {
+            eq(col: string, val: unknown) {
+              filters[col] = val;
+              if (cleanup && String(cleanup.invoice_id) === String(val)) {
+                cleanup = { ...cleanup, ...next, pending: next.pending === true };
+              }
+              return Promise.resolve({ error: null });
+            },
+          };
+        },
+        maybeSingle: async () => {
+          if (table === 'service_invoice_checkout_cleanup') {
+            if (!cleanup || String(cleanup.invoice_id) !== String(filters.invoice_id)) {
+              return { data: null, error: null };
+            }
+            return { data: { pending: cleanup.pending, cutoff_at: cleanup.cutoff_at }, error: null };
+          }
+          if (input.paymentReadError) return { data: null, error: { message: 'ledger unavailable' } };
+          const row = payments.find((payment) => payment.session_id === String(filters.session_id || ''));
+          if (!row) return { data: null, error: null };
+          return { data: { invoice_id: row.invoice_id, outcome: row.outcome }, error: null };
+        },
+        then(
+          onFulfilled: (value: unknown) => unknown,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          if (table === 'service_invoice_stripe_payments') {
+            const rows = payments
+              .filter((payment) => String(payment.invoice_id) === String(filters.invoice_id))
+              .map((payment) => ({ session_id: payment.session_id }));
+            return Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected);
+          }
+          return Promise.resolve({ data: null, error: null }).then(onFulfilled, onRejected);
+        },
+      };
+      return api;
+    },
+  };
+}
+
+test('a ledger read error while recording a completed session fails closed', async () => {
+  const db = writer({ paymentReadError: true });
+  const ok = await expireInvoiceCheckoutSessionsForReview(
+    db as never,
+    { id: 44, stripe_session_id: 'cs_test_paid_other' },
+    'cs_test_review',
+    {
+      listOpenCheckout: async () => ({ data: [], hasMore: false }),
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'complete',
+        payment_status: 'paid',
+        amount_total: 2500,
+        currency: 'usd',
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async () => 'completed',
+    }
+  );
+  assert.equal(ok, false);
+  assert.equal(db.payments.length, 0);
+});
+
+test('a duplicate completed-session row for another invoice is not treated as recorded', async () => {
+  const db = writer({ duplicateInvoiceId: 99 });
+  const ok = await expireInvoiceCheckoutSessionsForReview(
+    db as never,
+    { id: 44, stripe_session_id: 'cs_test_dup_other' },
+    'cs_test_review',
+    {
+      listOpenCheckout: async () => ({ data: [], hasMore: false }),
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'complete',
+        payment_status: 'paid',
+        amount_total: 2500,
+        currency: 'usd',
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async () => 'completed',
+    }
+  );
+  assert.equal(ok, false);
+});
+
+test('a late retry after resolution does not expire a pay link created after the cutoff', async () => {
+  const cutoff = new Date('2026-12-28T03:00:00.000Z');
+  const db = writer({
+    cleanup: { invoice_id: 44, pending: true, cutoff_at: cutoff.toISOString() },
+  });
+  const expired: string[] = [];
+  const ok = await finishPendingInvoiceCheckoutCleanup(
+    db as never,
+    { id: 44, stripe_session_id: 'cs_test_old_open' },
+    {
+      listOpenCheckout: async () => ({
+        data: [
+          {
+            id: 'cs_test_new_after_resolution',
+            status: 'open',
+            created: Math.floor(cutoff.getTime() / 1000) + 60,
+            metadata: { invoice_id: '44' },
+          },
+        ],
+        hasMore: false,
+      }),
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'open',
+        payment_status: 'unpaid',
+        created:
+          sessionId === 'cs_test_new_after_resolution'
+            ? Math.floor(cutoff.getTime() / 1000) + 60
+            : Math.floor(cutoff.getTime() / 1000) - 60,
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async (sessionId) => {
+        expired.push(sessionId);
+        return 'expired';
+      },
+    }
+  );
+  assert.equal(ok, true);
+  assert.deepEqual(expired, ['cs_test_old_open']);
+  assert.equal(db.cleanup?.pending, false);
+});
+
+test('a finished cleanup after resolution does not expire a later pay link', async () => {
+  const db = writer({
+    cleanup: {
+      invoice_id: 44,
+      pending: false,
+      cutoff_at: '2026-12-28T03:00:00.000Z',
+    },
+  });
+  let expired = 0;
+  const ok = await expireInvoiceCheckoutSessionsForReview(
+    db as never,
+    { id: 44, stripe_session_id: 'cs_test_new_after_resolution' },
+    '',
+    {
+      listOpenCheckout: async () => ({ data: [], hasMore: false }),
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'open',
+        created: Math.floor(Date.parse('2026-12-28T03:01:00.000Z') / 1000),
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async () => {
+        expired += 1;
+        return 'expired';
+      },
+    }
+  );
+  assert.equal(ok, true);
+  assert.equal(expired, 0);
+});
