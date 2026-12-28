@@ -44,9 +44,30 @@ function sharedDb(invoice: Row) {
   let notes = 0;
   const client = {
     notes: () => notes,
+    notifications: () => tables.notifications,
     invoice: () => tables.service_invoices[0],
     auth: {
       getUser: async () => ({ data: { user: { id: 'user-1', email: 'ada@cedar.test' } }, error: null }),
+    },
+    async rpc(name: string, args: { p_invoice_id?: unknown; p_session_id?: unknown }) {
+      if (name !== 'flag_service_invoice_checkout_reconciliation') {
+        return { data: null, error: { code: 'PGRST202', message: `Could not find the function public.${name}` } };
+      }
+      const row = tables.service_invoices[0];
+      const raw = row.invoice_data;
+      const data =
+        typeof raw === 'string'
+          ? (JSON.parse(raw) as Row)
+          : { ...((raw && typeof raw === 'object' ? raw : {}) as Row) };
+      const sessionId = String(args.p_session_id || '');
+      const flagged = Array.isArray(data.stripe_checkout_sessions_needing_reconciliation)
+        ? [...(data.stripe_checkout_sessions_needing_reconciliation as unknown[])].map(String)
+        : [];
+      const added = Boolean(sessionId) && !flagged.includes(sessionId);
+      if (added) flagged.push(sessionId);
+      data.stripe_checkout_sessions_needing_reconciliation = flagged;
+      row.invoice_data = typeof raw === 'string' ? JSON.stringify(data) : data;
+      return { data: { added, invoice_id: args.p_invoice_id }, error: null };
     },
     from(table: string) {
       const filters: { col: string; val: unknown }[] = [];
@@ -74,6 +95,10 @@ function sharedDb(invoice: Row) {
           filters.push({ col, val });
           return api;
         },
+        is(col: string, val: unknown) {
+          filters.push({ col, val });
+          return api;
+        },
         or(filter: string) {
           orFilter = filter;
           return api;
@@ -84,7 +109,13 @@ function sharedDb(invoice: Row) {
         maybeSingle: async () => {
           const rows = tables[table] || [];
           const found = rows.find((row) =>
-            filters.every((filter) => row[filter.col] != null && String(row[filter.col]) === String(filter.val))
+            filters.every((filter) => {
+              if (filter.col === 'invoice_data') {
+                return JSON.stringify(row[filter.col] ?? null) === JSON.stringify(filter.val ?? null);
+              }
+              if (filter.val == null) return row[filter.col] == null;
+              return row[filter.col] != null && String(row[filter.col]) === String(filter.val);
+            })
           );
           if (op === 'select') return { data: found ? { ...found, invoice_data: found.invoice_data } : null, error: null };
           if (op === 'update' && found && payload) {
@@ -323,6 +354,98 @@ test('a deposit link credits on top of an earlier recorded deposit', async () =>
     assert.equal(webhookReplay.alreadyApplied, true);
     assert.equal(Number(db.invoice().amount_paid), 50);
     assert.equal(db.notes(), 1);
+  });
+});
+
+test('a cash-copied unpaid link is flagged through webhook and confirm instead of credited', async () => {
+  await withMailAndSecrets(async () => {
+    const db = sharedDb({
+      id: 42,
+      organization_id: 7,
+      customer_name: 'Cedar Clinic',
+      invoice_number: 'INV-100',
+      total: 100,
+      amount_paid: 100,
+      status: 'paid',
+      payment_method: 'Check',
+      created_by: 'user-1',
+      updated_at: '2026-12-01T00:00:00.000Z',
+      invoice_data: {
+        deposit: 100,
+        stripe_checkout_session_id: 'cs_test_copied',
+        stripe_checkout_session_ids: ['cs_test_copied'],
+        last_payment_method: 'Check',
+        line_items: [{ description: 'Handpiece service', qty: 1, unit_price: 100, ext: 100 }],
+      },
+    });
+
+    const first = await deliverWebhook(db, 'cs_test_copied', 10000);
+    assert.equal(first.alreadyApplied, true);
+    assert.equal(first.needsReconciliation, true);
+    assert.equal(Number(db.invoice().amount_paid), 100);
+    assert.equal(db.notes(), 1);
+    assert.equal(db.notifications()[0].type, 'general');
+    assert.equal(db.notifications()[0].link, '/invoices/new?id=42');
+    const flagged = db.invoice().invoice_data as Record<string, unknown>;
+    assert.deepEqual(flagged.stripe_checkout_sessions_needing_reconciliation, ['cs_test_copied']);
+
+    const webhookReplay = await deliverWebhook(db, 'cs_test_copied', 10000);
+    const confirm = await deliverConfirm(db, 'cs_test_copied', 10000);
+    const confirmReplay = await deliverConfirm(db, 'cs_test_copied', 10000);
+    assert.equal(webhookReplay.needsReconciliation, true);
+    assert.equal(confirm.needsReconciliation, true);
+    assert.equal(confirmReplay.needsReconciliation, true);
+    assert.equal(Number(db.invoice().amount_paid), 100);
+    assert.equal(db.notes(), 1);
+  });
+});
+
+test('an earlier credited partial stays idempotent through webhook and confirm', async () => {
+  await withMailAndSecrets(async () => {
+    const db = sharedDb({
+      id: 42,
+      organization_id: 7,
+      customer_name: 'Cedar Clinic',
+      invoice_number: 'INV-100',
+      total: 100,
+      amount_paid: 0,
+      status: 'sent',
+      created_by: 'user-1',
+      invoice_data: {
+        line_items: [{ description: 'Handpiece service', qty: 1, unit_price: 100, ext: 100 }],
+      },
+    });
+
+    const first = await applyInvoiceCheckoutSession({
+      writer: db as never,
+      session: paidSession('cs_test_partial_a', '42', 4000),
+    });
+    assert.equal(first.ok, true);
+    if (first.ok) assert.equal(first.applied.alreadyApplied, false);
+    assert.equal(Number(db.invoice().amount_paid), 40);
+
+    const second = await applyInvoiceCheckoutSession({
+      writer: db as never,
+      session: paidSession('cs_test_partial_b', '42', 6000),
+    });
+    assert.equal(second.ok, true);
+    if (second.ok) assert.equal(second.applied.alreadyApplied, false);
+    assert.equal(Number(db.invoice().amount_paid), 100);
+    const data = db.invoice().invoice_data as Record<string, unknown>;
+    assert.deepEqual(data.stripe_credited_session_ids, ['cs_test_partial_a', 'cs_test_partial_b']);
+
+    const webhookReplay = await deliverWebhook(db, 'cs_test_partial_a', 4000);
+    const confirmReplay = await deliverConfirm(db, 'cs_test_partial_a', 4000);
+    const laterWebhook = await deliverWebhook(db, 'cs_test_partial_b', 6000);
+    const laterConfirm = await deliverConfirm(db, 'cs_test_partial_b', 6000);
+    assert.equal(webhookReplay.alreadyApplied, true);
+    assert.equal(confirmReplay.alreadyApplied, true);
+    assert.equal(laterWebhook.alreadyApplied, true);
+    assert.equal(laterConfirm.alreadyApplied, true);
+    assert.equal(webhookReplay.needsReconciliation, undefined);
+    assert.equal(confirmReplay.needsReconciliation, undefined);
+    assert.equal(Number(db.invoice().amount_paid), 100);
+    assert.equal(db.notes(), 2);
   });
 });
 
