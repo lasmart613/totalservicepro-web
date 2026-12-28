@@ -11,7 +11,7 @@ import {
   clinicClaimSignInRoute,
   refusedClaimLoginHref,
 } from '@/lib/customer-invite-client';
-import { inviteInPlay, resetTeamClaimDedupeForSignIn, type InviteClaimResult } from '@/lib/invite-claim';
+import { inviteInPlay, resetTeamClaimDedupeForSignIn, teamInviteIdFromSearch, type InviteClaimResult } from '@/lib/invite-claim';
 import { callbackDest, profileOrgId } from '@/lib/no-org-route';
 import { buildAndroidHandoff, isTspAndroidWebView } from '@/lib/android-session';
 import { publicAuthMessage } from '@/lib/auth-errors';
@@ -35,6 +35,7 @@ function AuthCallbackInner() {
     (async () => {
       try {
         const url = new URL(window.location.href);
+        teamInviteIdFromSearch(url.searchParams);
         const code = url.searchParams.get('code');
         const err = url.searchParams.get('error_description') || url.searchParams.get('error');
         let next = safeRedirectPath(

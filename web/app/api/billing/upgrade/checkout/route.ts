@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { getPlanOffer, isPlanSku } from '@/lib/billing/plan-catalog';
 import { orgIsTopPaid, orgMayStartPaidPlan } from '@/lib/org-plan';
+import { requireCurrentOrgUpgradeAdmin } from '@/lib/billing/upgrade-membership';
 import { normalizeOrgId } from '@/lib/billing/upgrade-session';
 import {
   createOrgUpgradeCheckoutSession,
@@ -76,6 +77,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const upgradeAuth = await requireCurrentOrgUpgradeAdmin(supabase, user.id, orgId);
+    if (!upgradeAuth.ok) {
+      return NextResponse.json({ error: upgradeAuth.error }, { status: upgradeAuth.status });
+    }
+
     let org: { is_premium?: boolean | null; subscription_tier?: string | null; plan?: string | null } | null =
       null;
     const orgSelect = async (client: typeof supabase, columns: string) =>
@@ -88,7 +94,16 @@ export async function POST(req: NextRequest) {
     if (orgRes.error && /subscription_tier|column/i.test(orgRes.error.message || '')) {
       orgRes = await orgSelect(supabase, 'is_premium');
     }
+    if (orgRes.error) {
+      return NextResponse.json({ error: 'Could not load the organization plan.' }, { status: 503 });
+    }
     org = orgRes.data as typeof org;
+    if (!org) {
+      return NextResponse.json(
+        { error: 'Your account is not linked to an organization to upgrade.' },
+        { status: 409 }
+      );
+    }
     if (!orgMayStartPaidPlan(org, offer.plan)) {
       return NextResponse.json(
         {

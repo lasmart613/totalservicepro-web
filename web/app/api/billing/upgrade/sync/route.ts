@@ -7,6 +7,7 @@ import {
   isCheckoutStatusRefusal,
 } from '@/lib/billing/apply-org-upgrade';
 import { loadBillingCaller } from '@/lib/billing/billing-caller';
+import { requireCurrentOrgUpgradeAdmin } from '@/lib/billing/upgrade-membership';
 import { currentOrgPlan, currentOrgPlanLabel, orgIsPaid } from '@/lib/org-plan';
 import { loadOrgPlanRow } from '@/lib/org-plan-load';
 import { normalizeOrgId } from '@/lib/billing/upgrade-session';
@@ -60,6 +61,11 @@ export async function POST(req: NextRequest) {
         { error: 'Your account is not linked to an organization.' },
         { status: 409 }
       );
+    }
+
+    const upgradeAuth = await requireCurrentOrgUpgradeAdmin(supabase, user.id, orgId);
+    if (!upgradeAuth.ok) {
+      return NextResponse.json({ error: upgradeAuth.error }, { status: upgradeAuth.status });
     }
 
     const owner = { userId: user.id, organizationId: orgId };

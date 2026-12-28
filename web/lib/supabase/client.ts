@@ -13,7 +13,7 @@ import {
   passwordRecoveryEventHref,
   recoveryLandingHref,
 } from '@/lib/auth-link-route';
-import { postTeamClaim, type InviteClaimResult } from '@/lib/invite-claim';
+import { postTeamClaim, teamClaimBody, type InviteClaimResult } from '@/lib/invite-claim';
 import { ensureOrganizationMembership } from '@/lib/pending-signup';
 
 const FALLBACK_SUPABASE_URL = 'https://yljztfajyvjzqikxdddf.supabase.co';
@@ -247,7 +247,7 @@ export async function claimPendingInvitations(
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.access_token && typeof fetch !== 'undefined') {
-        const res = await postTeamClaim(session.access_token);
+        const res = await postTeamClaim(session.access_token, teamClaimBody());
         const noInvite = res.ok && res.claimed === false && !res.pendingInvite;
         if (noInvite || res.status === 404) return res;
         if (res.ok) {

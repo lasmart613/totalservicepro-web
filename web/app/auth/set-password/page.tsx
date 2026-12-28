@@ -4,7 +4,7 @@ import React, { useEffect, useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { claimPendingInvitations, getSupabaseClient } from '@/lib/supabase/client';
-import { destAfterInviteClaim, inviteInPlay, resetTeamClaimDedupeForSignIn } from '@/lib/invite-claim';
+import { destAfterInviteClaim, inviteInPlay, resetTeamClaimDedupeForSignIn, teamInviteIdFromSearch } from '@/lib/invite-claim';
 import { profileOrgId } from '@/lib/no-org-route';
 import { resolveSetPasswordFlow, setPasswordSubtitle } from '@/lib/auth-link-route';
 import { useT } from '@/lib/fa/locale';
@@ -43,6 +43,7 @@ function SetPasswordInner() {
     (async () => {
       try {
         const url = new URL(window.location.href);
+        teamInviteIdFromSearch(url.searchParams);
         const hash = window.location.hash.replace(/^#/, '');
         const hashParams = hash ? new URLSearchParams(hash) : null;
         const linkFlow = resolveSetPasswordFlow({

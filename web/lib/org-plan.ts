@@ -152,6 +152,8 @@ export function orgMayStartPaidPlan(
   org: OrgPlanFields | null | undefined,
   plan: string
 ): boolean {
+  // A missing org read is not a free plan. Checkout must not start.
+  if (!org) return false;
   const name = exactName(plan);
   if (name !== 'premium' && name !== 'team') return false;
   const target = upgradeTargetForOrg(org);

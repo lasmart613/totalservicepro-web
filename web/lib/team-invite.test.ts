@@ -44,6 +44,10 @@ test('default role is FSE with the Field Service Engineer (FSE) label', () => {
 test('login URL stays on the public site', () => {
   assert.equal(teamInviteLoginUrl('https://repairplanet.net/'), 'https://repairplanet.net/login');
   assert.equal(teamInviteLoginUrl(null), 'https://repairplanet.net/login');
+  assert.equal(
+    teamInviteLoginUrl('https://repairplanet.net/', 42),
+    'https://repairplanet.net/login?inviteId=42'
+  );
 });
 
 test('HTML matches the branded preview (colors, gold bar, CTA, bullets)', () => {

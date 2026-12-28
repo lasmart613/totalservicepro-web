@@ -15,7 +15,7 @@ import {
 } from '@/lib/customer-invite-client';
 import { clearPendingSignup } from '@/lib/pending-signup';
 import { prepareFreshSignup, signOutAndClearIdentity } from '@/lib/auth-session';
-import { postTeamClaim, resetTeamClaimDedupeForSignIn } from '@/lib/invite-claim';
+import { postTeamClaim, resetTeamClaimDedupeForSignIn, teamClaimBody, teamInviteIdFromSearch } from '@/lib/invite-claim';
 import { loginDest } from '@/lib/no-org-route';
 import { publicAuthMessage } from '@/lib/auth-errors';
 import { clientAuthOrigin } from '@/lib/site-origin';
@@ -40,6 +40,7 @@ function LoginInner() {
   const t = useT();
   const to = usePublicHref();
   const nextPath = nextPathFromSearchParams(searchParams);
+  const inviteId = teamInviteIdFromSearch(searchParams);
   const claimToken = (searchParams.get('claim') || '').trim();
   const supabase = getSupabaseClient();
 
@@ -73,7 +74,7 @@ function LoginInner() {
     const { data: sessionData } = await supabase.auth.getSession();
     if (sessionData.session?.access_token) {
       resetTeamClaimDedupeForSignIn(sessionData.session.access_token);
-      const claim = await postTeamClaim(sessionData.session.access_token);
+      const claim = await postTeamClaim(sessionData.session.access_token, teamClaimBody(inviteId));
       router.push(loginDest(claim, dest, clientAuthOrigin()));
       return;
     }

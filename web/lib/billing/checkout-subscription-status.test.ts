@@ -81,7 +81,7 @@ function emptyDb(paid = false): Db {
           },
         ]
       : [],
-    organization_memberships: [{ user_id: 'user-1', organization_id: ORG_ID }],
+    organization_memberships: [{ user_id: 'user-1', organization_id: ORG_ID, role: 'owner' }],
   };
 }
 
@@ -193,7 +193,12 @@ function installFetch(db: Db, status: StatusCase | 'paused', expanded: boolean, 
       const rows = db[table];
       if (!rows) throw new Error(`unexpected table ${table}`);
       const hit = rows.filter((row) => matches(row, url));
-      if (method === 'GET') return jsonResponse(hit);
+      if (method === 'GET') {
+        const headers = new Headers(init?.headers);
+        const wantsObject = String(headers.get('accept') || '').includes('vnd.pgrst.object+json');
+        if (wantsObject) return jsonResponse(hit[0] ?? null);
+        return jsonResponse(hit);
+      }
       const raw = typeof init?.body === 'string' ? init.body : '';
       const payload = raw ? (JSON.parse(raw) as Record<string, unknown> | Record<string, unknown>[]) : {};
       if (method === 'PATCH') {

@@ -137,19 +137,28 @@ function callbackUrl(origin: string, pairs: Array<[string, string]>): string {
  *
  * Invite links still use the callback (flow=invite). Recovery does not.
  */
-export function recoveryRedirect(origin: string): string {
+export function recoveryRedirect(origin: string, inviteId?: string | number | null): string {
   const base = originOf(origin) || PRODUCTION_SITE_ORIGIN;
-  return `${base}/auth/set-password`;
+  const id = inviteId == null ? '' : String(inviteId).trim();
+  if (!id) return `${base}/auth/set-password`;
+  return `${base}/auth/set-password?inviteId=${encodeURIComponent(id)}`;
 }
 
 /** generateLink redirect. type invite → callback with flow=invite. Any other setup type → recovery page. */
-export function setupLinkRedirect(origin: string, linkType: string): string {
+export function setupLinkRedirect(
+  origin: string,
+  linkType: string,
+  inviteId?: string | number | null
+): string {
   const invite = String(linkType || '').trim().toLowerCase() === 'invite';
-  if (!invite) return recoveryRedirect(origin);
-  return callbackUrl(origin, [
+  if (!invite) return recoveryRedirect(origin, inviteId);
+  const pairs: Array<[string, string]> = [
     ['next', safeRedirectPath(SET_PASSWORD, origin, '')],
     ['flow', 'invite'],
-  ]);
+  ];
+  const id = inviteId == null ? '' : String(inviteId).trim();
+  if (id) pairs.push(['inviteId', id]);
+  return callbackUrl(origin, pairs);
 }
 
 function normalizePath(pathname: string): string {

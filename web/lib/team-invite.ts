@@ -124,9 +124,11 @@ export function teamInviteSubject(organizationName?: string | null): string {
   return `${orgDisplayName(organizationName)} invited you to Total Service Pro`;
 }
 
-export function teamInviteLoginUrl(origin?: string | null): string {
+export function teamInviteLoginUrl(origin?: string | null, inviteId?: string | number | null): string {
   const base = String(origin || 'https://repairplanet.net').replace(/\/$/, '');
-  return `${base}/login`;
+  const id = inviteId == null ? '' : String(inviteId).trim();
+  if (!id) return `${base}/login`;
+  return `${base}/login?inviteId=${encodeURIComponent(id)}`;
 }
 
 export type TeamInviteCopy = {

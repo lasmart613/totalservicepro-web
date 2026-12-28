@@ -13,6 +13,7 @@ import {
   checkoutSessionIds,
 } from '@/lib/billing/void-invoice';
 import { getOrgRole, ORG_ROLE_LOOKUP_ERROR, voidInvoiceRole } from '@/lib/org-role';
+import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
 
 export const dynamic = 'force-dynamic';
 
@@ -69,6 +70,17 @@ export async function runVoidInvoice(req: NextRequest, deps: VoidInvoiceDeps = {
       return NextResponse.json({ error: ORG_ROLE_LOOKUP_ERROR }, { status: 503 });
     }
     const callerOrgId = prof?.organization_id ?? null;
+    if (callerOrgId == null || String(callerOrgId).trim() === '') {
+      return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
+    }
+    const membership = await lookupCurrentOrgMembership(supabase, user.id, callerOrgId);
+    if (!membership.ok) {
+      return NextResponse.json({ error: membership.error }, { status: membership.status });
+    }
+    if (!membership.member) {
+      return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
+    }
+
     const orgRole = await getOrgRole(supabase, user.id, callerOrgId);
     if (!orgRole.ok) {
       return NextResponse.json({ error: orgRole.error }, { status: orgRole.status });
@@ -92,6 +104,7 @@ export async function runVoidInvoice(req: NextRequest, deps: VoidInvoiceDeps = {
       callerOrgId,
       readNarrow: async (client) => (await loadInvoiceRow(client, invoiceId as string | number)).row,
       notFoundError: INVOICE_NOT_FOUND,
+      serviceRoleAllowed: true,
     });
     if (!loaded.ok || !documentOwnedByOrganization(loaded.row, callerOrgId)) {
       return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });

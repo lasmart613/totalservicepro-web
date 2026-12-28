@@ -101,6 +101,8 @@ test('free and "pro" still see Upgrade to /plans', () => {
   assert.equal(orgCanUpgrade({ plan: 'free' }), true);
   assert.equal(orgMayStartPaidPlan({ plan: 'free' }, 'premium'), true);
   assert.equal(orgMayStartPaidPlan({ plan: 'free' }, 'team'), true);
+  assert.equal(orgMayStartPaidPlan(null, 'premium'), false);
+  assert.equal(orgMayStartPaidPlan(undefined, 'team'), false);
 });
 
 test('Free and Premium Upgrade chrome always go to /plans, never Checkout', () => {
