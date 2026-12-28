@@ -717,6 +717,99 @@ test('owner welcome trigger refuses non-owners', async () => {
     }
   );
   assert.equal(denied.status, 403);
+  assert.equal(db.t.org_welcome_emails.length, 0);
+});
+
+test('created_by without current membership cannot trigger the welcome email', async () => {
+  const db = fakeAdmin({
+    organization_memberships: [],
+    organizations: [{ id: 77, name: 'Kilo Laser', type: 'service_company', email: 'owner@kilo.test', created_by: 'user-1' }],
+  });
+  const denied = await runOrgWelcomeTrigger(
+    new NextRequest('https://repairplanet.net/api/org/welcome', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ organizationId: 77 }),
+    }),
+    {
+      admin: db.admin,
+      hasServiceRole: () => true,
+      getUser: async () => ({ id: 'user-1', email: 'later-owner@kilo.test' }),
+    }
+  );
+  assert.equal(denied.status, 403);
+  assert.equal(db.t.org_welcome_emails.length, 0);
+});
+
+test('a current owner member can still trigger welcome during onboarding', async () => {
+  const db = fakeAdmin();
+  const ok = await runOrgWelcomeTrigger(
+    new NextRequest('https://repairplanet.net/api/org/welcome', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ organizationId: 77 }),
+    }),
+    {
+      admin: db.admin,
+      hasServiceRole: () => true,
+      getUser: async () => ({ id: 'user-1', email: 'founder@kilo.test' }),
+    }
+  );
+  assert.equal(ok.status, 200);
+  assert.equal(db.t.org_welcome_emails.length, 1);
+  assert.equal(db.t.org_welcome_emails[0].recipient_email, 'owner@kilo.test');
+  assert.equal(db.t.org_welcome_emails[0].status, 'dry_run');
+});
+
+test('a later owner cannot replace the first recorded welcome recipient', async () => {
+  const db = fakeAdmin({
+    organization_memberships: [
+      { user_id: 'user-1', organization_id: 77, role: 'company_admin' },
+      { user_id: 'user-2', organization_id: 77, role: 'owner' },
+    ],
+    org_welcome_emails: [
+      {
+        id: WELCOME_ID,
+        organization_id: 77,
+        org_type: 'service_company',
+        recipient_email: 'owner@kilo.test',
+        trigger: 'founder',
+        status: 'dry_run',
+        skip_reason: 'send_disabled',
+      },
+    ],
+  });
+  const later = await runOrgWelcomeTrigger(
+    new NextRequest('https://repairplanet.net/api/org/welcome', {
+      method: 'POST',
+      headers: { authorization: 'Bearer t', 'content-type': 'application/json' },
+      body: JSON.stringify({ organizationId: 77 }),
+    }),
+    {
+      admin: db.admin,
+      hasServiceRole: () => true,
+      getUser: async () => ({ id: 'user-2', email: 'second-owner@kilo.test' }),
+    }
+  );
+  assert.equal(later.status, 200);
+  assert.equal(db.t.org_welcome_emails.length, 1);
+  assert.equal(db.t.org_welcome_emails[0].recipient_email, 'owner@kilo.test');
+
+  const enabled = await maybeSendOrgWelcome({
+    organizationId: 77,
+    orgType: 'service_company',
+    recipientEmail: 'second-owner@kilo.test',
+    trigger: 'org_welcome',
+    admin: db.admin,
+    env: {
+      ORG_WELCOME_EMAIL_ENABLED: 'true',
+      ORG_WELCOME_LINK_SECRET: SECRET,
+      RESEND_API_KEY: 're_test',
+    },
+    sendEmail: async () => ({ ok: true, id: 're_keep' }),
+  });
+  assert.equal(enabled.status, 'sent');
+  assert.equal(db.t.org_welcome_emails[0].recipient_email, 'owner@kilo.test');
 });
 
 test('God welcome interests require the God gate', async () => {

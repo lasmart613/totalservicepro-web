@@ -102,7 +102,7 @@ function checkoutSpy() {
     calls.push(input);
     return {
       ok: true as const,
-      url: 'https://pay.example/session-1',
+      url: 'https://checkout.stripe.com/c/pay/cs_test_session',
       sessionId: `session-${calls.length}`,
       livemode: null,
     };
@@ -262,7 +262,7 @@ describe('send invoice', { concurrency: false }, () => {
       }
       return {
         ok: true as const,
-        url: 'https://pay.example/session-1',
+        url: 'https://checkout.stripe.com/c/pay/cs_test_session',
         sessionId: 'session-1',
         livemode: null,
       };

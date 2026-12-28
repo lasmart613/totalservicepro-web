@@ -83,10 +83,11 @@ async function loadOrg(
   type: string | null;
   email: string | null;
   contact_name: string | null;
+  created_by: string | null;
 } | null> {
   const { data } = await admin
     .from('organizations')
-    .select('id, name, type, email, contact_name')
+    .select('id, name, type, email, contact_name, created_by')
     .eq('id', organizationId)
     .maybeSingle();
   if (!data?.id) return null;
@@ -96,7 +97,22 @@ async function loadOrg(
     type: data.type ?? null,
     email: data.email ?? null,
     contact_name: data.contact_name ?? null,
+    created_by: data.created_by ?? null,
   };
+}
+
+function recordedWelcomeRecipient(value: unknown): string {
+  const email = String(value || '')
+    .trim()
+    .toLowerCase();
+  if (!email || email === 'unknown') return '';
+  return email;
+}
+
+async function loadFounderEmail(admin: AdminLike, createdBy: string | null | undefined): Promise<string> {
+  if (!createdBy) return '';
+  const { data } = await admin.from('user_profiles').select('email').eq('id', createdBy).maybeSingle();
+  return recordedWelcomeRecipient(data?.email);
 }
 
 async function loadProfileFirstName(admin: AdminLike, userId: string | null | undefined): Promise<string | null> {
@@ -198,9 +214,12 @@ export async function maybeSendOrgWelcome(input: MaybeSendOrgWelcomeInput): Prom
     const org = await loadOrg(admin, orgId);
     const orgType = String(input.orgType || org?.type || '');
     const bucket = mapOrgTypeToWelcomeBucket(orgType);
-    const recipientRaw = String(input.recipientEmail || org?.email || prior.row?.recipient_email || '')
-      .trim()
-      .toLowerCase();
+    const priorRecipient = recordedWelcomeRecipient(prior.row?.recipient_email);
+    const recipientRaw =
+      priorRecipient ||
+      String(input.recipientEmail || org?.email || '')
+        .trim()
+        .toLowerCase();
     const companyName = input.companyName ?? org?.name ?? null;
     const profileFirst = await loadProfileFirstName(admin, input.userId);
     const contactName = welcomeContactFirstName(input.contactName, profileFirst, org?.contact_name);
@@ -385,13 +404,7 @@ export async function callerOwnsOrg(
   const role = String(membership?.role || '')
     .toLowerCase()
     .trim();
-  if (ORG_WELCOME_OWNER_ROLES.has(role)) return true;
-  const { data: org } = await admin
-    .from('organizations')
-    .select('created_by')
-    .eq('id', organizationId)
-    .maybeSingle();
-  return Boolean(org?.created_by && String(org.created_by) === String(userId));
+  return ORG_WELCOME_OWNER_ROLES.has(role);
 }
 
 export async function callerIsOrgMember(
@@ -437,10 +450,11 @@ export async function runOrgWelcomeTrigger(req: NextRequest, deps: OrgWelcomeRou
   const org = await loadOrg(admin, organizationId as string | number);
   const metaFirst =
     user.user_metadata && typeof user.user_metadata.first_name === 'string' ? user.user_metadata.first_name : null;
+  const founderEmail = await loadFounderEmail(admin, org?.created_by);
   await maybeSendOrgWelcomeSafe({
     organizationId: organizationId as string | number,
     orgType: org?.type,
-    recipientEmail: user.email,
+    recipientEmail: recordedWelcomeRecipient(org?.email) || founderEmail || null,
     companyName: org?.name,
     contactName: welcomeContactFirstName(metaFirst, org?.contact_name),
     userId: user.id,

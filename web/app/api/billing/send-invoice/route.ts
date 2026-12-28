@@ -29,6 +29,7 @@ import { stampLangOnEstimateLinks } from '@/lib/share';
 import { postResendEmail } from '@/lib/mail/outgoing-mail';
 import { ccBesidesRecipient, parseDocumentCc, rememberDocumentCc } from '@/lib/billing/document-cc';
 import { loadInvoiceRow, mergePaymentFieldsIntoInvoiceData } from '@/lib/billing/invoice-row-load';
+import { allowedInvoicePaymentUrl } from '@/lib/billing/invoice-payment-url';
 import {
   buildOwnedInvoiceMessage,
   documentAccountLinks,
@@ -271,29 +272,34 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
         } else if (pay && !pay.ok) {
           stripeSkippedReason = pay.message;
         } else if (pay?.ok) {
-          checkoutSessionCreated = true;
-          paymentUrl = pay.url;
-          stripeSessionId = pay.sessionId;
-          if (invoiceId && inv) {
-            try {
-              const merged = mergePaymentFieldsIntoInvoiceData(inv, {
-                payment_url: pay.url,
-                stripe_checkout_session_id: pay.sessionId,
-                payment_amount: payAmount,
-                payment_kind: collectable.paymentKind,
-              });
-              if (merged) {
-                const writer = admin ?? supabase;
-                const { error: upErr } = await writer
-                  .from('service_invoices')
-                  .update({ invoice_data: merged, updated_at: new Date().toISOString() })
-                  .eq('id', invoiceId);
-                if (upErr) console.warn('could not persist payment_url', upErr.message);
-              } else {
-                console.warn('send-invoice: skipped payment_url persist; invoice_data was not loaded');
+          const checkoutUrl = allowedInvoicePaymentUrl(pay.url);
+          if (!checkoutUrl) {
+            stripeSkippedReason = 'Stripe did not return a Checkout payment link.';
+          } else {
+            checkoutSessionCreated = true;
+            paymentUrl = checkoutUrl;
+            stripeSessionId = pay.sessionId;
+            if (invoiceId && inv) {
+              try {
+                const merged = mergePaymentFieldsIntoInvoiceData(inv, {
+                  payment_url: checkoutUrl,
+                  stripe_checkout_session_id: pay.sessionId,
+                  payment_amount: payAmount,
+                  payment_kind: collectable.paymentKind,
+                });
+                if (merged) {
+                  const writer = admin ?? supabase;
+                  const { error: upErr } = await writer
+                    .from('service_invoices')
+                    .update({ invoice_data: merged, updated_at: new Date().toISOString() })
+                    .eq('id', invoiceId);
+                  if (upErr) console.warn('could not persist payment_url', upErr.message);
+                } else {
+                  console.warn('send-invoice: skipped payment_url persist; invoice_data was not loaded');
+                }
+              } catch (e) {
+                console.warn('could not persist payment_url', e);
               }
-            } catch (e) {
-              console.warn('could not persist payment_url', e);
             }
           }
         }
