@@ -1,0 +1,227 @@
+-- 000991: marketplace listings and Wanted posts require current membership.
+--
+-- Former members no longer manage org listings or Wanted posts they created,
+-- and marketplace_listing_private no longer returns private fields to them.
+-- Personal listings with no organization stay with the seller or creator.
+--
+-- Proposed default for org listing manage rights, flagged for the owner:
+-- current owners and admins manage every listing of the organization;
+-- other current members manage only listings they created.
+-- parts_supplier / vendor membership alone no longer grants manage-all.
+--
+-- Wanted: marketplace_wanted_can_manage and the message SELECT policy
+-- require a current organization_memberships row.
+--
+-- Does not UPDATE listing or Wanted rows. Repo only. Do not apply from
+-- this pull request. Apply after 000935 and 000953.
+-- Rollback: 20261228_000991_marketplace_current_membership_rollback.sql
+
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+DO $$
+BEGIN
+  IF to_regclass('public.marketplace_listings') IS NULL THEN
+    RAISE EXCEPTION '000991 drift: public.marketplace_listings is missing';
+  END IF;
+  IF to_regprocedure('public.is_active_org_member(bigint)') IS NULL THEN
+    RAISE EXCEPTION '000991 drift: public.is_active_org_member(bigint) is missing';
+  END IF;
+  IF to_regprocedure('public.marketplace_listing_private(uuid)') IS NULL THEN
+    RAISE EXCEPTION '000991 drift: apply 000935 before 000991';
+  END IF;
+  IF to_regclass('public.marketplace_wanted') IS NULL
+     OR to_regprocedure('public.marketplace_wanted_can_manage(bigint, uuid)') IS NULL THEN
+    RAISE EXCEPTION '000991 drift: apply 000953 before 000991';
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.marketplace_listing_is_org_admin(p_org bigint)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT auth.uid() IS NOT NULL
+    AND p_org IS NOT NULL
+    AND EXISTS (
+      SELECT 1
+      FROM public.organization_memberships m
+      WHERE m.user_id = auth.uid()
+        AND m.organization_id = p_org
+        AND pg_catalog.lower(pg_catalog.btrim(coalesce(m.role, '')))
+            IN ('owner', 'admin', 'company_admin')
+    );
+$$;
+
+COMMENT ON FUNCTION public.marketplace_listing_is_org_admin(bigint) IS
+  '000991: current owner, admin, or company_admin membership on this org.';
+
+REVOKE ALL ON FUNCTION public.marketplace_listing_is_org_admin(bigint) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.marketplace_listing_is_org_admin(bigint) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.marketplace_listing_can_manage(
+  p_org bigint,
+  p_seller uuid,
+  p_created_by uuid
+)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT auth.uid() IS NOT NULL
+    AND (
+      (
+        p_org IS NULL
+        AND (p_seller = auth.uid() OR p_created_by = auth.uid())
+      )
+      OR (
+        p_org IS NOT NULL
+        AND public.is_active_org_member(p_org)
+        AND (
+          p_seller = auth.uid()
+          OR p_created_by = auth.uid()
+          OR public.marketplace_listing_is_org_admin(p_org)
+        )
+      )
+    );
+$$;
+
+COMMENT ON FUNCTION public.marketplace_listing_can_manage(bigint, uuid, uuid) IS
+  '000991: personal listings stay with the seller or creator. Org listings need current membership; owners and admins manage all, other members manage rows they created.';
+
+REVOKE ALL ON FUNCTION public.marketplace_listing_can_manage(bigint, uuid, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.marketplace_listing_can_manage(bigint, uuid, uuid) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.marketplace_listing_private(p_id uuid)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT pg_catalog.jsonb_build_object('serial_number', l.serial_number, 'notes', l.notes, 'details', l.details)
+  FROM public.marketplace_listings l
+  WHERE l.id = p_id
+    AND auth.uid() IS NOT NULL
+    AND (
+      (
+        l.organization_id IS NULL
+        AND (l.seller_id = auth.uid() OR l.created_by = auth.uid())
+      )
+      OR (
+        l.organization_id IS NOT NULL
+        AND public.is_active_org_member(l.organization_id)
+      )
+    );
+$$;
+
+COMMENT ON FUNCTION public.marketplace_listing_private(uuid) IS
+  '000991: private listing fields for a personal listing owner, or a current member of the listing org. Former members get NULL.';
+
+REVOKE ALL ON FUNCTION public.marketplace_listing_private(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.marketplace_listing_private(uuid) TO authenticated, service_role;
+
+DROP POLICY IF EXISTS "Owners manage own listings" ON public.marketplace_listings;
+CREATE POLICY "Owners manage own listings" ON public.marketplace_listings
+  FOR ALL
+  USING (public.marketplace_listing_can_manage(organization_id, seller_id, created_by))
+  WITH CHECK (public.marketplace_listing_can_manage(organization_id, seller_id, created_by));
+
+DROP POLICY IF EXISTS "Sellers can update own listings" ON public.marketplace_listings;
+CREATE POLICY "Sellers can update own listings" ON public.marketplace_listings
+  FOR UPDATE
+  USING (public.marketplace_listing_can_manage(organization_id, seller_id, created_by))
+  WITH CHECK (public.marketplace_listing_can_manage(organization_id, seller_id, created_by));
+
+DROP POLICY IF EXISTS "Sellers can delete own listings" ON public.marketplace_listings;
+CREATE POLICY "Sellers can delete own listings" ON public.marketplace_listings
+  FOR DELETE
+  USING (public.marketplace_listing_can_manage(organization_id, seller_id, created_by));
+
+DROP POLICY IF EXISTS "Sellers update own listings" ON public.marketplace_listings;
+CREATE POLICY "Sellers update own listings" ON public.marketplace_listings
+  FOR UPDATE TO authenticated
+  USING (public.marketplace_listing_can_manage(organization_id, seller_id, created_by))
+  WITH CHECK (public.marketplace_listing_can_manage(organization_id, seller_id, created_by));
+
+DROP POLICY IF EXISTS "Sellers select own listings" ON public.marketplace_listings;
+CREATE POLICY "Sellers select own listings" ON public.marketplace_listings
+  FOR SELECT TO authenticated
+  USING (
+    status = ANY (ARRAY['active'::text, 'open'::text, 'published'::text, 'sold'::text])
+    OR public.marketplace_listing_can_manage(organization_id, seller_id, created_by)
+    OR (organization_id IS NOT NULL AND public.is_active_org_member(organization_id))
+  );
+
+DROP POLICY IF EXISTS "Org admins manage org listings" ON public.marketplace_listings;
+CREATE POLICY "Org admins manage org listings" ON public.marketplace_listings
+  FOR ALL
+  TO authenticated
+  USING (
+    organization_id IS NOT NULL
+    AND public.marketplace_listing_is_org_admin(organization_id)
+  )
+  WITH CHECK (
+    organization_id IS NOT NULL
+    AND public.marketplace_listing_is_org_admin(organization_id)
+  );
+
+CREATE OR REPLACE FUNCTION public.marketplace_wanted_can_manage(p_org bigint, p_created_by uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT auth.uid() IS NOT NULL
+    AND p_org IS NOT NULL
+    AND public.is_active_org_member(p_org)
+    AND (
+      p_created_by = auth.uid()
+      OR EXISTS (
+        SELECT 1
+        FROM public.organization_memberships m
+        WHERE m.user_id = auth.uid()
+          AND m.organization_id = p_org
+          AND lower(pg_catalog.btrim(coalesce(m.role, ''))) IN ('owner', 'admin', 'company_admin')
+      )
+    );
+$$;
+
+COMMENT ON FUNCTION public.marketplace_wanted_can_manage(bigint, uuid) IS
+  '000991: current member who wrote the Wanted post, or a current owner/admin of its organization.';
+
+REVOKE ALL ON FUNCTION public.marketplace_wanted_can_manage(bigint, uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.marketplace_wanted_can_manage(bigint, uuid) TO authenticated, service_role;
+
+DROP POLICY IF EXISTS marketplace_wanted_member_select ON public.marketplace_wanted;
+CREATE POLICY marketplace_wanted_member_select
+  ON public.marketplace_wanted
+  FOR SELECT
+  TO authenticated
+  USING (
+    organization_id IS NOT NULL
+    AND public.is_active_org_member(organization_id)
+  );
+
+DROP POLICY IF EXISTS marketplace_wanted_messages_select ON public.marketplace_wanted_messages;
+CREATE POLICY marketplace_wanted_messages_select
+  ON public.marketplace_wanted_messages
+  FOR SELECT
+  TO authenticated
+  USING (
+    sender_id = auth.uid()
+    OR EXISTS (
+      SELECT 1
+      FROM public.marketplace_wanted w
+      WHERE w.id = marketplace_wanted_messages.wanted_id
+        AND public.is_active_org_member(w.organization_id)
+    )
+  );
+
+NOTIFY pgrst, 'reload schema';
+COMMIT;

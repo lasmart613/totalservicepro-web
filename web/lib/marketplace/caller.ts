@@ -64,6 +64,7 @@ export async function getMarketplaceCaller(req: NextRequest): Promise<Marketplac
   let role: string | null = null;
   let orgType: string | null = null;
   const membershipOrgIds: Array<string | number> = [];
+  const memberships: Array<{ organization_id: string | number; role: string | null }> = [];
 
   try {
     const { data: profile } = await supabase
@@ -82,12 +83,18 @@ export async function getMarketplaceCaller(req: NextRequest): Promise<Marketplac
   }
 
   try {
-    const { data: memberships } = await supabase
+    const { data: membershipRows } = await supabase
       .from('organization_memberships')
-      .select('organization_id')
+      .select('organization_id, role')
       .eq('user_id', user.id);
-    for (const row of memberships || []) {
-      if (row?.organization_id != null) membershipOrgIds.push(row.organization_id);
+    for (const row of membershipRows || []) {
+      if (row?.organization_id != null) {
+        membershipOrgIds.push(row.organization_id);
+        memberships.push({
+          organization_id: row.organization_id,
+          role: (row as { role?: string | null }).role ?? null,
+        });
+      }
     }
   } catch {
     /* memberships table may be missing locally */
@@ -100,5 +107,6 @@ export async function getMarketplaceCaller(req: NextRequest): Promise<Marketplac
     role,
     orgType,
     membershipOrgIds,
+    memberships,
   };
 }

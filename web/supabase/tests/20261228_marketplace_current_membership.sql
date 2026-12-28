@@ -1,0 +1,268 @@
+-- Local proof for 20261228_000991_marketplace_current_membership.sql.
+-- Empty Postgres scratch database only. Never production.
+-- Synthetic users and orgs 88501 / 88502.
+--
+--   createdb marketplace_membership_proof
+--   psql "postgresql:///marketplace_membership_proof" -v ON_ERROR_STOP=1 \
+--     -f web/supabase/tests/20261228_marketplace_current_membership.sql
+--   dropdb marketplace_membership_proof
+\set ON_ERROR_STOP on
+
+DO $$ BEGIN
+  IF to_regclass('public.marketplace_listings') IS NOT NULL THEN
+    RAISE EXCEPTION 'refusing to run: public.marketplace_listings already exists';
+  END IF;
+END $$;
+
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+END $$;
+
+CREATE SCHEMA IF NOT EXISTS auth;
+CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY);
+CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+  SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+GRANT USAGE ON SCHEMA auth, public TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
+
+CREATE TABLE public.organizations (id bigint PRIMARY KEY, type text);
+CREATE TABLE public.user_profiles (id uuid PRIMARY KEY, organization_id bigint, role text);
+CREATE TABLE public.organization_memberships (
+  id bigserial PRIMARY KEY,
+  user_id uuid NOT NULL,
+  organization_id bigint NOT NULL,
+  role text
+);
+
+CREATE OR REPLACE FUNCTION public.is_active_org_member(p_org bigint) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.organization_memberships m
+    WHERE m.user_id = auth.uid() AND m.organization_id = p_org
+  );
+$$;
+GRANT EXECUTE ON FUNCTION public.is_active_org_member(bigint) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.get_my_org_id() RETURNS bigint
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT organization_id FROM public.user_profiles WHERE id = auth.uid() LIMIT 1;
+$$;
+GRANT EXECUTE ON FUNCTION public.get_my_org_id() TO authenticated;
+
+CREATE TABLE public.marketplace_listings (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  seller_id uuid NOT NULL,
+  title text NOT NULL,
+  status text DEFAULT 'active',
+  created_by uuid,
+  organization_id bigint,
+  serial_number text,
+  notes text,
+  details jsonb DEFAULT '{}'::jsonb
+);
+ALTER TABLE public.marketplace_listings ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.marketplace_listings TO authenticated;
+GRANT ALL ON public.marketplace_listings TO service_role;
+
+CREATE POLICY "Owners manage own listings" ON public.marketplace_listings
+  USING ((seller_id = auth.uid()) OR (created_by = auth.uid()))
+  WITH CHECK ((seller_id = auth.uid()) OR (created_by = auth.uid()));
+CREATE POLICY "Sellers select own listings" ON public.marketplace_listings
+  FOR SELECT TO authenticated
+  USING (
+    status = ANY (ARRAY['active'::text, 'open'::text, 'published'::text, 'sold'::text])
+    OR seller_id = auth.uid()
+    OR created_by = auth.uid()
+    OR (organization_id IS NOT NULL AND public.is_active_org_member(organization_id))
+  );
+
+CREATE OR REPLACE FUNCTION public.marketplace_listing_private(p_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT pg_catalog.jsonb_build_object('serial_number', l.serial_number, 'notes', l.notes, 'details', l.details)
+  FROM public.marketplace_listings l
+  WHERE l.id = p_id
+    AND auth.uid() IS NOT NULL
+    AND (l.seller_id = auth.uid() OR l.created_by = auth.uid()
+         OR (l.organization_id IS NOT NULL AND public.is_active_org_member(l.organization_id)));
+$$;
+GRANT EXECUTE ON FUNCTION public.marketplace_listing_private(uuid) TO authenticated, service_role;
+
+CREATE TABLE public.marketplace_wanted (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  created_by uuid NOT NULL,
+  organization_id bigint NOT NULL,
+  title text NOT NULL,
+  status text NOT NULL DEFAULT 'open'
+);
+CREATE TABLE public.marketplace_wanted_messages (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  wanted_id uuid NOT NULL REFERENCES public.marketplace_wanted(id),
+  sender_id uuid NOT NULL,
+  body text NOT NULL
+);
+ALTER TABLE public.marketplace_wanted ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.marketplace_wanted_messages ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE ON public.marketplace_wanted TO authenticated;
+GRANT SELECT, INSERT ON public.marketplace_wanted_messages TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.marketplace_wanted_can_manage(p_org bigint, p_created_by uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT auth.uid() IS NOT NULL
+    AND (
+      p_created_by = auth.uid()
+      OR EXISTS (
+        SELECT 1 FROM public.organization_memberships m
+        WHERE m.user_id = auth.uid()
+          AND m.organization_id = p_org
+          AND lower(pg_catalog.btrim(coalesce(m.role, ''))) IN ('owner', 'admin', 'company_admin')
+      )
+    );
+$$;
+GRANT EXECUTE ON FUNCTION public.marketplace_wanted_can_manage(bigint, uuid) TO authenticated, service_role;
+
+CREATE POLICY marketplace_wanted_member_select ON public.marketplace_wanted
+  FOR SELECT TO authenticated
+  USING (created_by = auth.uid() OR public.is_active_org_member(organization_id));
+CREATE POLICY marketplace_wanted_update ON public.marketplace_wanted
+  FOR UPDATE TO authenticated
+  USING (public.marketplace_wanted_can_manage(organization_id, created_by))
+  WITH CHECK (public.marketplace_wanted_can_manage(organization_id, created_by));
+CREATE POLICY marketplace_wanted_messages_select ON public.marketplace_wanted_messages
+  FOR SELECT TO authenticated
+  USING (
+    sender_id = auth.uid()
+    OR EXISTS (
+      SELECT 1 FROM public.marketplace_wanted w
+      WHERE w.id = marketplace_wanted_messages.wanted_id
+        AND (w.created_by = auth.uid() OR public.is_active_org_member(w.organization_id))
+    )
+  );
+
+INSERT INTO auth.users (id) VALUES
+  ('aaaaaaaa-0000-4000-8000-000000000001'),
+  ('aaaaaaaa-0000-4000-8000-000000000002'),
+  ('aaaaaaaa-0000-4000-8000-000000000003'),
+  ('aaaaaaaa-0000-4000-8000-000000000004');
+INSERT INTO public.organizations (id, type) VALUES (88501, 'parts_supplier'), (88502, 'vendor');
+INSERT INTO public.user_profiles (id, organization_id, role) VALUES
+  ('aaaaaaaa-0000-4000-8000-000000000001', 88501, 'owner'),
+  ('aaaaaaaa-0000-4000-8000-000000000002', 88501, 'parts_supplier'),
+  ('aaaaaaaa-0000-4000-8000-000000000003', 88501, 'fse'),
+  ('aaaaaaaa-0000-4000-8000-000000000004', 88501, 'owner');
+INSERT INTO public.organization_memberships (user_id, organization_id, role) VALUES
+  ('aaaaaaaa-0000-4000-8000-000000000001', 88501, 'owner'),
+  ('aaaaaaaa-0000-4000-8000-000000000002', 88501, 'parts_supplier'),
+  ('aaaaaaaa-0000-4000-8000-000000000003', 88501, 'fse');
+-- user 4 is a former member: profile still names the org, membership is gone.
+
+INSERT INTO public.marketplace_listings (id, seller_id, created_by, organization_id, title, status, serial_number, notes, details)
+VALUES
+  ('11111111-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-000000000003', 'aaaaaaaa-0000-4000-8000-000000000003', 88501, 'Tech listing', 'draft', 'SN-1', 'note', '{"sku":"A"}'),
+  ('11111111-0000-4000-8000-000000000002', 'aaaaaaaa-0000-4000-8000-000000000004', 'aaaaaaaa-0000-4000-8000-000000000004', 88501, 'Former listing', 'draft', 'SN-2', 'secret', '{"sku":"B"}'),
+  ('11111111-0000-4000-8000-000000000003', 'aaaaaaaa-0000-4000-8000-000000000004', 'aaaaaaaa-0000-4000-8000-000000000004', NULL, 'Personal listing', 'draft', 'SN-3', 'mine', '{"sku":"C"}');
+
+INSERT INTO public.marketplace_wanted (id, created_by, organization_id, title, status)
+VALUES ('22222222-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-000000000004', 88501, 'Need a laser', 'closed');
+INSERT INTO public.marketplace_wanted_messages (wanted_id, sender_id, body)
+VALUES ('22222222-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-000000000002', 'We have one');
+
+\ir ../migrations/20261228_000991_marketplace_current_membership.sql
+\ir ../migrations/20261228_000991_marketplace_current_membership.sql
+
+CREATE FUNCTION pg_temp.as_user(uid text) RETURNS void LANGUAGE sql AS $$
+  SELECT set_config('request.jwt.claim.sub', uid, false)::text::void
+$$;
+
+-- Current owner can manage a teammate listing and read private fields.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000001');
+SET ROLE authenticated;
+DO $$ BEGIN
+  IF public.marketplace_listing_private('11111111-0000-4000-8000-000000000001') IS NULL THEN
+    RAISE EXCEPTION 'FAIL owner private fields';
+  END IF;
+  UPDATE public.marketplace_listings SET title = 'Owner edit' WHERE id = '11111111-0000-4000-8000-000000000001';
+  IF (SELECT title FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000001') IS DISTINCT FROM 'Owner edit' THEN
+    RAISE EXCEPTION 'FAIL owner manage';
+  END IF;
+  RAISE NOTICE 'PASS current owner manages a teammate listing';
+END $$;
+RESET ROLE;
+
+-- Current creator can manage their own listing.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000003');
+SET ROLE authenticated;
+DO $$ BEGIN
+  UPDATE public.marketplace_listings SET notes = 'tech note' WHERE id = '11111111-0000-4000-8000-000000000001';
+  IF (SELECT notes FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000001') IS DISTINCT FROM 'tech note' THEN
+    RAISE EXCEPTION 'FAIL creator manage';
+  END IF;
+  RAISE NOTICE 'PASS current member manages a listing they created';
+END $$;
+RESET ROLE;
+
+-- Current parts_supplier cannot manage a teammate listing.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000002');
+SET ROLE authenticated;
+DO $$ DECLARE n int; BEGIN
+  UPDATE public.marketplace_listings SET title = 'supplier edit' WHERE id = '11111111-0000-4000-8000-000000000001';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL parts_supplier managed a teammate listing';
+  END IF;
+  RAISE NOTICE 'PASS current parts_supplier cannot manage a teammate listing';
+END $$;
+RESET ROLE;
+
+-- Former member cannot manage or read private fields of the org listing.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000004');
+SET ROLE authenticated;
+DO $$ DECLARE n int; BEGIN
+  IF public.marketplace_listing_private('11111111-0000-4000-8000-000000000002') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL former member private fields';
+  END IF;
+  UPDATE public.marketplace_listings SET title = 'former edit' WHERE id = '11111111-0000-4000-8000-000000000002';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL former member updated org listing';
+  END IF;
+  IF public.marketplace_listing_private('11111111-0000-4000-8000-000000000003') IS NULL THEN
+    RAISE EXCEPTION 'FAIL personal listing private fields';
+  END IF;
+  UPDATE public.marketplace_listings SET title = 'personal edit' WHERE id = '11111111-0000-4000-8000-000000000003';
+  IF (SELECT title FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000003') IS DISTINCT FROM 'personal edit' THEN
+    RAISE EXCEPTION 'FAIL personal listing manage';
+  END IF;
+  IF public.marketplace_wanted_can_manage(88501, 'aaaaaaaa-0000-4000-8000-000000000004') THEN
+    RAISE EXCEPTION 'FAIL former member wanted manage';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.marketplace_wanted WHERE id = '22222222-0000-4000-8000-000000000001') THEN
+    RAISE EXCEPTION 'FAIL former member read closed wanted post';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.marketplace_wanted_messages
+    WHERE wanted_id = '22222222-0000-4000-8000-000000000001'
+      AND sender_id <> 'aaaaaaaa-0000-4000-8000-000000000004'
+  ) THEN
+    RAISE EXCEPTION 'FAIL former member read wanted messages';
+  END IF;
+  RAISE NOTICE 'PASS former member loses org listing, private fields, and Wanted access';
+END $$;
+RESET ROLE;
+
+-- Current owner can still read the closed Wanted post and its messages.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000001');
+SET ROLE authenticated;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.marketplace_wanted WHERE id = '22222222-0000-4000-8000-000000000001') THEN
+    RAISE EXCEPTION 'FAIL current owner wanted read';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.marketplace_wanted_messages WHERE wanted_id = '22222222-0000-4000-8000-000000000001') THEN
+    RAISE EXCEPTION 'FAIL current owner wanted messages';
+  END IF;
+  RAISE NOTICE 'PASS current owner still reads Wanted posts and messages';
+END $$;
+RESET ROLE;
+
+SELECT '000991 proof ok' AS status;

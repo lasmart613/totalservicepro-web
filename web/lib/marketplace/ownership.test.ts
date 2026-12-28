@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   actorBelongsToListingOrg,
+  canManageAllOrgListings,
   canManageMarketplaceListing,
   canManageOrgListings,
   isListingOwner,
@@ -12,6 +13,12 @@ const listing = {
   seller_id: 'seller-1',
   created_by: 'creator-1',
   organization_id: 42,
+};
+
+const personal = {
+  seller_id: 'seller-1',
+  created_by: 'creator-1',
+  organization_id: null,
 };
 
 test('listing owner is seller_id or created_by', () => {
@@ -30,12 +37,20 @@ test('removed listings are hidden from the public marketplace; sold can still sh
   assert.equal(isPublicListingStatus('inactive'), false);
 });
 
-test('org admins and parts suppliers may manage org listings', () => {
+test('storefront helper still treats supplier roles as org managers', () => {
   assert.equal(canManageOrgListings('company_admin', 'parts_supplier'), true);
   assert.equal(canManageOrgListings('admin', 'parts_supplier'), true);
   assert.equal(canManageOrgListings('parts_supplier', 'parts_supplier'), true);
   assert.equal(canManageOrgListings('fse', 'service_company'), false);
   assert.equal(canManageOrgListings('customer', 'laser_clinic'), false);
+});
+
+test('only current owners and admins manage every org listing', () => {
+  assert.equal(canManageAllOrgListings('owner'), true);
+  assert.equal(canManageAllOrgListings('company_admin'), true);
+  assert.equal(canManageAllOrgListings('admin'), true);
+  assert.equal(canManageAllOrgListings('parts_supplier'), false);
+  assert.equal(canManageAllOrgListings('fse'), false);
 });
 
 test('strangers cannot manage another seller listing', () => {
@@ -45,31 +60,62 @@ test('strangers cannot manage another seller listing', () => {
       orgId: 99,
       role: 'parts_supplier',
       orgType: 'parts_supplier',
+      membershipOrgIds: [99],
     }),
     false
   );
 });
 
-test('seller can manage even without org admin role', () => {
+test('a former member cannot manage an org listing they created', () => {
   assert.equal(
     canManageMarketplaceListing(listing, {
       userId: 'seller-1',
-      orgId: 99,
+      orgId: 42,
+      role: 'owner',
+      membershipOrgIds: [],
+    }),
+    false
+  );
+});
+
+test('a current member can manage a listing they created', () => {
+  assert.equal(
+    canManageMarketplaceListing(listing, {
+      userId: 'seller-1',
+      orgId: 42,
       role: 'fse',
-      orgType: 'service_company',
+      membershipOrgIds: [42],
     }),
     true
   );
 });
 
-test('supplier org admin can manage a teammate listing for the same org', () => {
-  assert.equal(actorBelongsToListingOrg(listing, { orgId: 42 }), true);
+test('a personal listing with no organization stays with its creator', () => {
+  assert.equal(
+    canManageMarketplaceListing(personal, {
+      userId: 'seller-1',
+      membershipOrgIds: [],
+    }),
+    true
+  );
+  assert.equal(
+    canManageMarketplaceListing(personal, {
+      userId: 'stranger',
+      membershipOrgIds: [42],
+    }),
+    false
+  );
+});
+
+test('current owners and admins can manage a teammate listing', () => {
+  assert.equal(actorBelongsToListingOrg(listing, { membershipOrgIds: [42] }), true);
   assert.equal(
     canManageMarketplaceListing(listing, {
       userId: 'larry',
       orgId: 42,
-      role: 'parts_supplier',
-      orgType: 'parts_supplier',
+      role: 'owner',
+      membershipOrgIds: [42],
+      memberships: [{ organization_id: 42, role: 'owner' }],
     }),
     true
   );
@@ -78,33 +124,32 @@ test('supplier org admin can manage a teammate listing for the same org', () => 
       userId: 'larry',
       orgId: 7,
       role: 'company_admin',
-      orgType: 'parts_supplier',
       membershipOrgIds: [42],
+      memberships: [{ organization_id: 42, role: 'company_admin' }],
     }),
     true
   );
 });
 
-test('service-company staff cannot manage a supplier listing even if ids collide', () => {
+test('other current members cannot manage a teammate listing', () => {
+  assert.equal(
+    canManageMarketplaceListing(listing, {
+      userId: 'luxor-teammate',
+      orgId: 42,
+      role: 'parts_supplier',
+      orgType: 'parts_supplier',
+      membershipOrgIds: [42],
+      memberships: [{ organization_id: 42, role: 'parts_supplier' }],
+    }),
+    false
+  );
   assert.equal(
     canManageMarketplaceListing(listing, {
       userId: 'fse-other-shop',
       orgId: 42,
       role: 'fse',
-      orgType: 'service_company',
+      membershipOrgIds: [42],
     }),
     false
-  );
-});
-
-test('any staff at the supplier org can manage that org’s listings', () => {
-  assert.equal(
-    canManageMarketplaceListing(listing, {
-      userId: 'luxor-teammate',
-      orgId: 42,
-      role: 'crm',
-      orgType: 'parts_supplier',
-    }),
-    true
   );
 });

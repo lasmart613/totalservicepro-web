@@ -63,7 +63,7 @@ export function WantedDetail({ postId }: { postId: string }) {
         .maybeSingle();
       const org = (profile as { organizations?: { type?: string | null } | { type?: string | null }[] | null } | null)?.organizations;
       const orgType = Array.isArray(org) ? org[0]?.type : org?.type;
-      const { data: memberships } = await supabase.from('organization_memberships').select('organization_id').eq('user_id', user.id);
+      const { data: memberships } = await supabase.from('organization_memberships').select('organization_id, role').eq('user_id', user.id);
       setCanManage(
         canManageWanted(row, {
           userId: user.id,
@@ -71,6 +71,10 @@ export function WantedDetail({ postId }: { postId: string }) {
           role: (profile as { role?: string } | null)?.role,
           orgType,
           membershipOrgIds: (memberships || []).map((item) => item.organization_id),
+          memberships: (memberships || []).map((item) => ({
+            organization_id: item.organization_id,
+            role: item.role,
+          })),
         })
       );
       const res = await fetch(`/api/marketplace/wanted/${postId}/messages`, { cache: 'no-store', headers });

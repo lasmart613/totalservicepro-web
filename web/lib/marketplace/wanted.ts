@@ -304,9 +304,13 @@ export function resolveWantedOrgId(
 
 export function canManageWanted(post: WantedRecord | null | undefined, actor: ListingActor): boolean {
   if (!post || !actor.userId) return false;
-  if (post.created_by && post.created_by === actor.userId) return true;
   if (!actorBelongsToListingOrg(post, actor)) return false;
-  return isAdmin(actor.role) || normalizeRole(actor.role) === 'owner';
+  if (post.created_by && post.created_by === actor.userId) return true;
+  const membershipRole = (actor.memberships || []).find((row) =>
+    String(row.organization_id) === String(post.organization_id)
+  )?.role;
+  const role = membershipRole ?? actor.role;
+  return isAdmin(role) || normalizeRole(role) === 'owner';
 }
 
 export function prefillWantedFromOrg(
@@ -410,7 +414,6 @@ export function isMissingWantedTable(error: { message?: string; code?: string } 
 
 export function wantedBelongsToActor(post: WantedRecord, actor: ListingActor): boolean {
   if (!actor.userId) return false;
-  if (post.created_by && post.created_by === actor.userId) return true;
   return actorBelongsToListingOrg(post, actor);
 }
 
