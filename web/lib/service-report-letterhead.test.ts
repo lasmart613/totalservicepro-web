@@ -5,8 +5,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   applySavedLetterheadToCache,
+  letterheadAfterDraftThenSubmit,
   letterheadForReportSave,
   letterheadFromSavedReport,
+  SERVICE_REPORT_LETTERHEAD_FIELDS,
 } from './service-report-letterhead.ts';
 
 const web = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -57,13 +59,49 @@ test('loading a saved report restores its letterhead onto the form cache', () =>
   assert.equal(letterheadFromSavedReport(saved).tech_company_name, 'Ocean Laser');
 });
 
+test('saving a new draft and then submitting it keeps the first letterhead', () => {
+  const ocean = {
+    company_name: 'Ocean Laser',
+    company_address: '10 Pier Ave',
+    company_address_line2: 'Suite 2',
+    company_fax: '619-555-0101',
+    company_city: 'San Diego',
+    company_state: 'CA',
+    company_phone: '619-555-0100',
+    company_logo_url: 'https://cdn.example.com/ocean.png',
+  };
+  const wipedIfForgotten = letterheadForReportSave({
+    updating: true,
+    saved: null,
+    activeCache: ocean,
+  });
+  for (const field of SERVICE_REPORT_LETTERHEAD_FIELDS) {
+    assert.equal(wipedIfForgotten[field], null, field);
+  }
+
+  const { draft, submit } = letterheadAfterDraftThenSubmit({
+    activeCache: ocean,
+    laterActiveCache: otherShop,
+  });
+  assert.equal(draft.tech_company_name, 'Ocean Laser');
+  assert.equal(submit.tech_company_name, 'Ocean Laser');
+  assert.equal(submit.tech_company_address, '10 Pier Ave');
+  assert.equal(submit.tech_company_city, 'San Diego');
+  assert.equal(submit.tech_company_logo_url, 'https://cdn.example.com/ocean.png');
+  for (const field of SERVICE_REPORT_LETTERHEAD_FIELDS) {
+    assert.equal(submit[field], draft[field], field);
+  }
+});
+
 test('web and Android report saves preserve letterhead and check membership', () => {
   const webSrc = readFileSync(join(web, 'app/reports/new/NewServiceReportClient.tsx'), 'utf8');
   assert.match(webSrc, /letterheadForReportSave/);
   assert.match(webSrc, /lookupCurrentOrgMembership/);
   assert.match(webSrc, /savedLetterheadRef/);
+  assert.match(webSrc, /rememberLetterheadAfterSave\(reportData\)/);
   const android = readFileSync(join(web, '../app/src/main/assets/service_report.html'), 'utf8');
   assert.match(android, /savedReportLetterhead/);
   assert.match(android, /organization_memberships/);
   assert.match(android, /You must be a current member of the organization that owns this report/);
+  assert.match(android, /if \(!error\) \{\s*savedReportLetterhead = \{/);
 });

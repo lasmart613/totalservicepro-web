@@ -71,6 +71,35 @@ export function letterheadForReportSave(input: {
   return letterheadFromActiveOrgCache(input.activeCache);
 }
 
+/** Letterhead to remember after a successful insert or update. */
+export function rememberLetterheadAfterSave(
+  written: Partial<Record<ServiceReportLetterheadField, unknown>> | null | undefined
+): ServiceReportLetterhead {
+  return letterheadFromSavedReport(written);
+}
+
+/**
+ * Two saves of a newly created report: the first insert stamps the active org,
+ * then the follow-up update must keep that stored letterhead.
+ */
+export function letterheadAfterDraftThenSubmit(input: {
+  activeCache: ActiveOrgLetterheadCache | null | undefined;
+  laterActiveCache?: ActiveOrgLetterheadCache | null | undefined;
+}): { draft: ServiceReportLetterhead; submit: ServiceReportLetterhead } {
+  const draft = letterheadForReportSave({
+    updating: false,
+    saved: null,
+    activeCache: input.activeCache,
+  });
+  const remembered = rememberLetterheadAfterSave(draft);
+  const submit = letterheadForReportSave({
+    updating: true,
+    saved: remembered,
+    activeCache: input.laterActiveCache ?? input.activeCache,
+  });
+  return { draft, submit };
+}
+
 export function applySavedLetterheadToCache(
   cache: ActiveOrgLetterheadCache,
   report: Partial<Record<ServiceReportLetterheadField, unknown>> | null | undefined

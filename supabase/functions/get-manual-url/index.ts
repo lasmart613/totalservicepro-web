@@ -54,6 +54,7 @@ import {
   isUnpublishedManual,
   unpublishedManualDenial,
 } from "./published.ts";
+import { manualStreamLibraryOk } from "../../../web/lib/manual-stream-library.ts";
 
 const cors: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -761,7 +762,12 @@ Deno.serve(async (req) => {
       if (hidden) return hidden;
 
       const row = owned.get(manualId);
-      const libraryOk = owned.has(manualId) || !!(ticketPath && pathIsOwned(owned, ticketPath));
+      const libraryOk = manualStreamLibraryOk({
+        ownedManualIds: owned.keys(),
+        ownedStoragePaths: Array.from(owned.values()).map((item) => item.storage_path),
+        manualId,
+        ticketPath,
+      });
       // A stream ticket is not enough after the manual leaves the library.
       // GET re-checks current organization_manuals / user_manuals ownership
       // even when the ticket HMAC is valid.

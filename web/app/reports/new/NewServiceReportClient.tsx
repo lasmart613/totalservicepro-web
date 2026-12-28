@@ -64,6 +64,7 @@ import {
   applySavedLetterheadToCache,
   letterheadForReportSave,
   letterheadFromSavedReport,
+  rememberLetterheadAfterSave,
   type ServiceReportLetterhead,
 } from '@/lib/service-report-letterhead';
 import {
@@ -1750,7 +1751,9 @@ export default function NewServiceReport() {
       if (!savedId && result.id) {
         savedId = result.id;
         setCurrentReportId(savedId);
+        if (reportOrgIdRef.current == null) reportOrgIdRef.current = currentUserOrgId;
       }
+      savedLetterheadRef.current = rememberLetterheadAfterSave(reportData);
 
       if (savedId) {
         const itemsWrite = await replaceServiceReportItems(supabase, {
