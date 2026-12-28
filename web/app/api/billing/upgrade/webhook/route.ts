@@ -139,6 +139,7 @@ export async function runUpgradeWebhook(req: NextRequest, deps: UpgradeWebhookDe
           invoiceId: invoicePay.applied.invoiceId,
           status: invoicePay.applied.status,
           alreadyApplied: invoicePay.applied.alreadyApplied,
+          ...(invoicePay.applied.needsReconciliation ? { needsReconciliation: true } : {}),
         });
       }
       if (invoiceDecision.action === 'void') {

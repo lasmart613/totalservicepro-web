@@ -201,6 +201,26 @@ EXTRA_URL=$($P -At -c "SELECT COALESCE(invoice_data->>'payment_url', '') || ':' 
 check "allowlisted extra still credits" "$EXTRA" "true"
 check "p_extra cannot set payment_url" "$EXTRA_URL" ":acct_123:held"
 
+# Legacy JSON-string invoice_data keeps line items. An array is refused.
+$P <<'SQL' >/dev/null
+INSERT INTO public.service_invoices (id, organization_id, status, total, amount_paid, invoice_data)
+VALUES
+  (265527, 2655, 'sent', 100, 0, to_jsonb('{"line_items":[{"description":"Json"}],"stripe_checkout_session_id":"cs_test_json"}'::text)),
+  (265528, 2655, 'partially_paid', 200, 40, to_jsonb('{"line_items":[{"description":"Replay"}],"stripe_credited_session_id":"cs_test_json_old","stripe_checkout_session_ids":["cs_test_json_old"],"last_payment_method":"Stripe"}'::text)),
+  (265529, 2655, 'sent', 100, 0, '["not","an","object"]'::jsonb);
+SQL
+JSONPAY=$($P -At -c "SELECT public.apply_service_invoice_stripe_payment(265527, 'cs_test_json', 100, 'usd', '{}'::jsonb)->>'claimed'")
+JSONLINE=$($P -At -c "SELECT invoice_data #>> '{}' FROM public.service_invoices WHERE id = 265527")
+JSONREPLAY=$($P -At -c "SELECT public.apply_service_invoice_stripe_payment(265528, 'cs_test_json_old', 40, 'usd', '{}'::jsonb)->>'reason'")
+JSONREPLAYAMT=$($P -At -c "SELECT amount_paid FROM public.service_invoices WHERE id = 265528")
+JSONREPLAYLINE=$($P -At -c "SELECT (invoice_data #>> '{}')::jsonb -> 'line_items' -> 0 ->> 'description' FROM public.service_invoices WHERE id = 265528")
+BAD=$($P -At -c "SELECT public.apply_service_invoice_stripe_payment(265529, 'cs_test_bad', 50, 'usd', '{}'::jsonb)->>'reason'")
+BADSTATE=$($P -At -c "SELECT amount_paid::text || ':' || invoice_data::text FROM public.service_invoices WHERE id = 265529")
+check "json-string invoice credits and keeps line items" "$JSONPAY" "true"
+check "json-string credit keeps the line item" "$(printf '%s' "$JSONLINE" | grep -c '"description": "Json"\|"description":"Json"')" "1"
+check "json-string replay is not credited again" "$JSONREPLAY $JSONREPLAYAMT $JSONREPLAYLINE" "possibly_already_credited 40.00 Replay"
+check "array invoice_data is refused and left unchanged" "$BAD $BADSTATE" 'invoice_data_invalid 0.00:["not", "an", "object"]'
+
 # Flip to a signed-in uid. The guard installed above now rejects client edits.
 $P <<'SQL' >/dev/null
 CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid

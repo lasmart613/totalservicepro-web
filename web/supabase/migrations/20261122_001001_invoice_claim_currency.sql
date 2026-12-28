@@ -64,6 +64,8 @@ DECLARE
   v_current text;
   v_open text;
   v_list_len integer;
+  v_was_string boolean;
+  v_parsed jsonb;
   v_currency text;
   v_scale integer;
   v_amount numeric;
@@ -133,11 +135,34 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'reason', 'bad_amount');
   END IF;
 
-  v_data := CASE
-    WHEN v_row.invoice_data IS NULL THEN '{}'::jsonb
-    WHEN jsonb_typeof(v_row.invoice_data::jsonb) = 'object' THEN v_row.invoice_data::jsonb
-    ELSE '{}'::jsonb
-  END;
+  -- Legacy rows may store invoice_data as a JSON string. Decode an object
+  -- string and keep every existing key. An array or other invalid value is
+  -- refused so a payment cannot replace the stored invoice contents.
+  v_was_string := false;
+  IF v_row.invoice_data IS NULL THEN
+    v_data := '{}'::jsonb;
+  ELSE
+    BEGIN
+      v_parsed := v_row.invoice_data::jsonb;
+    EXCEPTION
+      WHEN others THEN
+        RETURN jsonb_build_object('ok', false, 'reason', 'invoice_data_invalid');
+    END;
+    IF jsonb_typeof(v_parsed) = 'string' THEN
+      v_was_string := true;
+      BEGIN
+        v_data := (v_parsed #>> '{}')::jsonb;
+      EXCEPTION
+        WHEN others THEN
+          RETURN jsonb_build_object('ok', false, 'reason', 'invoice_data_invalid');
+      END;
+    ELSE
+      v_data := v_parsed;
+    END IF;
+    IF jsonb_typeof(v_data) IS DISTINCT FROM 'object' THEN
+      RETURN jsonb_build_object('ok', false, 'reason', 'invoice_data_invalid');
+    END IF;
+  END IF;
 
   -- Recognize a session credited before this ledger existed, even when the
   -- amount still fits in the remaining balance. The ledger is not backfilled.
@@ -237,7 +262,7 @@ BEGIN
     END IF;
     IF v_notify OR (v_listed AND NOT v_legacy) THEN
       UPDATE public.service_invoices
-      SET invoice_data = v_data,
+      SET invoice_data = CASE WHEN v_was_string THEN to_jsonb(v_data::text) ELSE v_data END,
           updated_at = pg_catalog.now()
       WHERE id = p_invoice_id;
     END IF;
@@ -313,7 +338,7 @@ BEGIN
       END IF;
       v_list := v_list || jsonb_build_array(v_entry);
       UPDATE public.service_invoices
-      SET invoice_data = v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list),
+      SET invoice_data = CASE WHEN v_was_string THEN to_jsonb((v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list))::text) ELSE v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list) END,
           updated_at = pg_catalog.now()
       WHERE id = p_invoice_id;
       RETURN jsonb_build_object(
@@ -342,12 +367,16 @@ BEGIN
       ));
     END IF;
     UPDATE public.service_invoices
-    SET invoice_data = (
-          v_data || jsonb_build_object(
+    SET invoice_data = CASE
+          WHEN v_was_string THEN to_jsonb((v_data || jsonb_build_object(
+            'void_payment_attempts', v_attempts,
+            'void_payment_ignored', true
+          ))::text)
+          ELSE v_data || jsonb_build_object(
             'void_payment_attempts', v_attempts,
             'void_payment_ignored', true
           )
-        ),
+        END,
         updated_at = pg_catalog.now()
     WHERE id = p_invoice_id;
     RETURN jsonb_build_object('ok', false, 'reason', 'invoice_void');
@@ -385,7 +414,7 @@ BEGIN
     ) THEN
       v_list := v_list || jsonb_build_array(v_entry);
       UPDATE public.service_invoices
-      SET invoice_data = v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list),
+      SET invoice_data = CASE WHEN v_was_string THEN to_jsonb((v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list))::text) ELSE v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list) END,
           updated_at = pg_catalog.now()
       WHERE id = p_invoice_id;
       v_notify := true;
@@ -467,7 +496,7 @@ BEGIN
       v_list := v_list || jsonb_build_array(v_entry);
     END IF;
     UPDATE public.service_invoices
-    SET invoice_data = v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list),
+    SET invoice_data = CASE WHEN v_was_string THEN to_jsonb((v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list))::text) ELSE v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list) END,
         updated_at = pg_catalog.now()
     WHERE id = p_invoice_id;
     RETURN jsonb_build_object(
@@ -568,7 +597,7 @@ BEGIN
       payment_method = 'Stripe',
       stripe_session_id = v_session,
       updated_at = pg_catalog.now(),
-      invoice_data = (
+      invoice_data = CASE WHEN v_was_string THEN to_jsonb(((
         v_data
         || v_extra
         || jsonb_build_object(
@@ -583,7 +612,22 @@ BEGIN
           'stripe_credited_session_id', v_session,
           'stripe_credited_session_ids', v_credited_ids
         ) - 'stripe_open_checkout_session_id'
-      )
+      ))::text) ELSE (
+        v_data
+        || v_extra
+        || jsonb_build_object(
+          'deposit', v_new_paid,
+          'balanceDue', ROUND(GREATEST(v_total - v_new_paid, 0), v_scale),
+          'depositMethod', 'Stripe',
+          'depositDate', to_char(pg_catalog.now() AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
+          'last_payment_method', 'Stripe',
+          'last_payment_at', to_jsonb(pg_catalog.now()),
+          'stripe_checkout_session_id', v_session,
+          'stripe_checkout_session_ids', v_ids,
+          'stripe_credited_session_id', v_session,
+          'stripe_credited_session_ids', v_credited_ids
+        ) - 'stripe_open_checkout_session_id'
+      ) END
   WHERE id = p_invoice_id;
 
   RETURN jsonb_build_object(

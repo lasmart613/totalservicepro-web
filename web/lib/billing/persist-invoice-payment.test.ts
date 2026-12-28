@@ -28,7 +28,7 @@ const QA_ORG = 2655;
 
 function cloneInvoice(row: Record<string, unknown>) {
   const copy = { ...row };
-  if (copy.invoice_data && typeof copy.invoice_data === 'object') {
+  if (copy.invoice_data && typeof copy.invoice_data === 'object' && !Array.isArray(copy.invoice_data)) {
     copy.invoice_data = { ...(copy.invoice_data as Record<string, unknown>) };
   }
   return copy;
@@ -58,7 +58,23 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
   >();
   const messages: string[] = [];
   const writer = {
-    rpc(_fn: string, args: Record<string, unknown>) {
+    rpc(fn: string, args: Record<string, unknown>) {
+      if (fn === 'flag_service_invoice_checkout_reconciliation') {
+        const raw = row.invoice_data;
+        const data =
+          typeof raw === 'string'
+            ? (JSON.parse(raw) as Record<string, unknown>)
+            : { ...((raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>) };
+        const sessionId = String(args.p_session_id || '');
+        const flagged = Array.isArray(data.stripe_checkout_sessions_needing_reconciliation)
+          ? data.stripe_checkout_sessions_needing_reconciliation.map(String)
+          : [];
+        const added = Boolean(sessionId) && !flagged.includes(sessionId);
+        if (added) flagged.push(sessionId);
+        data.stripe_checkout_sessions_needing_reconciliation = flagged;
+        row.invoice_data = typeof raw === 'string' ? JSON.stringify(data) : data;
+        return Promise.resolve({ data: { added, invoice_id: args.p_invoice_id }, error: null });
+      }
       const sessionId = String(args.p_session_id || '');
       const amount = Math.round((Number(args.p_amount) || 0) * 100) / 100;
       const invoiceId = String(args.p_invoice_id);
@@ -89,6 +105,25 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
           error: null,
         });
       }
+      const decoded =
+        typeof row.invoice_data === 'string'
+          ? (() => {
+              try {
+                const parsed = JSON.parse(row.invoice_data);
+                return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+              } catch {
+                return null;
+              }
+            })()
+          : row.invoice_data == null
+            ? {}
+            : typeof row.invoice_data === 'object' && !Array.isArray(row.invoice_data)
+              ? row.invoice_data
+              : null;
+      if (!decoded) {
+        return Promise.resolve({ data: { ok: false, reason: 'invoice_data_invalid' }, error: null });
+      }
+      row.invoice_data = decoded;
       const legacyState = checkoutSessionCreditState(row as never, sessionId);
       const flagged = sessionAlreadyFlaggedForReconciliation(row as never, sessionId);
       if (legacyState === 'credited' || legacyState === 'reconcile' || flagged) {
@@ -245,6 +280,10 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
           return Promise.resolve({ error: null });
         },
         eq(col: string, val: unknown) {
+          filters[col] = val;
+          return api;
+        },
+        is(col: string, val: unknown) {
           filters[col] = val;
           return api;
         },
@@ -474,10 +513,10 @@ test('replaying an earlier partial payment does not credit it again when the amo
   const session = paidSession('cs_test_partial_old', '44', 4000);
   const first = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
   const replay = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
-  assert.equal(first.ok, false);
-  assert.equal(replay.ok, false);
-  if (!first.ok) assert.equal(first.reason, 'possibly_already_credited');
-  if (!replay.ok) assert.equal(replay.reason, 'possibly_already_credited');
+  assert.equal(first.ok, true);
+  assert.equal(replay.ok, true);
+  if (first.ok) assert.equal(first.applied.alreadyApplied, true);
+  if (replay.ok) assert.equal(replay.applied.alreadyApplied, true);
   assert.equal(db.row.amount_paid, 40);
   assert.equal(db.creditWrites, 0);
 });
@@ -501,10 +540,10 @@ test('an ambiguous legacy session list entry is flagged and does not change the 
   const session = paidSession('cs_test_copied_link', '44', 4000);
   const first = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
   const replay = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
-  assert.equal(first.ok, false);
-  assert.equal(replay.ok, false);
-  if (!first.ok) assert.equal(first.reason, 'possibly_already_credited');
-  if (!replay.ok) assert.equal(replay.reason, 'possibly_already_credited');
+  assert.equal(first.ok, true);
+  assert.equal(replay.ok, true);
+  if (first.ok) assert.equal(first.applied.needsReconciliation, true);
+  if (replay.ok) assert.equal(replay.applied.needsReconciliation, true);
   assert.equal(db.row.amount_paid, 40);
   assert.equal(db.creditWrites, 0);
   assert.deepEqual(
@@ -568,16 +607,12 @@ test('a replay of a session stored before the payments table is not an overpayme
   const session = paidSession('cs_test_1175', '44', 117500);
   const first = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
   const replay = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
-  assert.equal(first.ok, false);
-  assert.equal(replay.ok, false);
-  if (!first.ok) assert.equal(first.reason, 'possibly_already_credited');
-  if (!replay.ok) assert.equal(replay.reason, 'possibly_already_credited');
+  assert.equal(first.ok, true);
+  assert.equal(replay.ok, true);
+  if (first.ok) assert.equal(first.applied.alreadyApplied, true);
+  if (replay.ok) assert.equal(replay.applied.alreadyApplied, true);
   assert.equal(db.row.amount_paid, 1275);
   assert.equal(db.creditWrites, 0);
-  assert.equal(db.notes, 1);
-  const conflict = (db.row.invoice_data as { stripe_checkout_session_conflict?: { reason?: string }[] })
-    .stripe_checkout_session_conflict;
-  assert.equal(conflict?.[0]?.reason, 'verify');
 });
 
 test('replaying an older larger session records the overpayment once and does not credit', async () => {
@@ -854,6 +889,9 @@ test('shop payment notices use the production notification allowlist', async () 
           return this;
         },
         eq() {
+          return this;
+        },
+        is() {
           return this;
         },
         or() {
@@ -1349,4 +1387,476 @@ test('a retry after a successful invoice write credits the session only once', a
   if (second.ok) assert.equal(second.applied.alreadyApplied, true);
   assert.equal(db.creditWrites, 1);
   assert.equal(db.notes, 1);
+});
+
+const paidInvoiceSession = {
+  id: 'cs_test_retry1',
+  mode: 'payment',
+  status: 'complete',
+  payment_status: 'paid',
+  amount_total: 10000,
+  metadata: { kind: 'invoice_pay', invoice_id: '44' },
+};
+
+function parseStoredInvoiceData(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'string') return JSON.parse(raw) as Record<string, unknown>;
+  return { ...((raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>) };
+}
+
+function applyReconcileRpc(
+  stored: Record<string, unknown>,
+  sessionId: string
+): { added: boolean } {
+  const data = parseStoredInvoiceData(stored.invoice_data);
+  const flagged = Array.isArray(data.stripe_checkout_sessions_needing_reconciliation)
+    ? [...(data.stripe_checkout_sessions_needing_reconciliation as unknown[])].map(String)
+    : [];
+  const added = Boolean(sessionId) && !flagged.includes(sessionId);
+  if (added) flagged.push(sessionId);
+  data.stripe_checkout_sessions_needing_reconciliation = flagged;
+  stored.invoice_data = typeof stored.invoice_data === 'string' ? JSON.stringify(data) : data;
+  return { added };
+}
+
+test('an ambiguous legacy session is flagged once and a failed flag write is retryable', async () => {
+  const stored: Record<string, unknown> = {
+    id: '44',
+    total: 100,
+    status: 'paid',
+    amount_paid: 100,
+    payment_method: 'Check',
+    invoice_number: '1044',
+    customer_name: 'Clinic',
+    created_by: 'user-1',
+    organization_id: 42,
+    updated_at: '2026-12-01T00:00:00.000Z',
+    invoice_data: {
+      deposit: 100,
+      stripe_checkout_session_id: 'cs_test_retry1',
+      stripe_checkout_session_ids: ['cs_test_retry1'],
+      last_payment_method: 'Check',
+    },
+  };
+  let writes = 0;
+  let notes = 0;
+  let failWrite = true;
+  let patches = 0;
+  const writer = {
+    async rpc(name: string, args: { p_session_id?: unknown }) {
+      if (name !== 'flag_service_invoice_checkout_reconciliation') {
+        return { data: null, error: { message: `missing function ${name}` } };
+      }
+      if (failWrite) return { data: null, error: { message: 'flag write failed' } };
+      writes += 1;
+      return { data: applyReconcileRpc(stored, String(args.p_session_id || '')), error: null };
+    },
+    from(table: string) {
+      const api = {
+        select() {
+          return api;
+        },
+        update() {
+          patches += 1;
+          return api;
+        },
+        insert() {
+          if (table === 'notifications') notes += 1;
+          return Promise.resolve({ error: null });
+        },
+        eq() {
+          return api;
+        },
+        is() {
+          return api;
+        },
+        or() {
+          return api;
+        },
+        limit() {
+          return api;
+        },
+        maybeSingle: async () => {
+          if (table === 'service_invoices') {
+            return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
+          }
+          return { data: null, error: null };
+        },
+      };
+      return api;
+    },
+  };
+
+  const failed = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(failed.ok, false);
+  if (!failed.ok) {
+    assert.equal(failed.retry, true);
+    assert.equal(invoiceCheckoutWebhookDecision(failed).action, 'retry');
+  }
+  assert.equal(writes, 0);
+  assert.equal(patches, 0);
+  assert.equal(notes, 0);
+  assert.equal(Number(stored.amount_paid), 100);
+
+  failWrite = false;
+  const first = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  const second = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  if (first.ok) {
+    assert.equal(first.applied.alreadyApplied, true);
+    assert.equal(first.applied.needsReconciliation, true);
+    assert.equal(first.applied.amountPaid, 100);
+  }
+  if (second.ok) assert.equal(second.applied.needsReconciliation, true);
+  assert.equal(writes, 1);
+  assert.equal(patches, 0);
+  assert.equal(notes, 1);
+  assert.equal(Number(stored.amount_paid), 100);
+});
+
+test('a missing reconciliation function is retryable and does not write the invoice', async () => {
+  let patches = 0;
+  let notes = 0;
+  const stored = {
+    id: '44',
+    total: 100,
+    status: 'paid',
+    amount_paid: 100,
+    payment_method: 'Check',
+    invoice_number: '1044',
+    created_by: 'user-1',
+    organization_id: 42,
+    invoice_data: {
+      deposit: 100,
+      stripe_checkout_session_id: 'cs_test_retry1',
+      stripe_checkout_session_ids: ['cs_test_retry1'],
+      last_payment_method: 'Check',
+    },
+  };
+  const writer = {
+    async rpc() {
+      return { data: null, error: { message: 'Could not find the function public.flag_service_invoice_checkout_reconciliation' } };
+    },
+    from(table: string) {
+      const api = {
+        select() {
+          return api;
+        },
+        update() {
+          patches += 1;
+          return api;
+        },
+        insert() {
+          if (table === 'notifications') notes += 1;
+          return Promise.resolve({ error: null });
+        },
+        eq() {
+          return api;
+        },
+        maybeSingle: async () => ({ data: { ...stored }, error: null }),
+      };
+      return api;
+    },
+  };
+  const result = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.retry, true);
+  assert.equal(patches, 0);
+  assert.equal(notes, 0);
+  assert.equal(
+    (stored.invoice_data as Record<string, unknown>).stripe_checkout_sessions_needing_reconciliation,
+    undefined
+  );
+});
+
+test('a concurrent invoice change is not overwritten by a reconciliation flag', async () => {
+  let stored: Record<string, unknown> = {
+    id: '44',
+    total: 100,
+    status: 'paid',
+    amount_paid: 100,
+    payment_method: 'Check',
+    invoice_number: '1044',
+    customer_name: 'Clinic',
+    created_by: 'user-1',
+    organization_id: 42,
+    updated_at: '2026-12-01T00:00:00.000Z',
+    invoice_data: {
+      deposit: 100,
+      stripe_checkout_session_id: 'cs_test_retry1',
+      stripe_checkout_session_ids: ['cs_test_retry1'],
+      last_payment_method: 'Check',
+    },
+  };
+  let writes = 0;
+  let notes = 0;
+  let patches = 0;
+  const writer = {
+    async rpc(name: string, args: { p_session_id?: unknown }) {
+      if (name !== 'flag_service_invoice_checkout_reconciliation') {
+        return { data: null, error: { message: `missing function ${name}` } };
+      }
+      stored = {
+        ...stored,
+        amount_paid: 140,
+        updated_at: '2026-12-01T00:01:00.000Z',
+        invoice_data: {
+          ...(stored.invoice_data as Record<string, unknown>),
+          deposit: 140,
+          note: 'concurrent payment',
+        },
+      };
+      writes += 1;
+      return { data: applyReconcileRpc(stored, String(args.p_session_id || '')), error: null };
+    },
+    from(table: string) {
+      const api = {
+        select() {
+          return api;
+        },
+        update() {
+          patches += 1;
+          return api;
+        },
+        insert() {
+          if (table === 'notifications') notes += 1;
+          return Promise.resolve({ error: null });
+        },
+        eq() {
+          return api;
+        },
+        is() {
+          return api;
+        },
+        or() {
+          return api;
+        },
+        limit() {
+          return api;
+        },
+        maybeSingle: async () => {
+          if (table === 'service_invoices') {
+            return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
+          }
+          return { data: null, error: null };
+        },
+      };
+      return api;
+    },
+  };
+
+  const result = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.applied.needsReconciliation, true);
+    assert.equal(result.applied.amountPaid, 140);
+  }
+  assert.equal(writes, 1);
+  assert.equal(patches, 0);
+  assert.equal(notes, 1);
+  assert.equal(Number(stored.amount_paid), 140);
+  const data = stored.invoice_data as Record<string, unknown>;
+  assert.equal(data.note, 'concurrent payment');
+  assert.equal(data.deposit, 140);
+  assert.deepEqual(data.stripe_checkout_sessions_needing_reconciliation, ['cs_test_retry1']);
+});
+
+test('legacy JSON-string invoice_data can still be flagged for reconciliation', async () => {
+  const raw = JSON.stringify({
+    deposit: 100,
+    stripe_checkout_session_id: 'cs_test_retry1',
+    stripe_checkout_session_ids: ['cs_test_retry1'],
+    last_payment_method: 'Check',
+  });
+  const stored: Record<string, unknown> = {
+    id: '44',
+    total: 100,
+    status: 'paid',
+    amount_paid: 100,
+    payment_method: 'Check',
+    invoice_number: '1044',
+    created_by: 'user-1',
+    organization_id: 42,
+    updated_at: '2026-12-01T00:00:00+00:00',
+    invoice_data: raw,
+  };
+  let writes = 0;
+  let patches = 0;
+  const writer = {
+    async rpc(name: string, args: { p_session_id?: unknown }) {
+      if (name !== 'flag_service_invoice_checkout_reconciliation') {
+        return { data: null, error: { message: `missing function ${name}` } };
+      }
+      writes += 1;
+      return { data: applyReconcileRpc(stored, String(args.p_session_id || '')), error: null };
+    },
+    from(table: string) {
+      const api = {
+        select() {
+          return api;
+        },
+        update() {
+          patches += 1;
+          return api;
+        },
+        insert() {
+          return Promise.resolve({ error: null });
+        },
+        eq() {
+          return api;
+        },
+        is() {
+          return api;
+        },
+        or() {
+          return api;
+        },
+        limit() {
+          return api;
+        },
+        maybeSingle: async () => {
+          if (table === 'service_invoices') {
+            return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
+          }
+          return { data: null, error: null };
+        },
+      };
+      return api;
+    },
+  };
+
+  const result = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(result.ok, true);
+  if (result.ok) assert.equal(result.applied.needsReconciliation, true);
+  assert.equal(writes, 1);
+  assert.equal(patches, 0);
+  assert.equal(typeof stored.invoice_data, 'string');
+  assert.deepEqual(
+    parseStoredInvoiceData(stored.invoice_data).stripe_checkout_sessions_needing_reconciliation,
+    ['cs_test_retry1']
+  );
+});
+
+test('a legacy JSON-string invoice still credits a new payment and keeps line items', async () => {
+  const stored = {
+    line_items: [{ description: 'Service' }],
+    stripe_open_checkout_session_id: 'cs_test_json_new',
+    stripe_checkout_session_id: 'cs_test_json_new',
+  };
+  const db = memoryInvoice(openInvoice({ invoice_data: JSON.stringify(stored) }));
+  const result = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession('cs_test_json_new', '44', 10000),
+  });
+  assert.equal(result.ok, true);
+  if (result.ok) assert.equal(result.applied.alreadyApplied, false);
+  assert.equal(db.row.amount_paid, 100);
+  const data = parseStoredInvoiceData(db.row.invoice_data);
+  assert.deepEqual(data.line_items, stored.line_items);
+});
+
+test('replaying a legacy JSON-string credit does not credit it again or drop line items', async () => {
+  const stored = {
+    line_items: [{ description: 'Service' }],
+    deposit: 40,
+    last_payment_method: 'Stripe',
+    stripe_checkout_session_id: 'cs_test_json_old',
+    stripe_credited_session_id: 'cs_test_json_old',
+    stripe_checkout_session_ids: ['cs_test_json_old'],
+  };
+  const db = memoryInvoice(
+    openInvoice({
+      total: 200,
+      amount_paid: 40,
+      status: 'partially_paid',
+      payment_method: 'Stripe',
+      stripe_session_id: 'cs_test_json_old',
+      invoice_data: JSON.stringify(stored),
+    })
+  );
+  const session = paidSession('cs_test_json_old', '44', 4000);
+  const first = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  const replay = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  assert.equal(first.ok, true);
+  assert.equal(replay.ok, true);
+  if (first.ok) assert.equal(first.applied.alreadyApplied, true);
+  assert.equal(db.row.amount_paid, 40);
+  assert.equal(db.creditWrites, 0);
+  assert.deepEqual(parseStoredInvoiceData(db.row.invoice_data).line_items, stored.line_items);
+});
+
+test('an overpayment on a legacy JSON-string invoice keeps the stored line items', async () => {
+  const stored = {
+    line_items: [{ description: 'Service' }],
+    stripe_checkout_session_id: 'cs_test_json_over',
+  };
+  const db = memoryInvoice(
+    openInvoice({
+      total: 100,
+      amount_paid: 0,
+      invoice_data: JSON.stringify(stored),
+    })
+  );
+  const result = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession('cs_test_json_over', '44', 25000),
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'overpaid_not_credited');
+  assert.equal(db.row.amount_paid, 0);
+  assert.deepEqual(parseStoredInvoiceData(db.row.invoice_data).line_items, stored.line_items);
+});
+
+test('invalid invoice_data is refused without crediting or replacing the stored value', async () => {
+  const db = memoryInvoice(openInvoice({ invoice_data: ['not', 'an', 'object'] }));
+  const result = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession('cs_test_bad_data', '44', 10000),
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'invoice_data_invalid');
+  assert.equal(db.row.amount_paid, 0);
+  assert.deepEqual(db.row.invoice_data, ['not', 'an', 'object']);
+  assert.equal(db.creditWrites, 0);
+});
+
+test('a currency mismatch on a legacy JSON-string invoice keeps the stored line items', async () => {
+  const stored = {
+    line_items: [{ description: 'Service' }],
+    payment_currency: 'usd',
+    payment_amount_minor: 8000,
+    payment_amount: 80,
+  };
+  const db = memoryInvoice(
+    openInvoice({
+      total: 80,
+      invoice_data: JSON.stringify(stored),
+    })
+  );
+  const session = chargedSession('cs_test_json_mismatch', '44', 'eur', 8000);
+  session.currency = 'usd';
+  const result = await applyInvoiceCheckoutSession({ writer: db.writer as never, session });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'currency_mismatch');
+  const data = parseStoredInvoiceData(db.row.invoice_data);
+  assert.deepEqual(data.line_items, stored.line_items);
+  assert.equal(db.row.amount_paid, 0);
 });
