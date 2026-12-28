@@ -4,6 +4,7 @@ import {
   alreadyAppliedSession,
   buildInvoicePaymentPatch,
   checkoutLooksLikeInvoicePay,
+  checkoutSessionNeedsReconciliation,
   paymentStatusFromAmounts,
 } from './apply-invoice-payment.ts';
 
@@ -49,10 +50,12 @@ test('applying a Stripe session is idempotent and adds to prior deposit', () => 
       stripe_checkout_session_id: 'cs_live_old',
       stripe_checkout_session_ids: ['cs_live_old'],
       last_payment_at: '2026-08-20T12:00:00Z',
+      last_payment_method: 'Stripe',
     },
   };
   assert.equal(alreadyAppliedSession(inv, 'cs_live_old'), true);
   assert.equal(alreadyAppliedSession(inv, 'cs_live_new'), false);
+  assert.equal(checkoutSessionNeedsReconciliation(inv, 'cs_live_old'), false);
   const patch = buildInvoicePaymentPatch({
     invoice: inv,
     addAmount: 200,
@@ -64,6 +67,7 @@ test('applying a Stripe session is idempotent and adds to prior deposit', () => 
   assert.equal(patch.amount_paid, 250);
   assert.equal(patch.invoice_data.balanceDue, 0);
   assert.deepEqual(patch.invoice_data.stripe_checkout_session_ids, ['cs_live_old', 'cs_live_new']);
+  assert.deepEqual(patch.invoice_data.stripe_credited_session_ids, ['cs_live_old', 'cs_live_new']);
 });
 
 test('crediting a session does not mark a newer unpaid pay link as credited', () => {
@@ -76,11 +80,14 @@ test('crediting a session does not mark a newer unpaid pay link as credited', ()
       deposit: 50,
       stripe_checkout_session_id: 'cs_live_open',
       stripe_checkout_session_ids: ['cs_live_old'],
+      last_payment_method: 'Stripe',
       payment_amount: 200,
       payment_url: 'https://checkout.stripe.com/c/pay/cs_live_open',
     },
   };
   assert.equal(alreadyAppliedSession(inv, 'cs_live_open'), false);
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_old'), true);
+  assert.equal(checkoutSessionNeedsReconciliation(inv, 'cs_live_old'), false);
   const patch = buildInvoicePaymentPatch({
     invoice: inv,
     addAmount: 200,
@@ -110,6 +117,63 @@ test('a form deposit and an open pay link are not a credited Checkout session', 
   assert.equal(alreadyAppliedSession(inv, 'cs_live_deposit30'), false);
 });
 
+test('a cash payment that copied an unpaid pay-link id is not treated as credited', () => {
+  const inv = {
+    id: 4,
+    total: 120,
+    amount_paid: 120,
+    status: 'paid',
+    payment_method: 'Check',
+    invoice_data: {
+      deposit: 120,
+      stripe_checkout_session_id: 'cs_live_copied',
+      stripe_checkout_session_ids: ['cs_live_copied'],
+      last_payment_method: 'Check',
+    },
+  };
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_copied'), false);
+  assert.equal(checkoutSessionNeedsReconciliation(inv, 'cs_live_copied'), true);
+});
+
+test('an earlier credited partial stays idempotent from the credited session list', () => {
+  const inv = {
+    id: 5,
+    total: 200,
+    amount_paid: 150,
+    status: 'partially_paid',
+    stripe_session_id: 'cs_live_second',
+    invoice_data: {
+      deposit: 150,
+      stripe_checkout_session_id: 'cs_live_second',
+      stripe_checkout_session_ids: ['cs_live_first', 'cs_live_second'],
+      stripe_credited_session_ids: ['cs_live_first', 'cs_live_second'],
+      last_payment_method: 'Stripe',
+    },
+  };
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_first'), true);
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_second'), true);
+  assert.equal(checkoutSessionNeedsReconciliation(inv, 'cs_live_first'), false);
+});
+
+test('a mixed legacy list after a later Stripe payment is flagged instead of credited', () => {
+  const inv = {
+    id: 6,
+    total: 200,
+    amount_paid: 80,
+    status: 'partially_paid',
+    stripe_session_id: 'cs_live_later',
+    invoice_data: {
+      deposit: 80,
+      stripe_checkout_session_id: 'cs_live_later',
+      stripe_checkout_session_ids: ['cs_live_copied', 'cs_live_later'],
+      last_payment_method: 'Stripe',
+    },
+  };
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_later'), true);
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_copied'), false);
+  assert.equal(checkoutSessionNeedsReconciliation(inv, 'cs_live_copied'), true);
+});
+
 test('a credited legacy session stays idempotent from the credited session list', () => {
   const inv = {
     id: 3,
@@ -136,4 +200,25 @@ test('cash partial leaves remaining balance', () => {
   assert.equal(patch.amount_paid, 20);
   assert.equal(patch.invoice_data.balanceDue, 60);
   assert.equal(patch.payment_method, 'Check');
+  assert.equal(patch.invoice_data.stripe_checkout_session_ids, undefined);
+  assert.equal(patch.invoice_data.stripe_credited_session_ids, undefined);
+});
+
+test('a cash payment does not copy an unpaid open link into either session list', () => {
+  const patch = buildInvoicePaymentPatch({
+    invoice: {
+      id: 8,
+      total: 90,
+      amount_paid: 0,
+      invoice_data: {
+        stripe_checkout_session_id: 'cs_live_unpaid',
+        stripe_open_checkout_session_id: 'cs_live_unpaid',
+      },
+    },
+    addAmount: 90,
+    method: 'Check',
+  });
+  assert.equal(patch.invoice_data.stripe_checkout_session_ids, undefined);
+  assert.equal(patch.invoice_data.stripe_credited_session_ids, undefined);
+  assert.equal(alreadyAppliedSession({ id: 8, amount_paid: 90, invoice_data: patch.invoice_data }, 'cs_live_unpaid'), false);
 });

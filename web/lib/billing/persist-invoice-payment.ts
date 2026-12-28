@@ -7,8 +7,11 @@ import {
   alreadyAppliedSession,
   buildInvoicePaymentPatch,
   checkoutLooksLikeInvoicePay,
+  checkoutSessionNeedsReconciliation,
+  flagLegacySessionForReconciliation,
   invoiceSessionClaimFilter,
   money2,
+  sessionAlreadyFlaggedForReconciliation,
   type InvoicePaymentPatch,
   type InvoicePaymentRow,
 } from './apply-invoice-payment.ts';
@@ -23,6 +26,7 @@ export type AppliedInvoicePayment = {
   status: string;
   amountPaid: number;
   alreadyApplied: boolean;
+  needsReconciliation?: boolean;
 };
 
 function meta(session: StripeObject): Record<string, string> {
@@ -117,6 +121,9 @@ export async function applyInvoiceCheckoutSession(input: {
       },
     };
   }
+  if (sessionId && checkoutSessionNeedsReconciliation(row, sessionId)) {
+    return flagAmbiguousLegacySession(input.writer, row, invoiceId, sessionId);
+  }
 
   const patch = buildInvoicePaymentPatch({
     invoice: row,
@@ -149,6 +156,45 @@ export async function applyInvoiceCheckoutSession(input: {
       status: patch.status,
       amountPaid: patch.amount_paid,
       alreadyApplied: false,
+    },
+  };
+}
+
+/**
+ * A mixed legacy list id is not credited and not skipped. The amount stays
+ * unchanged, the session is recorded for a person to check in Stripe, and a
+ * replay does not notify again.
+ */
+async function flagAmbiguousLegacySession(
+  writer: SupabaseClient,
+  row: InvoicePaymentRow,
+  invoiceId: string,
+  sessionId: string
+): Promise<InvoiceCheckoutApplyResult> {
+  const alreadyFlagged = sessionAlreadyFlaggedForReconciliation(row, sessionId);
+  if (!alreadyFlagged) {
+    const invoice_data = flagLegacySessionForReconciliation(row.invoice_data, sessionId);
+    const { error } = await writer
+      .from('service_invoices')
+      .update({ invoice_data, updated_at: new Date().toISOString() })
+      .eq('id', invoiceId)
+      .select('id')
+      .maybeSingle();
+    if (error) return { ok: false, reason: error.message || 'update_failed', retry: true };
+    console.warn('[billing/invoice-payment] legacy checkout session needs reconciliation', {
+      invoiceId,
+      sessionId,
+    });
+    await notifyShopOfReconciliation(writer, row);
+  }
+  return {
+    ok: true,
+    applied: {
+      invoiceId,
+      status: String(row.status || 'sent'),
+      amountPaid: money2(Number(row.amount_paid) || 0),
+      alreadyApplied: true,
+      needsReconciliation: true,
     },
   };
 }
@@ -195,6 +241,53 @@ async function claimInvoicePayment(
     break;
   }
   return { ok: false, reason: lastErr?.message || 'update_failed' };
+}
+
+async function notifyShopOfReconciliation(
+  writer: SupabaseClient,
+  inv: InvoicePaymentRow
+): Promise<void> {
+  const ids = new Set<string>();
+  if (inv.created_by) ids.add(String(inv.created_by));
+  if (inv.organization_id != null) {
+    try {
+      const { data: profiles } = await writer
+        .from('user_profiles')
+        .select('id, role, organization_id, active_organization_id')
+        .or(`organization_id.eq.${inv.organization_id},active_organization_id.eq.${inv.organization_id}`)
+        .limit(30);
+      for (const p of profiles || []) {
+        const role = String(p.role || '').toLowerCase();
+        if (['admin', 'company_admin', 'billing_manager', 'service_manager'].includes(role)) {
+          ids.add(String(p.id));
+        }
+      }
+    } catch (e) {
+      console.warn('invoice pay reconcile notify roster', e);
+    }
+  }
+  const num = inv.invoice_number || `#${inv.id}`;
+  const message = `Check Stripe: a payment on invoice ${num} may already be recorded. It was not credited automatically.`;
+  const link = `/invoices/new?id=${inv.id}`;
+  for (const userId of ids) {
+    try {
+      const row: Record<string, unknown> = {
+        user_id: userId,
+        type: 'invoice_paid',
+        message,
+        is_read: false,
+        link,
+      };
+      let { error } = await writer.from('notifications').insert(row);
+      if (error && /column|schema/i.test(error.message || '')) {
+        delete row.link;
+        ({ error } = await writer.from('notifications').insert(row));
+      }
+      if (error) console.warn('invoice pay reconcile notify', error.message);
+    } catch (e) {
+      console.warn('invoice pay reconcile notify', e);
+    }
+  }
 }
 
 export async function notifyShopOfPayment(

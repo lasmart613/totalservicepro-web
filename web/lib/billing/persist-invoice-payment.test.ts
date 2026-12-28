@@ -393,3 +393,102 @@ test('a retry after a successful invoice write credits the session only once', a
   assert.equal(writes, 1);
   assert.equal(notes, 1);
 });
+
+test('an ambiguous legacy session is flagged once and a failed flag write is retryable', async () => {
+  let stored: Record<string, unknown> = {
+    id: '44',
+    total: 100,
+    status: 'paid',
+    amount_paid: 100,
+    payment_method: 'Check',
+    invoice_number: '1044',
+    customer_name: 'Clinic',
+    created_by: 'user-1',
+    organization_id: 42,
+    invoice_data: {
+      deposit: 100,
+      stripe_checkout_session_id: 'cs_test_retry1',
+      stripe_checkout_session_ids: ['cs_test_retry1'],
+      last_payment_method: 'Check',
+    },
+  };
+  let writes = 0;
+  let notes = 0;
+  let failWrite = true;
+  const writer = {
+    from(table: string) {
+      let op: 'select' | 'update' | 'insert' = 'select';
+      let payload: Record<string, unknown> | null = null;
+      const api = {
+        select() {
+          return api;
+        },
+        update(next: Record<string, unknown>) {
+          op = 'update';
+          payload = next;
+          return api;
+        },
+        insert() {
+          if (table === 'notifications') notes += 1;
+          return Promise.resolve({ error: null });
+        },
+        eq() {
+          return api;
+        },
+        or() {
+          return api;
+        },
+        limit() {
+          return api;
+        },
+        maybeSingle: async () => {
+          if (table === 'service_invoices' && op === 'select') {
+            return { data: { ...stored, invoice_data: stored.invoice_data }, error: null };
+          }
+          if (table === 'service_invoices' && op === 'update') {
+            if (failWrite) return { data: null, error: { message: 'flag write failed' } };
+            writes += 1;
+            stored = { ...stored, ...payload };
+            return { data: { id: '44' }, error: null };
+          }
+          return { data: null, error: null };
+        },
+      };
+      return api;
+    },
+  };
+
+  const failed = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(failed.ok, false);
+  if (!failed.ok) {
+    assert.equal(failed.retry, true);
+    assert.equal(invoiceCheckoutWebhookDecision(failed).action, 'retry');
+  }
+  assert.equal(writes, 0);
+  assert.equal(notes, 0);
+  assert.equal(Number(stored.amount_paid), 100);
+
+  failWrite = false;
+  const first = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  const second = await applyInvoiceCheckoutSession({
+    writer: writer as never,
+    session: paidInvoiceSession,
+  });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  if (first.ok) {
+    assert.equal(first.applied.alreadyApplied, true);
+    assert.equal(first.applied.needsReconciliation, true);
+    assert.equal(first.applied.amountPaid, 100);
+  }
+  if (second.ok) assert.equal(second.applied.needsReconciliation, true);
+  assert.equal(writes, 1);
+  assert.equal(notes, 1);
+  assert.equal(Number(stored.amount_paid), 100);
+});
