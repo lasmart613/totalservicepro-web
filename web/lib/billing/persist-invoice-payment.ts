@@ -25,6 +25,30 @@ export type AppliedInvoicePayment = {
   alreadyApplied: boolean;
 };
 
+/**
+ * Live `notifications_type_check` allowlist. `invoice_paid` is not in this list,
+ * so shop payment notices use `general` and keep the invoice link.
+ */
+export const LIVE_NOTIFICATION_TYPES = [
+  'thread_reply',
+  'post_reply',
+  'answer_accepted',
+  'mention',
+  'reaction',
+  'ticket_assigned',
+  'ticket_updated',
+  'ticket_scheduled',
+  'listing_offer',
+  'offer_accepted',
+  'offer_declined',
+  'bid_accepted',
+  'bid_declined',
+  'general',
+  'system',
+] as const;
+
+export const INVOICE_PAYMENT_NOTIFICATION_TYPE = 'general' as const;
+
 function meta(session: StripeObject): Record<string, string> {
   const m = session.metadata;
   if (!m || typeof m !== 'object') return {};
@@ -238,7 +262,7 @@ export async function notifyShopOfPayment(
     try {
       let row: Record<string, unknown> = {
         user_id: userId,
-        type: 'invoice_paid',
+        type: INVOICE_PAYMENT_NOTIFICATION_TYPE,
         message,
         is_read: false,
         link,
