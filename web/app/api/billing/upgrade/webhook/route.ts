@@ -21,6 +21,7 @@ import {
 import {
   applyInvoiceCheckoutSession,
   invoiceCheckoutWebhookDecision,
+  invoiceCheckoutWebhookResult,
 } from '@/lib/billing/persist-invoice-payment';
 import { applyPartCheckoutSession } from '@/lib/billing/apply-part-order';
 import { webhookCheckoutAction } from '@/lib/billing/stripe-connect';
@@ -130,7 +131,22 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: invoicePay.reason }, { status: 500 });
       }
       if (invoiceDecision.action === 'ignore' && !invoicePay.ok) {
+        const invoiceFailure = invoiceCheckoutWebhookResult(invoicePay.reason);
+        if (invoiceFailure?.body.review) {
+          console.error('[billing/upgrade/webhook] invoice checkout recorded for review', {
+            sessionId,
+            reason: invoicePay.reason,
+          });
+          return NextResponse.json(invoiceFailure.body, { status: 200 });
+        }
+        console.warn('[billing/upgrade/webhook] invoice checkout acknowledged without a retry', {
+          sessionId,
+          reason: invoicePay.reason,
+        });
         return NextResponse.json({ ok: true, ignored: invoicePay.reason, kind: 'invoice' });
+      }
+      if (invoiceDecision.action !== 'not_invoice') {
+        return NextResponse.json({ ok: true, ignored: invoicePay.ok ? 'invoice' : invoicePay.reason, kind: 'invoice' });
       }
       const result = await applyPaidCheckoutSession({
         writer,
