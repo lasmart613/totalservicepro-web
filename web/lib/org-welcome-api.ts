@@ -7,8 +7,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { postResendEmail } from '@/lib/mail/outgoing-mail';
 import { requireGodCaller, type GodCaller } from '@/lib/god-auth';
+import { emailsMatch, exactEmailImatch, normalizeLookupEmail } from '@/lib/email-match';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { PRODUCTION_SITE_ORIGIN } from '@/lib/site-origin';
+import { findAuthUserByEmail } from '@/lib/team-profile';
 import {
   ORG_WELCOME_OWNER_ROLES,
   buildOrgWelcomeEmail,
@@ -29,10 +31,27 @@ import {
   type OrgWelcomeBucket,
 } from '@/lib/org-welcome';
 
+type AuthUserLike = {
+  id?: string | null;
+  email?: string | null;
+};
+
+type AuthAdminLike = {
+  getUserById?: (id: string) => Promise<{
+    data?: { user?: AuthUserLike | null } | null;
+    error?: { message?: string; status?: number } | null;
+  }>;
+  getUserByEmail?: (email: string) => Promise<{
+    data?: { user?: AuthUserLike | null } | null;
+    error?: { message?: string; status?: number } | null;
+  }>;
+};
+
 type AdminLike = {
   // Service-role and test fakes share this minimal PostgREST surface.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   from: (table: string) => any;
+  auth?: { admin?: AuthAdminLike };
 };
 
 export type OrgWelcomeTrigger =
@@ -109,11 +128,15 @@ function recordedWelcomeRecipient(value: unknown): string {
   return email;
 }
 
-async function currentMemberIds(admin: AdminLike, organizationId: string | number): Promise<Set<string>> {
-  const { data } = await admin
+async function currentMemberIds(
+  admin: AdminLike,
+  organizationId: string | number
+): Promise<Set<string> | null> {
+  const { data, error } = await admin
     .from('organization_memberships')
     .select('user_id')
     .eq('organization_id', organizationId);
+  if (error) return null;
   const ids = new Set<string>();
   for (const row of data || []) {
     if (row?.user_id) ids.add(String(row.user_id));
@@ -121,22 +144,96 @@ async function currentMemberIds(admin: AdminLike, organizationId: string | numbe
   return ids;
 }
 
-async function profilesForEmail(admin: AdminLike, email: string): Promise<Array<{ id: string; email: string }>> {
-  const { data } = await admin.from('user_profiles').select('id, email');
+async function loadOrgCreatedBy(
+  admin: AdminLike,
+  organizationId: string | number
+): Promise<{ ok: true; createdBy: string | null } | { ok: false }> {
+  const { data, error } = await admin
+    .from('organizations')
+    .select('created_by')
+    .eq('id', organizationId)
+    .maybeSingle();
+  if (error) return { ok: false };
+  const createdBy = data?.created_by != null && String(data.created_by).trim() ? String(data.created_by) : null;
+  return { ok: true, createdBy };
+}
+
+async function profilesForEmail(
+  admin: AdminLike,
+  email: string
+): Promise<Array<{ id: string; email: string }> | null> {
   const want = recordedWelcomeRecipient(email);
+  if (!want) return [];
+  const { data, error } = await admin
+    .from('user_profiles')
+    .select('id, email')
+    .filter('email', 'imatch', exactEmailImatch(want));
+  if (error) return null;
   const hits: Array<{ id: string; email: string }> = [];
   for (const row of data || []) {
-    if (recordedWelcomeRecipient(row?.email) === want && row?.id) {
-      hits.push({ id: String(row.id), email: want });
-    }
+    if (!emailsMatch(row?.email, want)) continue;
+    if (!row?.id) return null;
+    hits.push({ id: String(row.id), email: want });
   }
   return hits;
+}
+
+function authLookupNotFound(error: { message?: string; status?: number } | null | undefined): boolean {
+  if (!error) return false;
+  if (Number(error.status) === 404) return true;
+  return /user not found|not found/i.test(String(error.message || ''));
+}
+
+async function authUserById(
+  admin: AdminLike,
+  userId: string
+): Promise<{ ok: true; user: AuthUserLike | null } | { ok: false }> {
+  const getter = admin.auth?.admin?.getUserById;
+  if (typeof getter !== 'function') return { ok: false };
+  try {
+    const result = await getter.call(admin.auth?.admin, userId);
+    if (!result) return { ok: false };
+    if (result.error) {
+      return authLookupNotFound(result.error) ? { ok: true, user: null } : { ok: false };
+    }
+    return { ok: true, user: result.data?.user ?? null };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function authUserByEmail(
+  admin: AdminLike,
+  email: string
+): Promise<{ ok: true; user: AuthUserLike | null } | { ok: false }> {
+  const getter = admin.auth?.admin?.getUserByEmail;
+  if (typeof getter === 'function') {
+    try {
+      const result = await getter.call(admin.auth?.admin, email);
+      if (!result || result.error) {
+        if (result?.error && authLookupNotFound(result.error)) return { ok: true, user: null };
+        return { ok: false };
+      }
+      const user = result.data?.user ?? null;
+      if (!user) return { ok: true, user: null };
+      if (!emailsMatch(user.email, email) || !String(user.id || '').trim()) return { ok: false };
+      return { ok: true, user };
+    } catch {
+      return { ok: false };
+    }
+  }
+  const lookup = await findAuthUserByEmail(admin, email);
+  if (lookup.status === 'found') return { ok: true, user: lookup.user };
+  if (lookup.status === 'not_found') return { ok: true, user: null };
+  return { ok: false };
 }
 
 /**
  * A welcome recipient is eligible when it is a current member's address, or a
  * shared business inbox that is not tied to a former member. A former member's
- * address is never eligible, including when it is stored as the organization email.
+ * address is never eligible, including when it is stored as the organization
+ * email. Auth login emails count even when the account has no user_profiles row.
+ * Any lookup error fails closed.
  */
 async function welcomeRecipientEligible(
   admin: AdminLike,
@@ -146,9 +243,40 @@ async function welcomeRecipientEligible(
   const recipient = recordedWelcomeRecipient(email);
   if (!recipient) return false;
   const members = await currentMemberIds(admin, organizationId);
+  if (!members) return false;
+  const org = await loadOrgCreatedBy(admin, organizationId);
+  if (!org.ok) return false;
   const profiles = await profilesForEmail(admin, recipient);
-  if (profiles.length === 0) return true;
-  return profiles.some((profile) => members.has(profile.id));
+  if (!profiles) return false;
+
+  const tiedIds = new Set(profiles.map((profile) => profile.id));
+  const associatedIds = new Set<string>(members);
+  if (org.createdBy) associatedIds.add(org.createdBy);
+  for (const profile of profiles) associatedIds.add(profile.id);
+
+  for (const userId of associatedIds) {
+    const authUser = await authUserById(admin, userId);
+    if (!authUser.ok) return false;
+    if (authUser.user && emailsMatch(authUser.user.email, recipient)) {
+      const id = String(authUser.user.id || userId).trim();
+      if (!id) return false;
+      tiedIds.add(id);
+    }
+  }
+
+  const authByEmail = await authUserByEmail(admin, recipient);
+  if (!authByEmail.ok) return false;
+  if (authByEmail.user) {
+    const id = String(authByEmail.user.id || '').trim();
+    if (!id) return false;
+    tiedIds.add(id);
+  }
+
+  if (tiedIds.size === 0) return true;
+  for (const id of tiedIds) {
+    if (members.has(id)) return true;
+  }
+  return false;
 }
 
 async function loadFounderEmail(
@@ -158,9 +286,15 @@ async function loadFounderEmail(
 ): Promise<string> {
   if (!createdBy) return '';
   const members = await currentMemberIds(admin, organizationId);
-  if (!members.has(String(createdBy))) return '';
-  const { data } = await admin.from('user_profiles').select('email').eq('id', createdBy).maybeSingle();
-  const email = recordedWelcomeRecipient(data?.email);
+  if (!members || !members.has(String(createdBy))) return '';
+  const { data, error } = await admin.from('user_profiles').select('email').eq('id', createdBy).maybeSingle();
+  if (error) return '';
+  let email = recordedWelcomeRecipient(data?.email);
+  if (!email) {
+    const authUser = await authUserById(admin, String(createdBy));
+    if (!authUser.ok) return '';
+    email = recordedWelcomeRecipient(normalizeLookupEmail(authUser.user?.email));
+  }
   if (!email) return '';
   return (await welcomeRecipientEligible(admin, organizationId, email)) ? email : '';
 }
