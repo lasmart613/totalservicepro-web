@@ -91,7 +91,30 @@ export const INVOICE_STRIPE_SESSION_COLUMN = 'stripe_session_id';
 export function invoiceSessionClaimFilter(sessionId: string): string | null {
   const id = String(sessionId || '').trim();
   if (!STRIPE_SESSION_ID_SAFE.test(id)) return null;
-  return `${INVOICE_STRIPE_SESSION_COLUMN}.is.null,${INVOICE_STRIPE_SESSION_COLUMN}.neq.${id}`;
+  return `${INVOICE_STRIPE_SESSION_COLUMN}.is.null,${INVOICE_STRIPE_SESSION_COLUMN}.eq.${id}`;
+}
+
+/**
+ * Crediting UPDATE filter. Rows affected means this delivery claimed the
+ * invoice. A later delivery of the same session does not match, so it cannot
+ * add the amount again. Same-session success is a follow-up read, not a
+ * second write. Pair with invoiceSessionClaimFilter.
+ */
+export function invoiceSessionCreditFilter(sessionId: string): string | null {
+  if (!invoiceSessionClaimFilter(sessionId)) return null;
+  return `${INVOICE_STRIPE_SESSION_COLUMN}.is.null`;
+}
+
+/** Compare-and-swap filter for a later payment on a not-yet-paid invoice. */
+export function invoiceSessionEqualsFilter(sessionId: string): string | null {
+  const id = String(sessionId || '').trim();
+  if (!invoiceSessionClaimFilter(id)) return null;
+  return `${INVOICE_STRIPE_SESSION_COLUMN}.eq.${id}`;
+}
+
+function textId(value: unknown): string {
+  if (value == null) return '';
+  return String(value).trim();
 }
 
 function creditedSessionIds(data: Record<string, unknown>): string[] {
@@ -212,6 +235,32 @@ export function flagLegacySessionForReconciliation(
   if (id && !flagged.includes(id)) flagged.push(id);
   if (flagged.length) data[SESSION_RECONCILE_KEY] = flagged;
   return data;
+}
+
+
+/**
+ * The Checkout session belongs to one invoice. metadata.invoice_id and
+ * client_reference_id must agree when both are set. Either one is enough.
+ */
+export function checkoutBelongsToInvoice(session: {
+  metadata?: Record<string, string | undefined> | null;
+  client_reference_id?: unknown;
+}): { ok: true; invoiceId: string } | { ok: false; reason: 'missing_invoice_id' | 'invoice_mismatch' } {
+  const meta = session.metadata || {};
+  const fromMeta = textId(meta.invoice_id);
+  const fromRef = textId(session.client_reference_id);
+  if (fromMeta && fromRef && fromMeta !== fromRef) return { ok: false, reason: 'invoice_mismatch' };
+  const invoiceId = fromMeta || fromRef;
+  if (!invoiceId) return { ok: false, reason: 'missing_invoice_id' };
+  return { ok: true, invoiceId };
+}
+
+/** Status paid, or amount_paid already covers the total. */
+export function invoiceFullyPaid(inv: InvoicePaymentRow): boolean {
+  if (String(inv.status || '').trim().toLowerCase() === 'paid') return true;
+  const total = money2(Number(inv.total) || 0);
+  if (total <= 0) return false;
+  return existingPaidAmount(inv) + 0.004 >= total;
 }
 
 export function checkoutLooksLikeInvoicePay(session: {
