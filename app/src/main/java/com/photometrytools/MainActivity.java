@@ -633,7 +633,7 @@ public class MainActivity extends AppCompatActivity {
         // Without these, window.open returns null and the page reports a blocked pop-up.
         settings.setSupportMultipleWindows(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
-        settings.setUserAgentString(settings.getUserAgentString() + " TSPAndroid/0.5.5-beta");
+        settings.setUserAgentString(settings.getUserAgentString() + " TSPAndroid/0.5.6-beta");
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
         CookieManager cookies = CookieManager.getInstance();

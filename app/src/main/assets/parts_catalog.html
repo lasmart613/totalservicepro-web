@@ -25,6 +25,8 @@
     </script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="tablet.css">
+
     <title>Parts Catalog</title>
     <script src="supabase.js"></script>
     <script src="tsp-parity.js"></script>
@@ -1041,7 +1043,8 @@
         const imgEl = document.getElementById('newPartImage');
         const imgFile = imgEl && imgEl.files && imgEl.files[0];
         if (imgFile && uid) {
-            if (imgFile.size > 5 * 1024 * 1024) { errEl.textContent = 'Photo must be 5 MB or smaller.'; return; }
+            const inspected = await tspInspectImage(imgFile, 5 * 1024 * 1024);
+            if (!inspected.ok) { errEl.textContent = inspected.error; return; }
             const { data: { session } } = await supabaseClient.auth.getSession();
             const token = session && session.access_token;
             if (!token) { errEl.textContent = 'Sign in required'; return; }

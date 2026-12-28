@@ -229,9 +229,11 @@
         return map;
     }
 
-    async function inspectImage(file) {
+    async function inspectImage(file, maxBytes) {
+        var cap = Number(maxBytes);
+        if (!isFinite(cap) || cap <= 0) cap = 5 * 1024 * 1024;
         if (!file) return { ok: false, error: 'Choose a photo.' };
-        if (file.size > 5 * 1024 * 1024) return { ok: false, error: 'Photo must be 5 MB or smaller.' };
+        if (file.size > cap) return { ok: false, error: 'Photo must be ' + (cap / (1024 * 1024)) + ' MB or smaller.' };
         var native = null;
         try {
             if (root.Android && typeof root.Android.tspInspectImage === 'function') {
@@ -256,6 +258,17 @@
         }
         if (!contentType) return { ok: false, error: 'Use a PNG, JPEG, or WebP photo.' };
         return { ok: true, contentType: contentType, ext: ext };
+    }
+
+    async function uploadOwned(client, bucket, primary, legacy, file, contentType) {
+        var opts = { upsert: true, contentType: contentType || undefined };
+        var first = await client.storage.from(bucket).upload(primary, file, opts);
+        if (!first.error) return { path: primary, error: null };
+        if (legacy && legacy !== primary) {
+            var second = await client.storage.from(bucket).upload(legacy, file, opts);
+            if (!second.error) return { path: legacy, error: null };
+        }
+        return { path: primary, error: first.error };
     }
 
     async function detectSrTemplates(client) {
@@ -289,6 +302,7 @@
             listingStoredUrl: listingStoredUrl,
             signStorageUrls: signStorageUrls,
             inspectImage: inspectImage,
+            uploadOwned: uploadOwned,
             detectSrTemplates: detectSrTemplates,
             missingColumn: missingColumn
         };
@@ -309,6 +323,7 @@
     root.tspListingStoredUrl = exported.listingStoredUrl;
     root.tspSignStorageUrls = exported.signStorageUrls;
     root.tspInspectImage = exported.inspectImage;
+    root.tspUploadOwned = exported.uploadOwned;
     root.tspDetectSrTemplates = exported.detectSrTemplates;
     root.tspMissingColumn = exported.missingColumn;
     root.TSP_ORG_LIST = exported.ORG_LIST;
