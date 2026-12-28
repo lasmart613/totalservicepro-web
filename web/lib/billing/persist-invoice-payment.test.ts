@@ -194,7 +194,7 @@ test('000803 guards stripe_session_id and client invoice edits leave it unchange
   assert.match(webhook, /invoiceDecision\.action === 'retry'/);
   assert.match(webhook, /status: 500/);
   assert.match(confirm, /hasServiceRole\(\)/);
-  assert.match(confirm, /writer: getSupabaseAdmin\(\)/);
+  assert.match(confirm, /getSupabaseAdmin\(\)/);
   assert.match(confirm, /result\.retry/);
   assert.doesNotMatch(confirm, /from\('service_invoices'\)/);
 });

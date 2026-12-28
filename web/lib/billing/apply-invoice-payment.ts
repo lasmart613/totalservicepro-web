@@ -88,36 +88,23 @@ function creditedSessionIds(data: Record<string, unknown>): string[] {
   return ids.map(String).map((id) => id.trim()).filter(Boolean);
 }
 
-function remainingBalance(inv: InvoicePaymentRow): number {
-  const total = money2(Number(inv.total) || 0);
-  return money2(Math.max(0, total - existingPaidAmount(inv)));
-}
+export const OPEN_CHECKOUT_SESSION_KEY = 'stripe_open_checkout_session_id';
+export const CREDITED_CHECKOUT_SESSION_KEY = 'stripe_credited_session_id';
 
 /**
  * True only when this Checkout session was already credited.
- * send-invoice stores the open pay-link id in stripe_checkout_session_id
- * before payment. That id is not proof of payment.
- * Credited sessions are the claim column and stripe_checkout_session_ids.
+ * send-invoice stores the open pay-link id before payment. That open id is
+ * not proof of payment. Credited sessions are the claim column, the credited
+ * session marker, and stripe_checkout_session_ids, which every payment apply
+ * has written since 8c2e160d.
  */
 export function alreadyAppliedSession(inv: InvoicePaymentRow, sessionId: string): boolean {
   const id = String(sessionId || '').trim();
   if (!id) return false;
   if (String(inv.stripe_session_id || '').trim() === id) return true;
   const data = parseInvoiceData(inv.invoice_data);
-  const credited = creditedSessionIds(data);
-  if (credited.includes(id)) return true;
-  if (credited.length > 0) return false;
-  if (String(inv.stripe_session_id || '').trim()) return false;
-  if (existingPaidAmount(inv) <= 0) return false;
-  if (String(data.stripe_checkout_session_id || '').trim() !== id) return false;
-  // Legacy credited row with no session list. A later unpaid link for the
-  // remaining balance stores that new session id and payment_amount.
-  const linkAmount = Number(data.payment_amount);
-  if (Number.isFinite(linkAmount) && Math.abs(money2(linkAmount) - remainingBalance(inv)) < 0.001) {
-    const status = String(inv.status || '').trim().toLowerCase();
-    if (status !== 'paid' && remainingBalance(inv) > 0) return false;
-  }
-  return true;
+  if (String(data[CREDITED_CHECKOUT_SESSION_KEY] || '').trim() === id) return true;
+  return creditedSessionIds(data).includes(id);
 }
 
 export function checkoutLooksLikeInvoicePay(session: {
@@ -162,7 +149,11 @@ export function buildInvoicePaymentPatch(input: {
     ids.push(priorSession);
   }
   if (sessionId && !ids.includes(sessionId)) ids.push(sessionId);
-  if (sessionId) data.stripe_checkout_session_id = sessionId;
+  if (sessionId) {
+    data.stripe_checkout_session_id = sessionId;
+    data[CREDITED_CHECKOUT_SESSION_KEY] = sessionId;
+    delete data[OPEN_CHECKOUT_SESSION_KEY];
+  }
   if (ids.length) data.stripe_checkout_session_ids = ids;
   data.deposit = amount_paid;
   data.balanceDue = money2(Math.max(0, total - amount_paid));

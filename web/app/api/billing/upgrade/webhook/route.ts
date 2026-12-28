@@ -51,7 +51,16 @@ export const dynamic = 'force-dynamic';
  * - invoice.payment_failed
  * - account.updated (Connect endpoint, STRIPE_CONNECT_WEBHOOK_SECRET)
  */
+type UpgradeWebhookDeps = {
+  writer?: ReturnType<typeof getSupabaseAdmin>;
+  retrieveSession?: typeof retrieveCheckoutSession;
+};
+
 export async function POST(req: NextRequest) {
+  return runUpgradeWebhook(req);
+}
+
+export async function runUpgradeWebhook(req: NextRequest, deps: UpgradeWebhookDeps = {}) {
   const secrets = stripeWebhookSecrets();
   if (secrets.length === 0) {
     return NextResponse.json(
@@ -59,7 +68,7 @@ export async function POST(req: NextRequest) {
       { status: 503 }
     );
   }
-  if (!hasServiceRole()) {
+  if (!deps.writer && !hasServiceRole()) {
     return NextResponse.json(
       { error: 'Service role is required to apply a webhook upgrade.' },
       { status: 503 }
@@ -79,7 +88,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
   }
 
-  const writer = getSupabaseAdmin();
+  const writer = deps.writer ?? getSupabaseAdmin();
+  const retrieveSession = deps.retrieveSession ?? retrieveCheckoutSession;
 
   try {
     if (event.type === 'account.updated') {
@@ -91,7 +101,7 @@ export async function POST(req: NextRequest) {
       const obj = stripeWebhookObject(event);
       const sessionId = obj && typeof obj.id === 'string' ? obj.id : '';
       if (!sessionId) return NextResponse.json({ ok: true, ignored: 'missing_session_id' });
-      const session = await retrieveCheckoutSession(sessionId);
+      const session = await retrieveSession(sessionId);
       const action = webhookCheckoutAction(session);
       if (action === 'part') {
         const part = await applyPartCheckoutSession({ writer, session });

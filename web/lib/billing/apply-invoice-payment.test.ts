@@ -91,13 +91,37 @@ test('crediting a session does not mark a newer unpaid pay link as credited', ()
   assert.deepEqual(patch.invoice_data.stripe_checkout_session_ids, ['cs_live_old', 'cs_live_open']);
 });
 
-test('a legacy credited session without a session list stays idempotent', () => {
+test('a form deposit and an open pay link are not a credited Checkout session', () => {
+  const inv = {
+    id: 3,
+    total: 100,
+    amount_paid: 20,
+    status: 'partially_paid',
+    invoice_data: {
+      deposit: 20,
+      dueNow: 50,
+      deferred: 50,
+      stripe_checkout_session_id: 'cs_live_deposit30',
+      stripe_open_checkout_session_id: 'cs_live_deposit30',
+      payment_amount: 30,
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_live_deposit30',
+    },
+  };
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_deposit30'), false);
+});
+
+test('a credited legacy session stays idempotent from the credited session list', () => {
   const inv = {
     id: 3,
     total: 80,
-    amount_paid: 80,
-    status: 'paid',
-    invoice_data: { deposit: 80, stripe_checkout_session_id: 'cs_live_legacy' },
+    amount_paid: 40,
+    status: 'partially_paid',
+    invoice_data: {
+      deposit: 40,
+      stripe_checkout_session_id: 'cs_live_legacy',
+      stripe_checkout_session_ids: ['cs_live_legacy'],
+      stripe_credited_session_id: 'cs_live_legacy',
+    },
   };
   assert.equal(alreadyAppliedSession(inv, 'cs_live_legacy'), true);
 });
