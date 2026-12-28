@@ -5,18 +5,43 @@
  * the Checkout session.
  */
 
-import { parseJsonField } from './save-helpers.ts';
 import { sealClientInvoicePaymentKeys } from './invoice-payment-fields.ts';
 
 type InvoiceDataClient = {
   from: (table: string) => any;
 };
 
+/**
+ * Object invoice_data, or a JSON string that encodes an object.
+ * Arrays, numbers, booleans, and strings that are not object JSON return null.
+ */
+export function decodeStoredInvoiceDataObject(existing: unknown): Record<string, unknown> | null {
+  if (existing == null || existing === '') return {};
+  if (typeof existing === 'object' && !Array.isArray(existing)) {
+    return existing as Record<string, unknown>;
+  }
+  if (typeof existing === 'string') {
+    try {
+      const parsed = JSON.parse(existing);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function mergeFormInvoiceData(
   existing: unknown,
   formFields: Record<string, unknown>
 ): Record<string, unknown> {
-  return sealClientInvoicePaymentKeys(existing, { ...parseJsonField(existing), ...formFields });
+  const stored = decodeStoredInvoiceDataObject(existing);
+  if (stored == null) {
+    throw new Error('invoice_data cannot be changed by the client');
+  }
+  return sealClientInvoicePaymentKeys(existing, { ...stored, ...formFields });
 }
 
 export async function loadStoredInvoiceData(
@@ -72,5 +97,8 @@ export async function invoiceDataForSave(
     return mergeFormInvoiceData(undefined, formFields);
   }
   const stored = await loadStoredInvoiceData(client, existingId);
+  if (stored === undefined) {
+    return mergeFormInvoiceData(undefined, formFields);
+  }
   return mergeFormInvoiceData(stored, formFields);
 }
