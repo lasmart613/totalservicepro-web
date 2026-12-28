@@ -69,8 +69,14 @@ test('parts manage API authorizes owners and soft-deletes', () => {
   assert.match(src, /export async function PATCH/);
   assert.match(src, /export async function DELETE/);
   assert.match(src, /canManageMarketplaceListing/);
+  assert.match(src, /requireCurrentOrgMembershipRole/);
   assert.match(src, /buildListingRemovePayload/);
+  assert.match(src, /listingRemovalOutcome/);
+  assert.match(src, /status: 409/);
   assert.match(src, /status: 403/);
+  const del = src.slice(src.indexOf('export async function DELETE'));
+  assert.match(del, /\.select\('id'\)/);
+  assert.ok(del.indexOf('listingRemovalOutcome') < del.indexOf("status: 'removed'"));
 });
 
 test('public parts catalog hides removed listings', () => {

@@ -27,6 +27,8 @@ export function viewerSeesPartSerial(
   actor: ListingActor | null | undefined
 ): boolean {
   if (!listing || !actor?.userId) return false;
+  if (listing.organization_id == null) return isListingOwner(listing, actor.userId);
+  if (!actorBelongsToListingOrg(listing, actor)) return false;
   return isListingOwner(listing, actor.userId) || actorBelongsToListingOrg(listing, actor);
 }
 

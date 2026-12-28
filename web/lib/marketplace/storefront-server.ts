@@ -6,11 +6,19 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { loadOrgPlanRow } from '../org-plan-load.ts';
+import {
+  lookupCurrentOrgMembershipRole,
+  MEMBERSHIP_LOOKUP_ERROR,
+  type CurrentMembershipRoleResult,
+  type MembershipClient,
+} from '../org-current-membership.ts';
 import { getSupabaseAdmin, hasServiceRole } from '../supabase/admin.ts';
 import { getMarketplaceCaller, type MarketplaceCaller } from './caller.ts';
+import { lookupSupplierPrincipal } from './supplier-principal.ts';
 import {
   canBulkUploadSupplierInventory,
   canEnableSupplierStorefront,
+  canManageStorefrontSettings,
   canManageSupplierStorefront,
   clipStorefrontBio,
   isPublicStorefront,
@@ -107,9 +115,87 @@ export async function resolveStorefrontSlug(
   return isValidStorefrontSlug(fallback) ? fallback : `seller-${orgId}`;
 }
 
+export function callerWithMembershipRole(
+  caller: MarketplaceCaller,
+  organizationId: string | number,
+  role: string | null
+): MarketplaceCaller {
+  const memberships = [
+    ...(caller.memberships || []).filter((row) => String(row.organization_id) !== String(organizationId)),
+    { organization_id: organizationId, role },
+  ];
+  const membershipOrgIds = [...(caller.membershipOrgIds || [])];
+  if (!membershipOrgIds.some((id) => String(id) === String(organizationId))) {
+    membershipOrgIds.push(organizationId);
+  }
+  return { ...caller, role, memberships, membershipOrgIds };
+}
+
+export function decideStorefrontSellerAccess(input: {
+  caller: MarketplaceCaller | null;
+  membership: CurrentMembershipRoleResult | null;
+  org: SellerStorefrontFields | null;
+  bulk?: boolean;
+  settings?: boolean;
+  supplierPrincipal?: boolean;
+}):
+  | { ok: true; caller: MarketplaceCaller; role: string | null }
+  | { ok: false; status: number; error: string; upgrade?: string } {
+  if (!input.caller) return { ok: false, status: 401, error: 'Sign in required' };
+  if (input.caller.orgId == null) {
+    return { ok: false, status: 403, error: 'Your profile is not linked to an organization yet.' };
+  }
+  if (!input.membership) {
+    return { ok: false, status: 503, error: MEMBERSHIP_LOOKUP_ERROR };
+  }
+  if (!input.membership.ok) {
+    return { ok: false, status: input.membership.status, error: input.membership.error };
+  }
+  if (!input.membership.member) {
+    return { ok: false, status: 403, error: 'You are not a current member of this organization.' };
+  }
+  if (!input.org) return { ok: false, status: 404, error: 'Organization not found' };
+  const caller = callerWithMembershipRole(input.caller, input.caller.orgId, input.membership.role);
+  if (input.settings) {
+    if (!canManageStorefrontSettings(caller.role, !!input.supplierPrincipal)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Only current owners and admins can change storefront settings.',
+      };
+    }
+  } else if (!canManageSupplierStorefront(caller, input.org.type)) {
+    return { ok: false, status: 403, error: 'Only parts-supplier team members can manage a storefront.' };
+  }
+  const eligible = input.bulk
+    ? canBulkUploadSupplierInventory(caller.role, input.org.type, input.org)
+    : canEnableSupplierStorefront(caller.role, input.org.type, input.org);
+  if (!eligible) {
+    return {
+      ok: false,
+      status: 403,
+      error: input.bulk
+        ? 'Bulk inventory upload is for Premium and Team parts suppliers.'
+        : 'Supplier storefronts are a Premium / Team option. Upgrade on /plans?role=supplier.',
+      upgrade: '/plans?role=supplier',
+    };
+  }
+  return { ok: true, caller, role: input.membership.role };
+}
+
+export async function requireCurrentOrgMembershipRole(
+  userId: string,
+  organizationId: unknown,
+  client?: MembershipClient
+): Promise<CurrentMembershipRoleResult> {
+  const admin = client ?? (hasServiceRole() ? getSupabaseAdmin() : null);
+  if (!admin) return { ok: false, status: 503, error: MEMBERSHIP_LOOKUP_ERROR };
+  return lookupCurrentOrgMembershipRole(admin, userId, organizationId);
+}
+
 export async function requireStorefrontSeller(
   req: NextRequest,
-  opts: { bulk?: boolean } = {}
+  opts: { bulk?: boolean; settings?: boolean } = {}
 ): Promise<
   | { ok: true; caller: MarketplaceCaller; org: SellerStorefrontFields; orgId: string | number }
   | { ok: false; response: NextResponse }
@@ -133,34 +219,30 @@ export async function requireStorefrontSeller(
       response: NextResponse.json({ error: 'Your profile is not linked to an organization yet.' }, { status: 403 }),
     };
   }
-  const org = await loadSellerOrg(caller.orgId);
-  if (!org) {
-    return { ok: false, response: NextResponse.json({ error: 'Organization not found' }, { status: 404 }) };
-  }
-  if (!canManageSupplierStorefront(caller, org.type)) {
-    return {
-      ok: false,
-      response: NextResponse.json({ error: 'Only parts-supplier team members can manage a storefront.' }, { status: 403 }),
-    };
-  }
-  const eligible = opts.bulk
-    ? canBulkUploadSupplierInventory(caller.role, org.type, org)
-    : canEnableSupplierStorefront(caller.role, org.type, org);
-  if (!eligible) {
+  const membership = await requireCurrentOrgMembershipRole(caller.userId, caller.orgId);
+  const org = membership.ok && membership.member ? await loadSellerOrg(caller.orgId) : null;
+  const supplierPrincipal =
+    membership.ok && membership.member
+      ? await lookupSupplierPrincipal(getSupabaseAdmin(), caller.userId, caller.orgId, true)
+      : false;
+  const decision = decideStorefrontSellerAccess({
+    caller,
+    membership,
+    org,
+    bulk: opts.bulk,
+    settings: opts.settings,
+    supplierPrincipal,
+  });
+  if (!decision.ok) {
     return {
       ok: false,
       response: NextResponse.json(
-        {
-          error: opts.bulk
-            ? 'Bulk inventory upload is for Premium and Team parts suppliers.'
-            : 'Supplier storefronts are a Premium / Team option. Upgrade on /plans?role=supplier.',
-          upgrade: '/plans?role=supplier',
-        },
-        { status: 403 }
+        { error: decision.error, ...(decision.upgrade ? { upgrade: decision.upgrade } : {}) },
+        { status: decision.status }
       ),
     };
   }
-  return { ok: true, caller, org, orgId: caller.orgId };
+  return { ok: true, caller: decision.caller, org: org as SellerStorefrontFields, orgId: caller.orgId };
 }
 
 /**

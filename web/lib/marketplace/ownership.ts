@@ -1,15 +1,23 @@
 /**
  * Who may edit / unpublish a marketplace listing.
- * Owners (seller_id / created_by) and org admins of the seller org.
+ * Current members only. Owners and admins manage every listing of their org.
+ * Other current members manage only listings they created.
+ * A listing with no organization stays with its seller or creator.
  */
 
 import { sameOrg } from '../org-membership.ts';
 import { isAdmin, isSupplier, normalizeRole, type OrgTypeLike, type RoleLike } from '../roles.ts';
+import { supplierPrincipalRoleMayManage } from './supplier-principal.ts';
 
 export type ListingOwnershipFields = {
   seller_id?: string | null;
   created_by?: string | null;
   organization_id?: string | number | null;
+};
+
+export type ListingMembership = {
+  organization_id?: string | number | null;
+  role?: RoleLike;
 };
 
 export type ListingActor = {
@@ -18,6 +26,8 @@ export type ListingActor = {
   role?: RoleLike;
   orgType?: OrgTypeLike;
   membershipOrgIds?: Array<string | number | null | undefined>;
+  memberships?: ListingMembership[];
+  supplierPrincipalOrgIds?: Array<string | number | null | undefined>;
 };
 
 /** Statuses that stay off the public marketplace (sold can still show as sold-out). */
@@ -37,8 +47,8 @@ export function isListingOwner(listing: ListingOwnershipFields | null | undefine
 }
 
 /**
- * Roles that may manage every listing for their supplier org
- * (not just rows they personally created).
+ * Roles that may manage a supplier storefront and, historically, org listings.
+ * Listing manage rights now use canManageAllOrgListings. Storefront keeps this.
  */
 export function canManageOrgListings(role?: RoleLike, orgType?: OrgTypeLike): boolean {
   const r = normalizeRole(role);
@@ -48,13 +58,38 @@ export function canManageOrgListings(role?: RoleLike, orgType?: OrgTypeLike): bo
   return false;
 }
 
-export function actorBelongsToListingOrg(
+/** Proposed default: current owners and admins manage every listing of the org. */
+export function canManageAllOrgListings(role?: RoleLike): boolean {
+  const r = normalizeRole(role);
+  return r === 'owner' || r === 'admin' || r === 'company_admin';
+}
+
+export function actorIsCurrentOrgMember(
   listing: ListingOwnershipFields | null | undefined,
   actor: ListingActor
 ): boolean {
   if (!listing || listing.organization_id == null) return false;
-  if (sameOrg(listing.organization_id, actor.orgId)) return true;
+  if ((actor.memberships || []).some((row) => sameOrg(row.organization_id, listing.organization_id))) {
+    return true;
+  }
   return (actor.membershipOrgIds || []).some((id) => sameOrg(id, listing.organization_id));
+}
+
+export function actorBelongsToListingOrg(
+  listing: ListingOwnershipFields | null | undefined,
+  actor: ListingActor
+): boolean {
+  return actorIsCurrentOrgMember(listing, actor);
+}
+
+export function actorListingOrgRole(
+  listing: ListingOwnershipFields | null | undefined,
+  actor: ListingActor
+): string {
+  if (!listing || listing.organization_id == null) return '';
+  const match = (actor.memberships || []).find((row) => sameOrg(row.organization_id, listing.organization_id));
+  if (match) return normalizeRole(match.role);
+  return '';
 }
 
 export function canManageMarketplaceListing(
@@ -62,7 +97,22 @@ export function canManageMarketplaceListing(
   actor: ListingActor
 ): boolean {
   if (!listing || !actor.userId) return false;
+  if (listing.organization_id == null) return isListingOwner(listing, actor.userId);
+  if (!actorIsCurrentOrgMember(listing, actor)) return false;
   if (isListingOwner(listing, actor.userId)) return true;
-  if (!canManageOrgListings(actor.role, actor.orgType)) return false;
-  return actorBelongsToListingOrg(listing, actor);
+  if (
+    actorIsSupplierPrincipal(listing.organization_id, actor) &&
+    supplierPrincipalRoleMayManage(actorListingOrgRole(listing, actor))
+  ) {
+    return true;
+  }
+  return canManageAllOrgListings(actorListingOrgRole(listing, actor));
+}
+
+export function actorIsSupplierPrincipal(
+  organizationId: string | number | null | undefined,
+  actor: ListingActor
+): boolean {
+  if (organizationId == null) return false;
+  return (actor.supplierPrincipalOrgIds || []).some((id) => sameOrg(id, organizationId));
 }

@@ -33,6 +33,7 @@ type StorefrontState = {
   href: string | null;
   upgrade: string;
   organizationId?: string | number | null;
+  canManageSettings?: boolean;
 };
 
 export default function SupplierStorefrontSettings() {
@@ -81,7 +82,7 @@ export default function SupplierStorefrontSettings() {
   }, []);
 
   const save = async () => {
-    if (!state?.eligible) return;
+    if (!state?.eligible || !state.canManageSettings) return;
     setSaving(true);
     try {
       const headers = await marketplaceAuthHeaders();
@@ -235,11 +236,17 @@ export default function SupplierStorefrontSettings() {
                   </span>
                 )}
               </div>
+              {!state.canManageSettings && (
+                <p className="text-sm text-[var(--text3)]">
+                  Only current owners and admins can change the storefront name, public address, or whether it is on.
+                </p>
+              )}
               <label className="flex items-start gap-3 cursor-pointer">
                 <input
                   type="checkbox"
                   className="mt-1 w-4 h-4 accent-[var(--gold)]"
                   checked={enabled}
+                  disabled={!state.canManageSettings}
                   onChange={(e) => setEnabled(e.target.checked)}
                 />
                 <span className="text-sm font-semibold leading-snug">
@@ -251,13 +258,14 @@ export default function SupplierStorefrontSettings() {
               </label>
               <div>
                 <label className="label">Display name</label>
-                <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+                <input className="input" value={name} disabled={!state.canManageSettings} onChange={(e) => setName(e.target.value)} />
               </div>
               <div>
                 <label className="label">URL slug</label>
                 <input
                   className="input"
                   value={slug}
+                  disabled={!state.canManageSettings}
                   onChange={(e) => setSlug(e.target.value.toLowerCase())}
                   placeholder="luxor-photonix"
                 />
@@ -268,6 +276,7 @@ export default function SupplierStorefrontSettings() {
                   className="input min-h-[100px]"
                   value={bio}
                   maxLength={800}
+                  disabled={!state.canManageSettings}
                   onChange={(e) => setBio(e.target.value)}
                   placeholder="What you sell, brands you stock, turnaround…"
                 />
@@ -291,7 +300,12 @@ export default function SupplierStorefrontSettings() {
                 <p className="text-xs text-[var(--text3)] mt-1">PNG, JPG, or WebP. Max 2 MB.</p>
               </div>
               <div className="flex flex-wrap gap-3">
-                <button type="button" className="btn btn-primary" disabled={saving} onClick={() => void save()}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={saving || !state.canManageSettings}
+                  onClick={() => void save()}
+                >
                   {saving ? 'Saving…' : 'Save storefront'}
                 </button>
                 {state.href && enabled && (

@@ -26,8 +26,10 @@ test('B: serial only for the owner or seller-org members', () => {
   assert.equal(viewerSeesPartSerial(row, null), false);
   assert.equal(viewerSeesPartSerial(row, { userId: 'u-other', orgId: 'org-other' }), false);
   assert.equal(viewerSeesPartSerial(row, { userId: 'u-other', orgId: 'org-other', role: 'admin' }), false);
-  assert.equal(viewerSeesPartSerial(row, { userId: 'u-seller' }), true);
-  assert.equal(viewerSeesPartSerial(row, { userId: 'u-tech', orgId: 'org-s', role: 'technician' }), true);
+  assert.equal(viewerSeesPartSerial(row, { userId: 'u-seller' }), false);
+  assert.equal(viewerSeesPartSerial(row, { userId: 'u-seller', membershipOrgIds: ['org-s'] }), true);
+  assert.equal(viewerSeesPartSerial(row, { userId: 'u-tech', orgId: 'org-s', role: 'technician' }), false);
+  assert.equal(viewerSeesPartSerial(row, { userId: 'u-tech', orgId: 'org-s', role: 'technician', membershipOrgIds: ['org-s'] }), true);
   assert.equal(viewerSeesPartSerial(row, { userId: 'u-m', orgId: 'x', membershipOrgIds: ['org-s'] }), true);
   assert.equal(viewerSeesPartSerial({ ...row, organization_id: null, seller_id: null, created_by: null }, { userId: 'u', orgId: 'org-s' }), false);
 });

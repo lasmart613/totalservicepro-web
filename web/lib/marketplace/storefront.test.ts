@@ -8,6 +8,7 @@ import {
   PAID_LISTING_PHOTO_LIMIT,
   canBulkUploadSupplierInventory,
   canEnableSupplierStorefront,
+  canManageStorefrontSettings,
   isPublicStorefront,
   isValidStorefrontSlug,
   listingPhotoLimit,
@@ -40,6 +41,17 @@ test('Premium and Team parts suppliers can enable a storefront; Free cannot', ()
   assert.equal(canEnableSupplierStorefront('parts_supplier', 'parts_supplier', {}), false);
   assert.equal(canEnableSupplierStorefront('fse', 'service_company', { is_premium: true }), false);
   assert.equal(canEnableSupplierStorefront('owner', 'laser_clinic', { plan: 'team' }), false);
+});
+
+test('storefront settings are limited to current owners and admins', () => {
+  assert.equal(canManageStorefrontSettings('owner'), true);
+  assert.equal(canManageStorefrontSettings('admin'), true);
+  assert.equal(canManageStorefrontSettings('company_admin'), true);
+  assert.equal(canManageStorefrontSettings('parts_supplier'), false);
+  assert.equal(canManageStorefrontSettings('parts_supplier', true), true);
+  assert.equal(canManageStorefrontSettings('supplier', true), true);
+  assert.equal(canManageStorefrontSettings('fse', true), false);
+  assert.equal(canManageStorefrontSettings('fse'), false);
 });
 
 test('bulk upload uses the same Premium/Team supplier gate', () => {

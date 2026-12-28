@@ -2,12 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { isOwnerish } from '@/lib/roles';
-import { isOwnerOrgType } from '@/lib/org-types';
+import { isOwnerOrgType, isSupplierOrgType } from '@/lib/org-types';
+import { canManageAllOrgListings } from '@/lib/marketplace/ownership';
 import {
   lookupCurrentOrgMembershipRole,
   MEMBERSHIP_LOOKUP_ERROR,
 } from '@/lib/org-current-membership';
-import { orgProfileRoleMayEdit } from '@/lib/org-profile-auth';
+import { omitUnchangedOrgName, orgProfileRoleMayEdit, supplierOrgNameChangeAllowed } from '@/lib/org-profile-auth';
+import { lookupSupplierPrincipal, supplierPrincipalRoleMayManage } from '@/lib/marketplace/supplier-principal';
 import { companyBrandingEnabled, normalizeHex, type CompanyThemeSource } from '@/lib/company-theme';
 import { canEditOrgCurrency, validateOrgMoneyFields } from '@/lib/org-money';
 import { parseOrgTimeZone } from '@/lib/org-timezone';
@@ -145,7 +147,7 @@ export async function runOrgProfileSave(req: NextRequest, deps: OrgProfileDeps =
 
     const { data: org } = await admin
       .from('organizations')
-      .select('id, type, name')
+      .select('id, type, name, created_by, creator_shop_org_id')
       .eq('id', linkedId)
       .maybeSingle();
 
@@ -157,7 +159,12 @@ export async function runOrgProfileSave(req: NextRequest, deps: OrgProfileDeps =
       return NextResponse.json({ error: 'You cannot edit this organization profile' }, { status: 403 });
     }
 
-    if (isOwnerish(membershipRole, org.type) || isOwnerOrgType(org.type)) {
+    const supplierPrincipal = await lookupSupplierPrincipal(admin, user.id, linkedId, true);
+    const supplierAdmin =
+      isSupplierOrgType(org.type) &&
+      (canManageAllOrgListings(membershipRole) ||
+        (supplierPrincipal && supplierPrincipalRoleMayManage(membershipRole)));
+    if (!supplierAdmin && (isOwnerish(membershipRole, org.type) || isOwnerOrgType(org.type))) {
       const t = String(org.type || '').toLowerCase();
       if (t && !isOwnerOrgType(t) && t !== 'customer') {
         return NextResponse.json({ error: 'Not a facility profile' }, { status: 403 });
@@ -171,6 +178,13 @@ export async function runOrgProfileSave(req: NextRequest, deps: OrgProfileDeps =
     }
 
     const payload = pickAllowed(body);
+    if ('name' in payload && !supplierOrgNameChangeAllowed(membershipRole, org.type, org.name, payload.name, supplierPrincipal)) {
+      return NextResponse.json(
+        { error: 'Only current owners and admins can change a supplier organization name.' },
+        { status: 403 }
+      );
+    }
+    omitUnchangedOrgName(payload, org.name);
     const moneyTouched = 'currency_code' in payload || 'number_format' in payload;
     if (moneyTouched && !canEditOrgCurrency(membershipRole)) {
       delete payload.currency_code;

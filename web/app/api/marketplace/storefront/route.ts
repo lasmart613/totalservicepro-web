@@ -3,6 +3,7 @@ import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { getMarketplaceCaller } from '@/lib/marketplace/caller';
 import {
   canEnableSupplierStorefront,
+  canManageStorefrontSettings,
   isPublicStorefront,
   isValidStorefrontSlug,
   namedPlanForCopy,
@@ -12,11 +13,15 @@ import {
   supplierGetsFeaturedPlacement,
 } from '@/lib/marketplace/storefront';
 import {
+  callerWithMembershipRole,
   loadSellerOrg,
   normalizeStorefrontWrite,
+  requireCurrentOrgMembershipRole,
   requireStorefrontSeller,
   resolveStorefrontSlug,
 } from '@/lib/marketplace/storefront-server';
+import { MEMBERSHIP_LOOKUP_ERROR } from '@/lib/org-current-membership';
+import { lookupSupplierPrincipal } from '@/lib/marketplace/supplier-principal';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,10 +50,26 @@ export async function GET(req: NextRequest) {
     if (caller.orgId == null) {
       return NextResponse.json({ error: 'Your profile is not linked to an organization yet.' }, { status: 403 });
     }
+    const membership = await requireCurrentOrgMembershipRole(caller.userId, caller.orgId);
+    if (!membership.ok) {
+      return NextResponse.json({ error: membership.error || MEMBERSHIP_LOOKUP_ERROR }, { status: membership.status });
+    }
+    if (!membership.member) {
+      return NextResponse.json({ error: 'You are not a current member of this organization.' }, { status: 403 });
+    }
+    const memberCaller = callerWithMembershipRole(caller, caller.orgId, membership.role);
     const org = await loadSellerOrg(caller.orgId);
     if (!org) return NextResponse.json({ error: 'Organization not found' }, { status: 404 });
-    const eligible = canEnableSupplierStorefront(caller.role, org.type, org);
-    return NextResponse.json({ ...payload(org, eligible), orgType: org.type, organizationId: org.id ?? caller.orgId });
+    const eligible = canEnableSupplierStorefront(memberCaller.role, org.type, org);
+    return NextResponse.json({
+      ...payload(org, eligible),
+      orgType: org.type,
+      organizationId: org.id ?? caller.orgId,
+      canManageSettings: canManageStorefrontSettings(
+        memberCaller.role,
+        await lookupSupplierPrincipal(getSupabaseAdmin(), caller.userId, caller.orgId, true)
+      ),
+    });
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : 'Server error';
     return NextResponse.json({ error: message }, { status: 500 });
@@ -57,7 +78,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const gate = await requireStorefrontSeller(req);
+    const gate = await requireStorefrontSeller(req, { settings: true });
     if (!gate.ok) return gate.response;
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const fields = normalizeStorefrontWrite({

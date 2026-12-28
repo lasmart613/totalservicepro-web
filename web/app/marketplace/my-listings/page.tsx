@@ -6,6 +6,7 @@ import { Header } from '@/components/Header';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import { withListingColumns } from '@/lib/marketplace/listing-columns';
 import { marketplaceAuthHeaders } from '@/lib/marketplace/client-auth';
+import { listingRemovalOutcome } from '@/lib/marketplace/listing-remove';
 import {
   formatListingPrice,
   isPartListing,
@@ -108,18 +109,26 @@ export default function MyListings() {
         const json = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(json?.error || 'Could not remove listing');
       } else {
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from('marketplace_listings')
           .update({ status: 'removed', updated_at: new Date().toISOString() })
-          .eq('id', listing.id);
-        if (error) throw error;
+          .eq('id', listing.id)
+          .select('id');
+        const outcome = listingRemovalOutcome(error, data);
+        if (!outcome.ok) throw new Error(outcome.error);
       }
       setListings((prev) =>
         prev.map((item) => (item.id === listing.id ? { ...item, status: 'removed' } : item))
       );
       toast.success('Listing removed from the marketplace');
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : 'Failed to remove listing');
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+            ? err.message
+            : 'Failed to remove listing'
+      );
     } finally {
       setRemovingId(null);
     }

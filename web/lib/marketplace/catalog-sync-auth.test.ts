@@ -19,7 +19,28 @@ test('only the listing owner or a seller-org manager may sync the catalog', () =
     callerMaySyncPartCatalog(listing, { userId: 'u-tech', orgId: 'org-s', role: 'fse' }),
     false
   );
-  assert.equal(callerMaySyncPartCatalog(listing, { userId: 'u-seller' }), true);
+  assert.equal(callerMaySyncPartCatalog(listing, { userId: 'u-seller' }), false);
+  assert.equal(
+    callerMaySyncPartCatalog(listing, { userId: 'u-seller', membershipOrgIds: ['org-s'] }),
+    true
+  );
+  assert.equal(
+    callerMaySyncPartCatalog(
+      { seller_id: 'u-seller', created_by: 'u-seller', organization_id: null },
+      { userId: 'u-seller' }
+    ),
+    true
+  );
+  assert.equal(
+    callerMaySyncPartCatalog(listing, {
+      userId: 'u-admin',
+      orgId: 'org-s',
+      role: 'fse',
+      membershipOrgIds: ['org-s'],
+      memberships: [{ organization_id: 'org-s', role: 'company_admin' }],
+    }),
+    true
+  );
   assert.equal(
     callerMaySyncPartCatalog(listing, {
       userId: 'u-admin',
@@ -27,7 +48,7 @@ test('only the listing owner or a seller-org manager may sync the catalog', () =
       role: 'company_admin',
       membershipOrgIds: ['org-s'],
     }),
-    true
+    false
   );
 });
 
@@ -39,6 +60,7 @@ test('syncOnly requires a manager; guest buyer checkout stays open', () => {
   assert.ok(sync > 0 && guest > sync);
   const syncBlock = post.slice(sync, guest);
   assert.match(syncBlock, /getMarketplaceCaller/);
+  assert.match(syncBlock, /requireCurrentOrgMembershipRole/);
   assert.match(syncBlock, /callerMaySyncPartCatalog/);
   assert.match(syncBlock, /status: 401/);
   assert.match(syncBlock, /status: 403/);
