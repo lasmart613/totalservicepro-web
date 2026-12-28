@@ -1,10 +1,52 @@
--- Rollback 000971. Restores apply_service_invoice_stripe_payment to the
--- 000963 body: USD-only, two-decimal rounding, and the 0.50 minimum checked
--- before the existing-session lookup.
+-- Rollback 001002. Restores the 001001 function body and the outcome
+-- check from before charge_mismatch.
 -- Does not drop service_invoice_stripe_payments.
 -- Repo only. Do not run against production from the pull request.
+--
+-- The restored check rejects charge_mismatch. If any row already has that
+-- outcome, the guard below stops this file and reports the count. Relabel
+-- is opt-in and is not run unless you uncomment it. Review the rows, run
+-- the UPDATE once, then run the rest of this file.
+--
+-- UPDATE public.service_invoice_stripe_payments
+-- SET outcome = 'possibly_already_credited'
+-- WHERE outcome = 'charge_mismatch';
+--
+-- The statements below are one transaction. If the guard raises, psql does
+-- not keep going and drop the outcome check. Run with:
+--   psql -1 -v ON_ERROR_STOP=1 -f <this file>
+-- or paste the whole file into the Supabase SQL editor.
+
+BEGIN;
 
 SET LOCAL lock_timeout = '5s';
+
+DO $$
+DECLARE
+  v_count bigint;
+BEGIN
+  IF to_regclass('public.service_invoice_stripe_payments') IS NULL THEN
+    RETURN;
+  END IF;
+  SELECT count(*) INTO v_count
+  FROM public.service_invoice_stripe_payments
+  WHERE outcome = 'charge_mismatch';
+  IF COALESCE(v_count, 0) > 0 THEN
+    RAISE EXCEPTION
+      '001002 rollback aborted: % charge_mismatch row(s) are stored. Relabel them to possibly_already_credited with the commented UPDATE at the top of this file, then run the rollback again.',
+      v_count;
+  END IF;
+END $$;
+
+ALTER TABLE public.service_invoice_stripe_payments
+  DROP CONSTRAINT IF EXISTS service_invoice_stripe_payments_outcome_check;
+
+ALTER TABLE public.service_invoice_stripe_payments
+  ADD CONSTRAINT service_invoice_stripe_payments_outcome_check
+  CHECK (outcome IN ('credited', 'overpaid_not_credited', 'possibly_already_credited'));
+
+COMMENT ON COLUMN public.service_invoice_stripe_payments.outcome IS
+  'credited: amount_paid increased. overpaid_not_credited: a new session larger than the balance was not applied. possibly_already_credited: the session id was already stored from a credit made before this table existed, so a replay is not a new overpayment.';
 
 CREATE OR REPLACE FUNCTION public.apply_service_invoice_stripe_payment(
   p_invoice_id bigint,
@@ -36,17 +78,29 @@ DECLARE
   v_known boolean;
   v_notify boolean;
   v_attempts jsonb;
+  v_currency text;
+  v_scale integer;
+  v_amount numeric;
+  v_eps numeric;
+  v_over numeric;
+  v_org_currency text;
 BEGIN
   v_session := btrim(COALESCE(p_session_id, ''));
   IF v_session = '' OR v_session !~ '^[A-Za-z0-9_]+$' THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'bad_session_id');
   END IF;
-  IF p_amount IS NULL OR p_amount < 0.50 THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'bad_amount');
-  END IF;
-  IF p_currency IS NOT NULL AND lower(btrim(p_currency)) <> 'usd' THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'currency_mismatch');
-  END IF;
+  v_currency := lower(btrim(COALESCE(p_currency, 'usd')));
+  v_scale := CASE
+    WHEN v_currency IN (
+      'bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf',
+      'vnd', 'vuv', 'xaf', 'xof', 'xpf', 'isk', 'ugx'
+    ) THEN 0
+    WHEN v_currency IN ('bhd', 'jod', 'kwd', 'omr', 'tnd') THEN 3
+    ELSE 2
+  END;
+  v_amount := ROUND(p_amount, v_scale);
+  v_eps := CASE v_scale WHEN 0 THEN 0.4 WHEN 3 THEN 0.0004 ELSE 0.004 END;
+  v_over := CASE v_scale WHEN 0 THEN 0.5 WHEN 3 THEN 0.001 ELSE 0.01 END;
 
   SELECT * INTO v_row
   FROM public.service_invoices
@@ -76,7 +130,7 @@ BEGIN
         END,
         'invoice_id', p_invoice_id,
         'status', COALESCE(v_row.status, 'sent'),
-        'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), 2)
+        'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale)
       );
     END IF;
     RETURN jsonb_build_object(
@@ -85,8 +139,12 @@ BEGIN
       'already_applied', true,
       'invoice_id', p_invoice_id,
       'status', COALESCE(v_row.status, 'paid'),
-      'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), 2)
+      'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale)
     );
+  END IF;
+
+  IF p_amount IS NULL OR v_amount IS NULL OR v_amount <= 0 THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'bad_amount');
   END IF;
 
   v_data := CASE
@@ -94,6 +152,56 @@ BEGIN
     WHEN jsonb_typeof(v_row.invoice_data::jsonb) = 'object' THEN v_row.invoice_data::jsonb
     ELSE '{}'::jsonb
   END;
+
+  -- Legacy rows have no stored charge. Match the organization currency.
+  -- A stored payment_currency belongs to the Checkout session metadata path
+  -- and is not compared here.
+  IF btrim(COALESCE(v_data->>'payment_currency', '')) = ''
+     AND btrim(COALESCE(v_data->>'payment_amount_minor', '')) = '' THEN
+    v_org_currency := NULL;
+    BEGIN
+      SELECT lower(btrim(currency_code::text)) INTO v_org_currency
+      FROM public.organizations
+      WHERE id = v_row.organization_id;
+    EXCEPTION
+      WHEN undefined_table OR undefined_column THEN
+        v_org_currency := 'usd';
+    END;
+    IF v_org_currency IS NULL OR v_org_currency = '' THEN
+      v_org_currency := 'usd';
+    END IF;
+    IF lower(btrim(COALESCE(p_currency, 'usd'))) IS DISTINCT FROM v_org_currency THEN
+      INSERT INTO public.service_invoice_stripe_payments (invoice_id, session_id, amount, outcome)
+      VALUES (p_invoice_id, v_session, v_amount, 'possibly_already_credited');
+      v_entry := jsonb_build_object(
+        'reason', 'currency_mismatch',
+        'sessionId', v_session,
+        'sessionCurrency', lower(btrim(COALESCE(p_currency, 'usd'))),
+        'expectedCurrency', v_org_currency,
+        'at', to_jsonb(pg_catalog.now())
+      );
+      v_list := v_data->'stripe_checkout_session_conflict';
+      IF jsonb_typeof(v_list) = 'array' THEN
+        NULL;
+      ELSIF jsonb_typeof(v_list) = 'object' THEN
+        v_list := jsonb_build_array(v_list);
+      ELSE
+        v_list := '[]'::jsonb;
+      END IF;
+      v_list := v_list || jsonb_build_array(v_entry);
+      UPDATE public.service_invoices
+      SET invoice_data = v_data || jsonb_build_object('stripe_checkout_session_conflict', v_list),
+          updated_at = pg_catalog.now()
+      WHERE id = p_invoice_id;
+      RETURN jsonb_build_object(
+        'ok', false,
+        'reason', 'currency_mismatch',
+        'notify', true,
+        'session_amount', v_amount,
+        'invoice_id', p_invoice_id
+      );
+    END IF;
+  END IF;
 
   IF lower(btrim(COALESCE(v_row.status, ''))) IN ('void', 'voided') THEN
     v_attempts := COALESCE(v_data->'void_payment_attempts', '[]'::jsonb);
@@ -106,7 +214,7 @@ BEGIN
     ) THEN
       v_attempts := v_attempts || jsonb_build_array(jsonb_build_object(
         'sessionId', v_session,
-        'amount', ROUND(p_amount, 2),
+        'amount', v_amount,
         'at', to_jsonb(pg_catalog.now())
       ));
     END IF;
@@ -122,17 +230,17 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'reason', 'invoice_void');
   END IF;
 
-  v_total := ROUND(COALESCE(v_row.total, 0), 2);
-  v_paid := ROUND(COALESCE(v_row.amount_paid, 0), 2);
+  v_total := ROUND(COALESCE(v_row.total, 0), v_scale);
+  v_paid := ROUND(COALESCE(v_row.amount_paid, 0), v_scale);
   IF v_paid <= 0
      AND jsonb_typeof(v_data->'deposit') = 'number'
      AND (v_data->>'deposit')::numeric > 0 THEN
-    v_paid := ROUND((v_data->>'deposit')::numeric, 2);
+    v_paid := ROUND((v_data->>'deposit')::numeric, v_scale);
   END IF;
-  v_remaining := ROUND(GREATEST(v_total - v_paid, 0), 2);
+  v_remaining := ROUND(GREATEST(v_total - v_paid, 0), v_scale);
 
   IF lower(btrim(COALESCE(v_row.status, ''))) = 'paid'
-     OR (v_total > 0 AND v_paid + 0.004 >= v_total) THEN
+     OR (v_total > 0 AND v_paid + v_eps >= v_total) THEN
     v_entry := jsonb_build_object(
       'reason', 'different_paid_session',
       'sessionId', v_session,
@@ -163,12 +271,12 @@ BEGIN
       'ok', false,
       'reason', 'different_paid_session',
       'notify', v_notify,
-      'session_amount', ROUND(p_amount, 2),
+      'session_amount', v_amount,
       'invoice_id', p_invoice_id
     );
   END IF;
 
-  IF ROUND(p_amount, 2) > v_remaining + 0.01 THEN
+  IF v_amount > v_remaining + v_over THEN
     -- stripe_checkout_session_id alone is the open pay link, written before
     -- anyone pays. A session already in stripe_checkout_session_ids, or equal
     -- to stripe_session_id, was stored when a payment was applied.
@@ -189,7 +297,7 @@ BEGIN
     END IF;
     BEGIN
       INSERT INTO public.service_invoice_stripe_payments (invoice_id, session_id, amount, outcome)
-      VALUES (p_invoice_id, v_session, ROUND(p_amount, 2), v_outcome);
+      VALUES (p_invoice_id, v_session, v_amount, v_outcome);
     EXCEPTION
       WHEN unique_violation THEN
         SELECT invoice_id, outcome INTO v_owner, v_outcome
@@ -217,7 +325,7 @@ BEGIN
     v_entry := jsonb_build_object(
       'reason', v_reason,
       'sessionId', v_session,
-      'amount', ROUND(p_amount, 2),
+      'amount', v_amount,
       'balanceDue', v_remaining,
       'at', to_jsonb(pg_catalog.now())
     );
@@ -251,14 +359,14 @@ BEGIN
       'invoice_id', p_invoice_id,
       'status', COALESCE(v_row.status, 'sent'),
       'amount_paid', v_paid,
-      'session_amount', ROUND(p_amount, 2),
+      'session_amount', v_amount,
       'balance_due', v_remaining
     );
   END IF;
 
   BEGIN
     INSERT INTO public.service_invoice_stripe_payments (invoice_id, session_id, amount, outcome)
-    VALUES (p_invoice_id, v_session, ROUND(p_amount, 2), 'credited');
+    VALUES (p_invoice_id, v_session, v_amount, 'credited');
   EXCEPTION
     WHEN unique_violation THEN
       SELECT invoice_id, outcome INTO v_owner, v_outcome
@@ -290,8 +398,8 @@ BEGIN
       );
   END;
 
-  v_new_paid := ROUND(v_paid + p_amount, 2);
-  IF v_total > 0 AND v_new_paid + 0.004 >= v_total THEN
+  v_new_paid := ROUND(v_paid + v_amount, v_scale);
+  IF v_total > 0 AND v_new_paid + v_eps >= v_total THEN
     v_status := 'paid';
   ELSE
     v_status := 'partially_paid';
@@ -334,7 +442,7 @@ BEGIN
         || v_extra
         || jsonb_build_object(
           'deposit', v_new_paid,
-          'balanceDue', ROUND(GREATEST(v_total - v_new_paid, 0), 2),
+          'balanceDue', ROUND(GREATEST(v_total - v_new_paid, 0), v_scale),
           'depositMethod', 'Stripe',
           'depositDate', to_char(pg_catalog.now() AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
           'last_payment_method', 'Stripe',
@@ -357,7 +465,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.apply_service_invoice_stripe_payment(bigint, text, numeric, text, jsonb) IS
-  'Credits a paid Checkout session once. The session_id insert is the claim; amount_paid is updated in the same transaction.';
+  'Credits a paid Checkout session once. Amounts use the session currency precision (0, 2, or 3). A replay returns the earlier outcome before the amount is checked again.';
 
 REVOKE ALL ON FUNCTION public.apply_service_invoice_stripe_payment(bigint, text, numeric, text, jsonb) FROM PUBLIC;
 
@@ -375,3 +483,5 @@ BEGIN
 END $$;
 
 NOTIFY pgrst, 'reload schema';
+
+COMMIT;

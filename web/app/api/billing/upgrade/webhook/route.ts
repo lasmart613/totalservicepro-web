@@ -3,7 +3,8 @@ import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { applyBillingSubscriptionEvent } from '@/lib/billing/apply-org-downgrade';
 import { applyPaidCheckoutSession, isCheckoutStatusRefusal } from '@/lib/billing/apply-org-upgrade';
 import {
-  isCheckoutSessionCompleted,
+  isCheckoutPaymentEvent,
+  isCheckoutSessionAsyncPaymentSucceeded,
   isInvoicePaymentFailed,
   isSubscriptionDeleted,
   isSubscriptionLifecycle,
@@ -46,6 +47,11 @@ export const dynamic = 'force-dynamic';
  *
  * Stripe Dashboard endpoint events:
  * - checkout.session.completed
+ * - checkout.session.async_payment_succeeded
+ *   Delayed payment methods can complete Checkout before funds settle.
+ *   Invoice and part-order credit waits until this event reports paid.
+ *   The webhook endpoint must later be subscribed to this event.
+ *   This change does not update Stripe.
  * - customer.subscription.created
  * - customer.subscription.updated
  * - customer.subscription.deleted
@@ -88,11 +94,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, kind: 'connect_account', ...synced });
     }
 
-    if (isCheckoutSessionCompleted(event.type)) {
+    if (isCheckoutPaymentEvent(event.type)) {
       const obj = stripeWebhookObject(event);
       const sessionId = obj && typeof obj.id === 'string' ? obj.id : '';
       if (!sessionId) return NextResponse.json({ ok: true, ignored: 'missing_session_id' });
       const session = await retrieveCheckoutSession(sessionId);
+      const delayedPayment = isCheckoutSessionAsyncPaymentSucceeded(event.type);
       const action = webhookCheckoutAction(session);
       if (action === 'part') {
         const part = await applyPartCheckoutSession({ writer, session });
@@ -147,6 +154,9 @@ export async function POST(req: NextRequest) {
       }
       if (invoiceDecision.action !== 'not_invoice') {
         return NextResponse.json({ ok: true, ignored: invoicePay.ok ? 'invoice' : invoicePay.reason, kind: 'invoice' });
+      }
+      if (delayedPayment) {
+        return NextResponse.json({ ok: true, ignored: 'async_payment_not_invoice_or_part' });
       }
       const result = await applyPaidCheckoutSession({
         writer,

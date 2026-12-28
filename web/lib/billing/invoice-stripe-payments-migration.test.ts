@@ -6,15 +6,15 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sql = readFileSync(
-  join(here, '../../supabase/migrations/20261118_000963_service_invoice_stripe_payments.sql'),
+  join(here, '../../supabase/migrations/20261118_001000_service_invoice_stripe_payments.sql'),
   'utf8'
 );
 const rollback = readFileSync(
-  join(here, '../../supabase/migrations/20261118_000963_service_invoice_stripe_payments_rollback.sql'),
+  join(here, '../../supabase/migrations/20261118_001000_service_invoice_stripe_payments_rollback.sql'),
   'utf8'
 );
 
-test('000963 claims a Checkout session in one function and locks the table to the service role', () => {
+test('001000 claims a Checkout session in one function and locks the table to the service role', () => {
   assert.match(sql, /SET LOCAL lock_timeout = '5s'/);
   assert.doesNotMatch(sql, /\bCONCURRENTLY\b/i);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.service_invoice_stripe_payments/);

@@ -1,4 +1,4 @@
--- Rollback 000963. Drops the credited-session table and its function.
+-- Rollback 001000. Drops the credited-session table and its function.
 -- Does not change service_invoices.stripe_session_id, amount_paid, or
 -- invoice_data. Sessions credited only in the dropped table are no longer
 -- recorded there; the invoice columns are left as they are.

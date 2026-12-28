@@ -117,11 +117,11 @@ test('a stored-charge mismatch is a review result, not an ignored webhook', () =
     assert.equal(result?.body.kind, 'invoice');
   }
   const mismatch = readFileSync(
-    join(here, '../../supabase/migrations/20261122_000975_invoice_charge_mismatch.sql'),
+    join(here, '../../supabase/migrations/20261122_001002_invoice_charge_mismatch.sql'),
     'utf8'
   );
   const mismatchRollback = readFileSync(
-    join(here, '../../supabase/migrations/20261122_000975_invoice_charge_mismatch_rollback.sql'),
+    join(here, '../../supabase/migrations/20261122_001002_invoice_charge_mismatch_rollback.sql'),
     'utf8'
   );
   assert.match(mismatch, /'charge_mismatch'/);
@@ -133,23 +133,23 @@ test('a stored-charge mismatch is a review result, not an ignored webhook', () =
     mismatchRollback,
     /CHECK \(outcome IN \('credited', 'overpaid_not_credited', 'possibly_already_credited'\)\)/
   );
-  assert.match(mismatchRollback, /000975 rollback aborted: % charge_mismatch row/);
+  assert.match(mismatchRollback, /001002 rollback aborted: % charge_mismatch row/);
   assert.match(mismatchRollback, /-- UPDATE public\.service_invoice_stripe_payments/);
   assert.match(mismatchRollback, /-- SET outcome = 'possibly_already_credited'/);
   assert.ok(
-    mismatchRollback.indexOf('000975 rollback aborted') <
+    mismatchRollback.indexOf('001002 rollback aborted') <
       mismatchRollback.indexOf('DROP CONSTRAINT IF EXISTS service_invoice_stripe_payments_outcome_check')
   );
   const sql = readFileSync(
-    join(here, '../../supabase/migrations/20261122_000971_invoice_claim_currency.sql'),
+    join(here, '../../supabase/migrations/20261122_001001_invoice_claim_currency.sql'),
     'utf8'
   );
   const rollback = readFileSync(
-    join(here, '../../supabase/migrations/20261122_000971_invoice_claim_currency_rollback.sql'),
+    join(here, '../../supabase/migrations/20261122_001001_invoice_claim_currency_rollback.sql'),
     'utf8'
   );
   const original = readFileSync(
-    join(here, '../../supabase/migrations/20261118_000963_service_invoice_stripe_payments.sql'),
+    join(here, '../../supabase/migrations/20261118_001000_service_invoice_stripe_payments.sql'),
     'utf8'
   );
   assert.doesNotMatch(sql, /lower\(btrim\(p_currency\)\) <> 'usd'/);

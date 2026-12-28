@@ -1,46 +1,29 @@
--- 000975: record a charge that does not match the stored amount or currency.
+-- 001001: claim a Checkout session in its own currency.
 --
--- service_invoice_stripe_payments.outcome is a check constraint. 000971
--- stored that mismatch as possibly_already_credited, which is the review
--- outcome for a session that may already have been credited. charge_mismatch
--- is a separate outcome. The claim function writes it for a legacy session
--- whose currency does not match the organization, and a replay of that row
--- is not treated as a successful credit.
+-- Replaces apply_service_invoice_stripe_payment from
+-- 20261118_001000_service_invoice_stripe_payments.sql.
+-- The signature, search_path, and grants stay the same. The function is not
+-- SECURITY DEFINER. A session that is already in
+-- service_invoice_stripe_payments is returned before the amount is checked,
+-- so a redelivery is idempotent.
+-- Amounts are rounded to 0 decimals for zero-decimal currencies and ISK/UGX,
+-- 3 decimals for BHD, JOD, KWD, OMR, and TND, and 2 decimals otherwise.
+-- A non-USD currency is no longer refused.
 --
--- Does not change column types. Does not edit 000963 or 000971.
+-- service_invoices.total, service_invoices.amount_paid, and
+-- service_invoice_stripe_payments.amount are numeric(12,2). This migration
+-- does not change those column types. A 3-decimal currency is only charged
+-- when the major amount is exact at 2 decimal places (Stripe already requires
+-- the last thousandth to be 0), so nothing is lost when it is stored.
+-- A legacy session with no payment_currency / payment_amount_minor must use
+-- the organization's currency_code (empty means usd) or it is recorded for
+-- review and not credited.
+--
 -- Repo only. Do not apply this file to production from the pull request.
--- Rollback: 20261122_000975_invoice_charge_mismatch_rollback.sql
--- restores the 000971 function body and the previous outcome check.
---
--- One transaction, so a failure does not leave the constraint dropped.
--- Run with: psql -1 -v ON_ERROR_STOP=1 -f <this file>
--- or paste the whole file into the Supabase SQL editor.
-
-BEGIN;
+-- Rollback: 20261122_001001_invoice_claim_currency_rollback.sql
+-- restores the 001000 function body.
 
 SET LOCAL lock_timeout = '5s';
-
-DO $$
-BEGIN
-  IF to_regclass('public.service_invoice_stripe_payments') IS NULL THEN
-    RAISE EXCEPTION '000975 drift: public.service_invoice_stripe_payments is missing (apply 000963 first)';
-  END IF;
-END $$;
-
-ALTER TABLE public.service_invoice_stripe_payments
-  DROP CONSTRAINT IF EXISTS service_invoice_stripe_payments_outcome_check;
-
-ALTER TABLE public.service_invoice_stripe_payments
-  ADD CONSTRAINT service_invoice_stripe_payments_outcome_check
-  CHECK (outcome IN (
-    'credited',
-    'overpaid_not_credited',
-    'possibly_already_credited',
-    'charge_mismatch'
-  ));
-
-COMMENT ON COLUMN public.service_invoice_stripe_payments.outcome IS
-  'credited: amount_paid increased. overpaid_not_credited: a new session larger than the balance was not applied. possibly_already_credited: the session id was already stored from a credit made before this table existed, so a replay is not a new overpayment. charge_mismatch: the paid amount or currency did not match the stored charge, so it was not applied.';
 
 CREATE OR REPLACE FUNCTION public.apply_service_invoice_stripe_payment(
   p_invoice_id bigint,
@@ -111,16 +94,6 @@ BEGIN
     IF v_owner IS DISTINCT FROM p_invoice_id THEN
       RETURN jsonb_build_object('ok', false, 'reason', 'invoice_mismatch');
     END IF;
-    IF v_outcome = 'charge_mismatch' THEN
-      RETURN jsonb_build_object(
-        'ok', false,
-        'reason', 'charge_mismatch',
-        'notify', false,
-        'invoice_id', p_invoice_id,
-        'status', COALESCE(v_row.status, 'sent'),
-        'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale)
-      );
-    END IF;
     IF v_outcome IN ('overpaid_not_credited', 'possibly_already_credited') THEN
       RETURN jsonb_build_object(
         'ok', true,
@@ -176,7 +149,7 @@ BEGIN
     END IF;
     IF lower(btrim(COALESCE(p_currency, 'usd'))) IS DISTINCT FROM v_org_currency THEN
       INSERT INTO public.service_invoice_stripe_payments (invoice_id, session_id, amount, outcome)
-      VALUES (p_invoice_id, v_session, v_amount, 'charge_mismatch');
+      VALUES (p_invoice_id, v_session, v_amount, 'possibly_already_credited');
       v_entry := jsonb_build_object(
         'reason', 'currency_mismatch',
         'sessionId', v_session,
@@ -310,16 +283,6 @@ BEGIN
         IF v_owner IS DISTINCT FROM p_invoice_id THEN
           RETURN jsonb_build_object('ok', false, 'reason', 'invoice_mismatch');
         END IF;
-        IF v_outcome = 'charge_mismatch' THEN
-          RETURN jsonb_build_object(
-            'ok', false,
-            'reason', 'charge_mismatch',
-            'notify', false,
-            'invoice_id', p_invoice_id,
-            'status', COALESCE(v_row.status, 'sent'),
-            'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale)
-          );
-        END IF;
         RETURN jsonb_build_object(
           'ok', true,
           'claimed', false,
@@ -388,16 +351,6 @@ BEGIN
       WHERE session_id = v_session;
       IF v_owner IS DISTINCT FROM p_invoice_id THEN
         RETURN jsonb_build_object('ok', false, 'reason', 'invoice_mismatch');
-      END IF;
-      IF v_outcome = 'charge_mismatch' THEN
-        RETURN jsonb_build_object(
-          'ok', false,
-          'reason', 'charge_mismatch',
-          'notify', false,
-          'invoice_id', p_invoice_id,
-          'status', COALESCE(v_row.status, 'sent'),
-          'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale)
-        );
       END IF;
       IF v_outcome IN ('overpaid_not_credited', 'possibly_already_credited') THEN
         RETURN jsonb_build_object(
@@ -507,5 +460,3 @@ BEGIN
 END $$;
 
 NOTIFY pgrst, 'reload schema';
-
-COMMIT;

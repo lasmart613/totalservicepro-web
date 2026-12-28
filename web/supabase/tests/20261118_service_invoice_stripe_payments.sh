@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Scratch proof for 000963. Local Postgres only. Never production.
+# Scratch proof for 001000. Local Postgres only. Never production.
 # Org 2655 is a QA id. Exit 0 means every check passed.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
-MIG="$ROOT/migrations/20261118_000963_service_invoice_stripe_payments.sql"
-RB="$ROOT/migrations/20261118_000963_service_invoice_stripe_payments_rollback.sql"
+MIG="$ROOT/migrations/20261118_001000_service_invoice_stripe_payments.sql"
+RB="$ROOT/migrations/20261118_001000_service_invoice_stripe_payments_rollback.sql"
 DB=${PAY_DB:-invoice_stripe_payments_963}
 export PGHOST=${PGHOST:-/tmp} PGPORT=${PGPORT:-55463} PGUSER=${PGUSER:-postgres}
 P="psql -X -q -v ON_ERROR_STOP=1 -d $DB"
