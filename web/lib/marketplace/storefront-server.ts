@@ -17,6 +17,7 @@ import { getMarketplaceCaller, type MarketplaceCaller } from './caller.ts';
 import {
   canBulkUploadSupplierInventory,
   canEnableSupplierStorefront,
+  canManageStorefrontSettings,
   canManageSupplierStorefront,
   clipStorefrontBio,
   isPublicStorefront,
@@ -134,6 +135,7 @@ export function decideStorefrontSellerAccess(input: {
   membership: CurrentMembershipRoleResult | null;
   org: SellerStorefrontFields | null;
   bulk?: boolean;
+  settings?: boolean;
 }):
   | { ok: true; caller: MarketplaceCaller; role: string | null }
   | { ok: false; status: number; error: string; upgrade?: string } {
@@ -152,7 +154,15 @@ export function decideStorefrontSellerAccess(input: {
   }
   if (!input.org) return { ok: false, status: 404, error: 'Organization not found' };
   const caller = callerWithMembershipRole(input.caller, input.caller.orgId, input.membership.role);
-  if (!canManageSupplierStorefront(caller, input.org.type)) {
+  if (input.settings) {
+    if (!canManageStorefrontSettings(caller.role)) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Only current owners and admins can change storefront settings.',
+      };
+    }
+  } else if (!canManageSupplierStorefront(caller, input.org.type)) {
     return { ok: false, status: 403, error: 'Only parts-supplier team members can manage a storefront.' };
   }
   const eligible = input.bulk
@@ -183,7 +193,7 @@ export async function requireCurrentOrgMembershipRole(
 
 export async function requireStorefrontSeller(
   req: NextRequest,
-  opts: { bulk?: boolean } = {}
+  opts: { bulk?: boolean; settings?: boolean } = {}
 ): Promise<
   | { ok: true; caller: MarketplaceCaller; org: SellerStorefrontFields; orgId: string | number }
   | { ok: false; response: NextResponse }
@@ -214,6 +224,7 @@ export async function requireStorefrontSeller(
     membership,
     org,
     bulk: opts.bulk,
+    settings: opts.settings,
   });
   if (!decision.ok) {
     return {

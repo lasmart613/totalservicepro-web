@@ -118,6 +118,9 @@ CREATE POLICY "Org admins manage org listings" ON public.marketplace_listings
     )
   );
 
+DROP TRIGGER IF EXISTS organizations_guard_storefront_settings ON public.organizations;
+DROP FUNCTION IF EXISTS public.organizations_guard_storefront_settings();
+
 DROP FUNCTION IF EXISTS public.marketplace_listing_can_manage(bigint, uuid, uuid);
 DROP FUNCTION IF EXISTS public.marketplace_listing_is_org_admin(bigint);
 

@@ -20,6 +20,11 @@
 -- Wanted: marketplace_wanted_can_manage and the message SELECT policy
 -- require a current organization_memberships row.
 --
+-- Storefront settings are organization-wide. Direct client updates of
+-- organizations.name, storefront_enabled, storefront_slug, and
+-- storefront_bio require a current owner, admin, or company_admin
+-- membership. Other current members still manage listings they created.
+--
 -- Does not UPDATE listing or Wanted rows. Repo only. Do not apply from
 -- this pull request. Apply after 000935 and 000953.
 -- Rollback: 20261228_000991_marketplace_current_membership_rollback.sql
@@ -255,6 +260,60 @@ CREATE POLICY marketplace_wanted_messages_select
         AND public.is_active_org_member(w.organization_id)
     )
   );
+
+CREATE OR REPLACE FUNCTION public.organizations_guard_storefront_settings()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.name IS NOT DISTINCT FROM OLD.name
+     AND NEW.storefront_enabled IS NOT DISTINCT FROM OLD.storefront_enabled
+     AND NEW.storefront_slug IS NOT DISTINCT FROM OLD.storefront_slug
+     AND NEW.storefront_bio IS NOT DISTINCT FROM OLD.storefront_bio THEN
+    RETURN NEW;
+  END IF;
+  IF public.marketplace_listing_is_org_admin(NEW.id) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'only current owners and admins can change storefront settings'
+    USING ERRCODE = '42501';
+END;
+$$;
+
+COMMENT ON FUNCTION public.organizations_guard_storefront_settings() IS
+  '000991: client updates of org name and storefront fields need a current owner, admin, or company_admin membership.';
+
+REVOKE ALL ON FUNCTION public.organizations_guard_storefront_settings() FROM PUBLIC, anon, authenticated;
+
+DO $$
+BEGIN
+  IF to_regclass('public.organizations') IS NULL THEN
+    RAISE EXCEPTION '000991 drift: public.organizations is missing';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'organizations' AND column_name = 'storefront_enabled'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'organizations' AND column_name = 'storefront_slug'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'organizations' AND column_name = 'storefront_bio'
+  ) THEN
+    RAISE EXCEPTION '000991 drift: apply storefront columns before 000991';
+  END IF;
+END $$;
+
+DROP TRIGGER IF EXISTS organizations_guard_storefront_settings ON public.organizations;
+CREATE TRIGGER organizations_guard_storefront_settings
+  BEFORE UPDATE ON public.organizations
+  FOR EACH ROW
+  EXECUTE FUNCTION public.organizations_guard_storefront_settings();
 
 NOTIFY pgrst, 'reload schema';
 COMMIT;

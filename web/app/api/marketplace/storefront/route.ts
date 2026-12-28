@@ -3,6 +3,7 @@ import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { getMarketplaceCaller } from '@/lib/marketplace/caller';
 import {
   canEnableSupplierStorefront,
+  canManageStorefrontSettings,
   isPublicStorefront,
   isValidStorefrontSlug,
   namedPlanForCopy,
@@ -59,7 +60,12 @@ export async function GET(req: NextRequest) {
     const org = await loadSellerOrg(caller.orgId);
     if (!org) return NextResponse.json({ error: 'Organization not found' }, { status: 404 });
     const eligible = canEnableSupplierStorefront(memberCaller.role, org.type, org);
-    return NextResponse.json({ ...payload(org, eligible), orgType: org.type, organizationId: org.id ?? caller.orgId });
+    return NextResponse.json({
+      ...payload(org, eligible),
+      orgType: org.type,
+      organizationId: org.id ?? caller.orgId,
+      canManageSettings: canManageStorefrontSettings(memberCaller.role),
+    });
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : 'Server error';
     return NextResponse.json({ error: message }, { status: 500 });
@@ -68,7 +74,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const gate = await requireStorefrontSeller(req);
+    const gate = await requireStorefrontSeller(req, { settings: true });
     if (!gate.ok) return gate.response;
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const fields = normalizeStorefrontWrite({

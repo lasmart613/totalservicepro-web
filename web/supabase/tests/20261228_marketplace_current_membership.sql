@@ -27,7 +27,17 @@ CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
 GRANT USAGE ON SCHEMA auth, public TO anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
 
-CREATE TABLE public.organizations (id bigint PRIMARY KEY, type text);
+CREATE TABLE public.organizations (
+  id bigint PRIMARY KEY,
+  type text,
+  name text,
+  storefront_enabled boolean NOT NULL DEFAULT false,
+  storefront_slug text,
+  storefront_bio text
+);
+ALTER TABLE public.organizations ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, UPDATE ON public.organizations TO authenticated;
+GRANT ALL ON public.organizations TO service_role;
 CREATE TABLE public.user_profiles (id uuid PRIMARY KEY, organization_id bigint, role text);
 CREATE TABLE public.organization_memberships (
   id bigserial PRIMARY KEY,
@@ -155,7 +165,18 @@ INSERT INTO auth.users (id) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000002'),
   ('aaaaaaaa-0000-4000-8000-000000000003'),
   ('aaaaaaaa-0000-4000-8000-000000000004');
-INSERT INTO public.organizations (id, type) VALUES (88501, 'parts_supplier'), (88502, 'vendor');
+CREATE POLICY organizations_member_update ON public.organizations
+  FOR UPDATE TO authenticated
+  USING (public.is_active_org_member(id))
+  WITH CHECK (public.is_active_org_member(id));
+CREATE POLICY organizations_member_select ON public.organizations
+  FOR SELECT TO authenticated
+  USING (public.is_active_org_member(id));
+
+INSERT INTO public.organizations (id, type, name, storefront_enabled, storefront_slug, storefront_bio)
+VALUES
+  (88501, 'parts_supplier', 'Cedar Parts', true, 'cedar-parts', 'OEM parts'),
+  (88502, 'vendor', 'Other Vendor', false, NULL, NULL);
 INSERT INTO public.user_profiles (id, organization_id, role) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000001', 88501, 'owner'),
   ('aaaaaaaa-0000-4000-8000-000000000002', 88501, 'parts_supplier'),
@@ -210,6 +231,46 @@ DO $$ BEGIN
     RAISE EXCEPTION 'FAIL creator manage';
   END IF;
   RAISE NOTICE 'PASS current member manages a listing they created';
+END $$;
+RESET ROLE;
+
+-- Current owner can change organization-wide storefront settings.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000001');
+SET ROLE authenticated;
+DO $$ BEGIN
+  UPDATE public.organizations
+     SET name = 'Cedar Parts Admin', storefront_enabled = false, storefront_slug = 'cedar-admin'
+   WHERE id = 88501;
+  IF (SELECT name FROM public.organizations WHERE id = 88501) IS DISTINCT FROM 'Cedar Parts Admin' THEN
+    RAISE EXCEPTION 'FAIL owner storefront settings';
+  END IF;
+  RAISE NOTICE 'PASS current owner changes storefront settings';
+END $$;
+RESET ROLE;
+
+-- Current parts_supplier cannot change storefront settings, but can still manage their own listing.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000002');
+SET ROLE authenticated;
+DO $$ DECLARE n int; BEGIN
+  BEGIN
+    UPDATE public.organizations SET storefront_enabled = true, name = 'Supplier rename' WHERE id = 88501;
+    GET DIAGNOSTICS n = ROW_COUNT;
+  EXCEPTION WHEN insufficient_privilege THEN
+    n := 0;
+  END;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL parts_supplier changed storefront settings';
+  END IF;
+  IF (SELECT name FROM public.organizations WHERE id = 88501) IS DISTINCT FROM 'Cedar Parts Admin' THEN
+    RAISE EXCEPTION 'FAIL storefront name changed by parts_supplier';
+  END IF;
+  INSERT INTO public.marketplace_listings (id, seller_id, created_by, organization_id, title, status)
+  VALUES ('11111111-0000-4000-8000-000000000007', 'aaaaaaaa-0000-4000-8000-000000000002', 'aaaaaaaa-0000-4000-8000-000000000002', 88501, 'Supplier own', 'draft');
+  UPDATE public.marketplace_listings SET title = 'Supplier own edit' WHERE id = '11111111-0000-4000-8000-000000000007';
+  IF (SELECT title FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000007') IS DISTINCT FROM 'Supplier own edit' THEN
+    RAISE EXCEPTION 'FAIL parts_supplier own listing manage';
+  END IF;
+  RAISE NOTICE 'PASS current parts_supplier cannot change storefront settings and still manages their own listing';
 END $$;
 RESET ROLE;
 
@@ -405,6 +466,17 @@ DO $$ BEGIN
   END IF;
   RAISE NOTICE 'PASS rollback restores the live insert and read policies';
 END $$;
+
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000002');
+SET ROLE authenticated;
+DO $$ BEGIN
+  UPDATE public.organizations SET name = 'Rollback rename' WHERE id = 88501;
+  IF (SELECT name FROM public.organizations WHERE id = 88501) IS DISTINCT FROM 'Rollback rename' THEN
+    RAISE EXCEPTION 'FAIL rollback storefront settings guard';
+  END IF;
+  RAISE NOTICE 'PASS rollback removes the storefront settings guard';
+END $$;
+RESET ROLE;
 
 \ir ../migrations/20261228_000991_marketplace_current_membership.sql
 

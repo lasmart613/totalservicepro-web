@@ -35,9 +35,34 @@ test('a current owner member can manage the storefront', () => {
     caller: caller(),
     membership: { ok: true, member: true, role: 'owner' },
     org,
+    settings: true,
   });
   assert.equal(decision.ok, true);
   if (decision.ok) assert.equal(decision.caller.role, 'owner');
+});
+
+test('a current parts_supplier member cannot change organization-wide storefront settings', () => {
+  const decision = decideStorefrontSellerAccess({
+    caller: caller({ role: 'parts_supplier', memberships: [{ organization_id: 42, role: 'parts_supplier' }] }),
+    membership: { ok: true, member: true, role: 'parts_supplier' },
+    org,
+    settings: true,
+  });
+  assert.equal(decision.ok, false);
+  if (!decision.ok) {
+    assert.equal(decision.status, 403);
+    assert.match(decision.error, /owners and admins/);
+  }
+});
+
+test('a current parts_supplier member can still pass the bulk upload gate', () => {
+  const decision = decideStorefrontSellerAccess({
+    caller: caller({ role: 'owner' }),
+    membership: { ok: true, member: true, role: 'parts_supplier' },
+    org,
+    bulk: true,
+  });
+  assert.equal(decision.ok, true);
 });
 
 test('a former member with a stale profile org and owner role cannot manage the storefront', () => {
@@ -92,7 +117,19 @@ test('storefront and upload routes require current membership before service-rol
   assert.match(helper, /decideStorefrontSellerAccess/);
   const storefront = readFileSync(join(web, 'app/api/marketplace/storefront/route.ts'), 'utf8');
   assert.match(storefront, /requireCurrentOrgMembershipRole/);
-  assert.match(storefront, /requireStorefrontSeller/);
+  assert.match(storefront, /requireStorefrontSeller\(req, \{ settings: true \}\)/);
+  assert.match(storefront, /canManageStorefrontSettings/);
+  const page = readFileSync(join(web, 'app/marketplace/storefront/page.tsx'), 'utf8');
+  assert.match(page, /canManageSettings/);
+  assert.match(page, /Only current owners and admins can change the storefront/);
+  const migration = readFileSync(join(web, 'supabase/migrations/20261228_000991_marketplace_current_membership.sql'), 'utf8');
+  assert.match(migration, /organizations_guard_storefront_settings/);
+  assert.match(migration, /marketplace_listing_is_org_admin/);
+  const rollback = readFileSync(
+    join(web, 'supabase/migrations/20261228_000991_marketplace_current_membership_rollback.sql'),
+    'utf8'
+  );
+  assert.match(rollback, /DROP TRIGGER IF EXISTS organizations_guard_storefront_settings/);
   const uploads = readFileSync(join(web, 'app/api/marketplace/uploads/route.ts'), 'utf8');
   assert.match(uploads, /requireStorefrontSeller/);
   assert.match(uploads, /requireCurrentOrgMembershipRole/);
