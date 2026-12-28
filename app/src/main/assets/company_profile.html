@@ -368,6 +368,8 @@
 <div class="toast" id="toast"></div>
 
 <script src="supabase.js"></script>
+<script src="tsp-parity.js"></script>
+<link rel="stylesheet" href="tablet.css">
 <script>
     // ── Extract _s session param ──
     var _pendingSession = null;
@@ -557,13 +559,21 @@ function renderLogo(name) {
 async function handleLogoUpload(event) {
     const file = event.target.files[0];
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) { showToast('Image must be under 3MB', 'error'); return; }
+    const inspected = await tspInspectImage(file, 5 * 1024 * 1024);
+    if (!inspected.ok) { showToast(inspected.error, 'error'); return; }
+    if (!currentProfile || !currentProfile.organization_id) { showToast('No organization linked to your profile.', 'error'); return; }
     showToast('Uploading logo...', '');
     try {
-        const ext  = file.name.split('.').pop();
-        const path = `logos/${currentProfile.organization_id}.${ext}`;
-        const { error } = await supabaseClient.storage.from('company-assets').upload(path, file, { upsert: true });
-        if (error) throw error;
+        const uploaded = await tspUploadOwned(
+            supabaseClient,
+            'company-assets',
+            currentProfile.organization_id + '/logo.' + inspected.ext,
+            'logos/' + currentProfile.organization_id + '.' + inspected.ext,
+            file,
+            inspected.contentType
+        );
+        if (uploaded.error) throw uploaded.error;
+        const path = uploaded.path;
         const { data: urlData } = supabaseClient.storage.from('company-assets').getPublicUrl(path);
         logoUrl = urlData.publicUrl + '?t=' + Date.now();
         await tspPost('/api/org/profile', { logo_url: logoUrl });

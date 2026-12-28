@@ -9,6 +9,7 @@ final class GrokSpeech {
     static final String TTS_URL = "https://yljztfajyvjzqikxdddf.supabase.co/functions/v1/grok-tts";
     static final String LIMIT_NOTICE = "Grok voice limit reached today";
     static final String FALLBACK_NOTICE = "Grok voice unavailable — using device voice";
+    static final String FORBIDDEN_NOTICE = "Repair AI is for service companies.";
     static final String SHORTENED_NOTICE = "Shortened the answer for Grok voice";
     static final int MAX_CHARS = 4000;
 
@@ -54,6 +55,9 @@ final class GrokSpeech {
         if (code.isEmpty()) code = jsonStringField(body, "code");
         if (status == 429 && ("daily_limit_reached".equals(code) || "rate_limited".equals(code))) {
             return "limited";
+        }
+        if (status == 403 && ("repair_ai_forbidden".equals(code) || "manual_not_accessible".equals(code) || "library_full".equals(code))) {
+            return "forbidden";
         }
         if (status == 400 && "invalid_voice_id".equals(code)) return "invalid_voice";
         if ((status == 400 || status == 413) && "text_too_long".equals(code)) return "too_long";

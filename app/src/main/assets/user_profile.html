@@ -637,6 +637,8 @@
 <div class="toast" id="toast"></div>
 
 <script src="supabase.js"></script>
+<script src="tsp-parity.js"></script>
+<link rel="stylesheet" href="tablet.css">
 <script>
     // ═══════════════════════════════════════════════════
     //  SUPABASE
@@ -820,23 +822,25 @@
         const file = event.target.files[0];
         if (!file) return;
 
-        // Validate size (max 2MB)
-        if (file.size > 2 * 1024 * 1024) {
-            showToast('Image must be under 2MB', 'error');
+        const inspected = await tspInspectImage(file, 2 * 1024 * 1024);
+        if (!inspected.ok) {
+            showToast(inspected.error, 'error');
             return;
         }
 
         showToast('Uploading photo...', '');
 
         try {
-            const ext      = file.name.split('.').pop();
-            const path     = `avatars/${currentUser.id}.${ext}`;
-
-            const { error: upErr } = await supabaseClient.storage
-                .from('user-avatars')
-                .upload(path, file, { upsert: true });
-
-            if (upErr) throw upErr;
+            const uploaded = await tspUploadOwned(
+                supabaseClient,
+                'user-avatars',
+                currentUser.id + '/avatar.' + inspected.ext,
+                'avatars/' + currentUser.id + '.' + inspected.ext,
+                file,
+                inspected.contentType
+            );
+            if (uploaded.error) throw uploaded.error;
+            const path = uploaded.path;
 
             const { data: urlData } = supabaseClient.storage
                 .from('user-avatars')

@@ -1,0 +1,34 @@
+/* 12.4" tablets (Galaxy Tab S7 FE, 2560x1600). Forms stay readable in both orientations. */
+@media (min-width: 900px) {
+    .page,
+    .estimate-form,
+    .ob-body,
+    .content,
+    .calc-page,
+    .form-container {
+        max-width: 1100px !important;
+        width: 100%;
+    }
+    .modal,
+    .modal-card {
+        max-width: 640px;
+    }
+}
+
+@media (min-width: 1100px) and (orientation: landscape) {
+    .page,
+    .estimate-form,
+    .content,
+    .form-container {
+        max-width: 1280px !important;
+    }
+    .grid-2,
+    .form-row {
+        grid-template-columns: 1fr 1fr;
+    }
+}
+
+img, canvas, video {
+    max-width: 100%;
+    height: auto;
+}

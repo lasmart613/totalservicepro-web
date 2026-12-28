@@ -4,6 +4,8 @@
     <script src="theme.js"></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="tablet.css">
+
     <title>Service Manual Viewer</title>
     <script src="supabase.js"></script>
     <script src="service-company-gate.js"></script>
@@ -329,16 +331,21 @@
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + (session?.access_token || ''),
+                'Authorization': 'Bearer ' + SUPABASE_KEY,
                 'apikey': SUPABASE_KEY
             },
             body: JSON.stringify({
                 storage_path: path,
-                manual_id: new URLSearchParams(window.location.search).get('manual_id') || undefined
+                manual_id: new URLSearchParams(window.location.search).get('manual_id') || undefined,
+                access_token: session?.access_token || undefined
             })
         });
 
         const data = await res.json();
+        if (res.status === 404 || data.error === 'not_found') {
+            showError('This manual is not available.');
+            return;
+        }
 
         const mustAdd = data.requires_add === true || data.in_library === false || data.suggest_add === true;
         if (mustAdd) {
@@ -356,6 +363,27 @@
                 status: res.status,
                 response: data
             });
+            // #441: if the edge function cannot sign the file, ask the catalog route for a covered PDF.
+            try {
+                const manualId = new URLSearchParams(window.location.search).get('manual_id');
+                if (manualId && session?.access_token) {
+                    const fallback = await fetch('https://repairplanet.net/api/manuals/file', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': 'Bearer ' + session.access_token
+                        },
+                        body: JSON.stringify({ manual_id: manualId, storage_path: path })
+                    });
+                    const ctype = fallback.headers.get('content-type') || '';
+                    if (fallback.ok && ctype.indexOf('application/pdf') !== -1) {
+                        const blob = await fallback.blob();
+                        return URL.createObjectURL(blob);
+                    }
+                }
+            } catch (fallbackErr) {
+                console.warn('[PDF Viewer] catalog fallback failed', fallbackErr);
+            }
             const message = data.error || `Access denied or file not found (status ${res.status})`;
             throw new Error(message);
         }
@@ -389,6 +417,7 @@
             };
 
             pdfDoc = await loadingTask.promise;
+            fitPdfToWidth();
             totalPages = pdfDoc.numPages;
             currentPage = 1;
             if (citeLocalPage >= 1) {
@@ -1005,6 +1034,21 @@
         renderPage(currentPage);
         updateZoomInfo();
     }
+
+    function fitPdfToWidth() {
+        const wrap = document.querySelector('.canvas-wrapper');
+        if (!pdfDoc || !wrap) return;
+        pdfDoc.getPage(currentPage || 1).then(function (page) {
+            const base = page.getViewport({ scale: 1 });
+            const width = Math.max(280, wrap.clientWidth - 16);
+            fitScale = width / base.width;
+            renderPage(currentPage || 1);
+        }).catch(function () {});
+    }
+    window.addEventListener('resize', function () {
+        clearTimeout(window._tspPdfResize);
+        window._tspPdfResize = setTimeout(fitPdfToWidth, 150);
+    });
 
     function updateZoomInfo() {
         const zoomInfo = document.getElementById('zoomInfo');
