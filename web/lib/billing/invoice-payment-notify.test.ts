@@ -74,7 +74,16 @@ function notifyWriter(opts?: {
         or() {
           return api;
         },
+        order() {
+          return api;
+        },
         limit() {
+          if (table === 'organization_memberships') {
+            return Promise.resolve({
+              data: [{ user_id: 'user-1', role: 'admin' }],
+              error: null,
+            });
+          }
           return api;
         },
         maybeSingle: async () => {
@@ -84,10 +93,22 @@ function notifyWriter(opts?: {
           if (table === 'service_invoices' && op === 'update') {
             return { data: { id: '44' }, error: null };
           }
+          if (table === 'organizations') {
+            return { data: { id: 42, currency_code: 'usd' }, error: null };
+          }
+          if (table === 'service_invoice_stripe_payments') {
+            return { data: null, error: null };
+          }
           return { data: null, error: null };
         },
       };
       return api;
+    },
+    rpc() {
+      return Promise.resolve({
+        data: { ok: true, claimed: true, status: 'paid', amount_paid: 100 },
+        error: null,
+      });
     },
   };
   return writer;
@@ -109,7 +130,7 @@ test('shop payment notices use general and keep the invoice link', async () => {
   assert.equal(notes[0].type, 'general');
   assert.equal(notes[0].link, '/invoices/new?id=44');
   assert.equal(notes[0].user_id, 'user-1');
-  assert.match(String(notes[0].message), /paid in full on invoice 1044/);
+  assert.match(String(notes[0].message), /payment received on invoice 1044/);
   assert.equal(notificationClickPath(String(notes[0].link), String(notes[0].type), ORIGIN), '/invoices/new?id=44');
 });
 
@@ -155,6 +176,7 @@ test('a rejected notification insert is logged and does not undo a credited paym
         status: 'complete',
         payment_status: 'paid',
         amount_total: 10000,
+        currency: 'usd',
         metadata: { kind: 'invoice_pay', invoice_id: '44' },
       },
     });

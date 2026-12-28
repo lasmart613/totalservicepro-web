@@ -95,6 +95,19 @@ export function isCheckoutSessionCompleted(type: string | null | undefined): boo
   return type === 'checkout.session.completed';
 }
 
+/**
+ * Delayed payment methods finish Checkout before the funds settle.
+ * Credit only when this later event reports the session paid.
+ * The Stripe webhook endpoint must later be subscribed to this event.
+ */
+export function isCheckoutSessionAsyncPaymentSucceeded(type: string | null | undefined): boolean {
+  return type === 'checkout.session.async_payment_succeeded';
+}
+
+export function isCheckoutPaymentEvent(type: string | null | undefined): boolean {
+  return isCheckoutSessionCompleted(type) || isCheckoutSessionAsyncPaymentSucceeded(type);
+}
+
 export function isSubscriptionLifecycle(type: string | null | undefined): boolean {
   return type === 'customer.subscription.created' || type === 'customer.subscription.updated';
 }
