@@ -15,6 +15,7 @@
 
 import { parseJsonField } from './save-helpers.ts';
 import { invoiceStatusBlocksDraftDowngrade } from './invoice-status-guard.ts';
+import { sealClientInvoicePaymentKeys } from './invoice-payment-fields.ts';
 
 export const INVOICE_PAYEE_ORGANIZATION = 'organization';
 export const INVOICE_PAYEE_PERSONAL = 'personal';
@@ -132,11 +133,11 @@ export function invoiceChecksPayableName(
 }
 
 export function mergePayeeIntoInvoiceData(existing: unknown, payee: InvoicePayeeChoice): Record<string, unknown> {
-  return {
+  return sealClientInvoicePaymentKeys(existing, {
     ...parseJsonField(existing),
     payee_kind: payee.payee_kind,
     payee_name: payee.payee_name,
-  };
+  });
 }
 
 /**
