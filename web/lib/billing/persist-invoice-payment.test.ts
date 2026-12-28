@@ -425,7 +425,7 @@ function applyReconcileRpc(
 }
 
 test('an ambiguous legacy session is flagged once and a failed flag write is retryable', async () => {
-  let stored: Record<string, unknown> = {
+  const stored: Record<string, unknown> = {
     id: '44',
     total: 100,
     status: 'paid',
@@ -689,7 +689,7 @@ test('legacy JSON-string invoice_data can still be flagged for reconciliation', 
     stripe_checkout_session_ids: ['cs_test_retry1'],
     last_payment_method: 'Check',
   });
-  let stored: Record<string, unknown> = {
+  const stored: Record<string, unknown> = {
     id: '44',
     total: 100,
     status: 'paid',

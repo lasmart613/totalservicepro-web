@@ -243,36 +243,40 @@ export function buildInvoicePaymentPatch(input: {
   const status = paymentStatusFromAmounts(total, amount_paid);
   const data = parseInvoiceData(input.invoice.invoice_data);
   const sessionId = String(input.sessionId || '').trim();
-  const ids = creditedSessionIds(data);
-  const creditedIds = provenCreditedSessionIds(input.invoice, data);
-  const priorSession = String(data.stripe_checkout_session_id || '').trim();
-  // Keep a previously credited session in the list. An unpaid open link is not
-  // copied forward, so paying that later link can still credit.
-  if (
-    priorSession &&
-    priorSession !== sessionId &&
-    !ids.includes(priorSession) &&
-    alreadyAppliedSession(input.invoice, priorSession)
-  ) {
-    ids.push(priorSession);
-  }
-  if (
-    priorSession &&
-    priorSession !== sessionId &&
-    !creditedIds.includes(priorSession) &&
-    alreadyAppliedSession(input.invoice, priorSession)
-  ) {
-    creditedIds.push(priorSession);
-  }
-  if (sessionId && !ids.includes(sessionId)) ids.push(sessionId);
-  if (sessionId && !creditedIds.includes(sessionId)) creditedIds.push(sessionId);
+  // Only a Stripe Checkout credit writes session history. A cash or check
+  // payment leaves credited-session keys and the reconciliation list exactly
+  // as stored, including when those keys are absent. The browser save then
+  // seals the same stored values, so the payment-field guard can accept it.
   if (sessionId) {
+    const ids = creditedSessionIds(data);
+    const creditedIds = provenCreditedSessionIds(input.invoice, data);
+    const priorSession = String(data.stripe_checkout_session_id || '').trim();
+    // Keep a previously credited session in the list. An unpaid open link is not
+    // copied forward, so paying that later link can still credit.
+    if (
+      priorSession &&
+      priorSession !== sessionId &&
+      !ids.includes(priorSession) &&
+      alreadyAppliedSession(input.invoice, priorSession)
+    ) {
+      ids.push(priorSession);
+    }
+    if (
+      priorSession &&
+      priorSession !== sessionId &&
+      !creditedIds.includes(priorSession) &&
+      alreadyAppliedSession(input.invoice, priorSession)
+    ) {
+      creditedIds.push(priorSession);
+    }
+    if (!ids.includes(sessionId)) ids.push(sessionId);
+    if (!creditedIds.includes(sessionId)) creditedIds.push(sessionId);
     data.stripe_checkout_session_id = sessionId;
     data[CREDITED_CHECKOUT_SESSION_KEY] = sessionId;
     delete data[OPEN_CHECKOUT_SESSION_KEY];
+    if (ids.length) data.stripe_checkout_session_ids = ids;
+    if (creditedIds.length) data[CREDITED_CHECKOUT_SESSIONS_KEY] = creditedIds;
   }
-  if (ids.length) data.stripe_checkout_session_ids = ids;
-  if (creditedIds.length) data[CREDITED_CHECKOUT_SESSIONS_KEY] = creditedIds;
   data.deposit = amount_paid;
   data.balanceDue = money2(Math.max(0, total - amount_paid));
   data.depositMethod = input.method;
