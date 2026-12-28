@@ -160,6 +160,24 @@ test('org resolution and manage rights follow membership', () => {
     }),
     false
   );
+  assert.equal(
+    canManageWanted(post, {
+      userId: 'rejoined-founder',
+      membershipOrgIds: [2655],
+      memberships: [{ organization_id: 2655, role: 'fse' }],
+      supplierPrincipalOrgIds: [2655],
+    }),
+    false
+  );
+  assert.equal(
+    canManageWanted(post, {
+      userId: 'rejoined-claimant',
+      membershipOrgIds: [2655],
+      memberships: [{ organization_id: 2655, role: 'fse' }],
+      supplierPrincipalOrgIds: [2655],
+    }),
+    false
+  );
 });
 
 test('filters match modality, condition, and text', () => {

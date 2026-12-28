@@ -22,14 +22,16 @@
 --
 -- Storefront settings, supplier organization names, and manage-all listing
 -- and Wanted rights go to a current owner, admin, or company_admin, and to
--- a current supplier founder or directory claimant. A founder is
--- organizations.created_by, still an active member, with no shop stamp and
--- no organization_customers link. A claimant is
--- directory_listing_invites.consumed_by. CRM clinic renames by the shop
--- creator, and onboarding renames of a newly created unclaimed organization,
--- stay allowed through org_creator_access. Client updates cannot change
--- organizations.type. Former members stay blocked. Other current members
--- still manage listings they created.
+-- a current supplier founder or directory claimant whose membership role is
+-- still parts_supplier or supplier. A founder is organizations.created_by,
+-- still an active member, with no shop stamp and no organization_customers
+-- link. A claimant is directory_listing_invites.consumed_by with consumed_at
+-- set. A founder or claimant who rejoins with a lower role keeps only that
+-- role's permissions. Other parts_supplier members do not get these rights.
+-- CRM clinic renames by the shop creator, and onboarding renames of a newly
+-- created unclaimed organization, stay allowed through org_creator_access.
+-- Client updates cannot change organizations.type. Former members stay
+-- blocked. Other current members still manage listings they created.
 --
 -- Does not UPDATE listing or Wanted rows. Repo only. Do not apply from
 -- this pull request. Apply after 000935 and 000953.
@@ -77,6 +79,16 @@ BEGIN
   IF NOT public.is_active_org_member(p_org) THEN
     RETURN false;
   END IF;
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.organization_memberships m
+    WHERE m.user_id = auth.uid()
+      AND m.organization_id = p_org
+      AND pg_catalog.lower(pg_catalog.btrim(coalesce(m.role, '')))
+          IN ('parts_supplier', 'supplier')
+  ) THEN
+    RETURN false;
+  END IF;
   SELECT pg_catalog.lower(pg_catalog.btrim(coalesce(o.type, ''))), o.created_by, o.creator_shop_org_id
     INTO v_type, v_created_by, v_stamp
   FROM public.organizations o
@@ -107,7 +119,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.marketplace_supplier_org_principal(bigint) IS
-  '000991: current member who founded this supplier org, or who claimed it on a consumed directory invite.';
+  '000991: current parts_supplier or supplier member who founded this supplier org, or who claimed it on a consumed directory invite.';
 
 REVOKE ALL ON FUNCTION public.marketplace_supplier_org_principal(bigint) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.marketplace_supplier_org_principal(bigint) TO authenticated, service_role;
@@ -136,7 +148,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION public.marketplace_listing_is_org_admin(bigint) IS
-  '000991: current owner, admin, or company_admin, or a current supplier founder or claimant.';
+  '000991: current owner, admin, or company_admin, or a current supplier founder or claimant whose role is still parts_supplier or supplier.';
 
 REVOKE ALL ON FUNCTION public.marketplace_listing_is_org_admin(bigint) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.marketplace_listing_is_org_admin(bigint) TO authenticated, service_role;
@@ -368,7 +380,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.organizations_guard_storefront_settings() IS
-  '000991: storefront fields and supplier org names need a current owner, admin, or company_admin. CRM and unclaimed onboarding renames stay on org_creator_access. Client type changes are refused.';
+  '000991: storefront fields and supplier org names need a current owner, admin, company_admin, or a current supplier founder or claimant whose role is still parts_supplier or supplier. CRM and unclaimed onboarding renames stay on org_creator_access. Client type changes are refused.';
 
 REVOKE ALL ON FUNCTION public.organizations_guard_storefront_settings() FROM PUBLIC, anon, authenticated;
 

@@ -7,6 +7,7 @@
 import { canAccessCompanyProfile, isOwnerish } from './roles.ts';
 import { isOwnerOrgType, isSupplierOrgType } from './org-types.ts';
 import { canManageAllOrgListings } from './marketplace/ownership.ts';
+import { supplierPrincipalRoleMayManage } from './marketplace/supplier-principal.ts';
 
 export function orgProfileRoleMayEdit(
   membershipRole: string | null | undefined,
@@ -36,7 +37,10 @@ export function supplierOrgNameChangeAllowed(
   const current = String(currentName ?? '').trim();
   const next = String(nextName ?? '').trim();
   if (next === current) return true;
-  return canManageAllOrgListings(membershipRole) || supplierPrincipal;
+  return (
+    canManageAllOrgListings(membershipRole) ||
+    (!!supplierPrincipal && supplierPrincipalRoleMayManage(membershipRole))
+  );
 }
 
 export function omitUnchangedOrgName(

@@ -169,6 +169,9 @@ test('supplier name changes are limited to current owners and admins', () => {
   assert.equal(supplierOrgNameChangeAllowed('admin', 'vendor', 'Cedar Parts', 'Cedar West'), true);
   assert.equal(supplierOrgNameChangeAllowed('company_admin', 'parts_supplier', 'Cedar Parts', 'Cedar West'), true);
   assert.equal(supplierOrgNameChangeAllowed('parts_supplier', 'parts_supplier', 'Cedar Parts', 'Cedar West'), false);
+  assert.equal(supplierOrgNameChangeAllowed('parts_supplier', 'parts_supplier', 'Cedar Parts', 'Cedar West', true), true);
+  assert.equal(supplierOrgNameChangeAllowed('supplier', 'vendor', 'Cedar Parts', 'Cedar West', true), true);
+  assert.equal(supplierOrgNameChangeAllowed('fse', 'parts_supplier', 'Cedar Parts', 'Cedar West', true), false);
   assert.equal(supplierOrgNameChangeAllowed('supplier', 'vendor', 'Cedar Parts', 'Cedar West'), false);
   assert.equal(supplierOrgNameChangeAllowed('service_manager', 'parts_supplier', 'Cedar Parts', 'Cedar West'), false);
   assert.equal(supplierOrgNameChangeAllowed('parts_supplier', 'parts_supplier', 'Cedar Parts', 'Cedar Parts'), true);
@@ -224,6 +227,62 @@ test('a current supplier founder with role parts_supplier can rename the organiz
   const json = await res.json();
   assert.equal(res.status, 200, JSON.stringify(json));
   assert.equal(admin.writes[0].payload.name, 'Founder Parts');
+});
+
+test('a supplier founder who left and rejoined as fse cannot rename the organization', async () => {
+  const admin = memoryAdmin({
+    user_profiles: [{ id: 'user-1', organization_id: 42, role: 'parts_supplier' }],
+    organization_memberships: [{ user_id: 'user-1', organization_id: 42, role: 'fse' }],
+    organizations: [{ ...supplierOrg, created_by: 'user-1', creator_shop_org_id: null }],
+    organization_customers: [],
+    directory_listing_invites: [],
+  });
+  const res = await runOrgProfileSave(request({ name: 'Rejoined Founder' }), {
+    user: { id: 'user-1' },
+    adminClient: admin as never,
+    serviceRole: true,
+  });
+  assert.equal(res.status, 403);
+  assert.equal(admin.writes.length, 0);
+});
+
+test('a supplier claimant who left and rejoined as fse cannot rename the organization', async () => {
+  const admin = memoryAdmin({
+    user_profiles: [{ id: 'user-1', organization_id: 42, role: 'parts_supplier' }],
+    organization_memberships: [{ user_id: 'user-1', organization_id: 42, role: 'fse' }],
+    organizations: [{ ...supplierOrg, created_by: 'someone-else', creator_shop_org_id: null }],
+    organization_customers: [],
+    directory_listing_invites: [
+      { organization_id: 42, consumed_by: 'user-1', consumed_at: '2026-12-28T00:00:00Z' },
+    ],
+  });
+  const res = await runOrgProfileSave(request({ name: 'Rejoined Claimant' }), {
+    user: { id: 'user-1' },
+    adminClient: admin as never,
+    serviceRole: true,
+  });
+  assert.equal(res.status, 403);
+  assert.equal(admin.writes.length, 0);
+});
+
+test('a current supplier claimant with role parts_supplier can rename the organization', async () => {
+  const admin = memoryAdmin({
+    user_profiles: [{ id: 'user-1', organization_id: 42, role: 'fse' }],
+    organization_memberships: [{ user_id: 'user-1', organization_id: 42, role: 'parts_supplier' }],
+    organizations: [{ ...supplierOrg, created_by: 'someone-else', creator_shop_org_id: null }],
+    organization_customers: [],
+    directory_listing_invites: [
+      { organization_id: 42, consumed_by: 'user-1', consumed_at: '2026-12-28T00:00:00Z' },
+    ],
+  });
+  const res = await runOrgProfileSave(request({ name: 'Claimed Parts' }), {
+    user: { id: 'user-1' },
+    adminClient: admin as never,
+    serviceRole: true,
+  });
+  const json = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(json));
+  assert.equal(admin.writes[0].payload.name, 'Claimed Parts');
 });
 
 test('a former supplier founder cannot rename the organization', async () => {

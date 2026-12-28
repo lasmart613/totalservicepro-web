@@ -8,6 +8,7 @@ import { EQUIPMENT_TYPE_VALUES, equipmentTypeLabel, normalizeEquipmentType, type
 import { sameOrg } from '../org-membership.ts';
 import { canPostWanted, isAdmin, normalizeRole, type OrgTypeLike, type RoleLike } from '../roles.ts';
 import { actorBelongsToListingOrg, type ListingActor } from './ownership.ts';
+import { supplierPrincipalRoleMayManage } from './supplier-principal.ts';
 
 export const WANTED_POSTING_IS_FREE = true;
 
@@ -310,6 +311,7 @@ export function canManageWanted(post: WantedRecord | null | undefined, actor: Li
     String(row.organization_id) === String(post.organization_id)
   )?.role;
   if (isAdmin(membershipRole) || normalizeRole(membershipRole) === 'owner') return true;
+  if (!supplierPrincipalRoleMayManage(membershipRole)) return false;
   return (actor.supplierPrincipalOrgIds || []).some((id) => sameOrg(id, post.organization_id));
 }
 

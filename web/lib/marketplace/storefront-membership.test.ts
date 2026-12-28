@@ -52,6 +52,38 @@ test('a current supplier founder can change storefront settings', () => {
   assert.equal(decision.ok, true);
 });
 
+test('a founder or claimant who rejoins as fse cannot change storefront settings', () => {
+  const founder = decideStorefrontSellerAccess({
+    caller: caller({
+      userId: 'founder-1',
+      role: 'fse',
+      memberships: [{ organization_id: 42, role: 'fse' }],
+      supplierPrincipalOrgIds: [42],
+    }),
+    membership: { ok: true, member: true, role: 'fse' },
+    org,
+    settings: true,
+    supplierPrincipal: true,
+  });
+  assert.equal(founder.ok, false);
+  if (!founder.ok) assert.equal(founder.status, 403);
+
+  const claimant = decideStorefrontSellerAccess({
+    caller: caller({
+      userId: 'claim-1',
+      role: 'fse',
+      memberships: [{ organization_id: 42, role: 'fse' }],
+      supplierPrincipalOrgIds: [42],
+    }),
+    membership: { ok: true, member: true, role: 'fse' },
+    org,
+    settings: true,
+    supplierPrincipal: true,
+  });
+  assert.equal(claimant.ok, false);
+  if (!claimant.ok) assert.equal(claimant.status, 403);
+});
+
 test('a current parts_supplier member cannot change organization-wide storefront settings', () => {
   const decision = decideStorefrontSellerAccess({
     caller: caller({ role: 'parts_supplier', memberships: [{ organization_id: 42, role: 'parts_supplier' }] }),
@@ -136,6 +168,7 @@ test('storefront and upload routes require current membership before service-rol
   const migration = readFileSync(join(web, 'supabase/migrations/20261228_000991_marketplace_current_membership.sql'), 'utf8');
   assert.match(migration, /organizations_guard_storefront_settings/);
   assert.match(migration, /marketplace_listing_is_org_admin/);
+  assert.match(migration, /IN \('parts_supplier', 'supplier'\)/);
   assert.match(migration, /org_creator_access/);
   assert.match(migration, /org_unclaimed_new/);
   assert.match(migration, /organization type cannot be changed by the client/);

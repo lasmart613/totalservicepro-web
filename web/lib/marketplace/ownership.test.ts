@@ -156,6 +156,27 @@ test('a current supplier founder can manage a teammate listing', () => {
   );
 });
 
+test('a founder or claimant who rejoins as fse cannot manage a teammate listing', () => {
+  assert.equal(
+    canManageMarketplaceListing(listing, {
+      userId: 'founder-1',
+      membershipOrgIds: [42],
+      memberships: [{ organization_id: 42, role: 'fse' }],
+      supplierPrincipalOrgIds: [42],
+    }),
+    false
+  );
+  assert.equal(
+    canManageMarketplaceListing(listing, {
+      userId: 'claim-1',
+      membershipOrgIds: [42],
+      memberships: [{ organization_id: 42, role: 'fse' }],
+      supplierPrincipalOrgIds: [42],
+    }),
+    false
+  );
+});
+
 test('a former supplier founder cannot manage a teammate listing', () => {
   assert.equal(
     canManageMarketplaceListing(listing, {

@@ -7,6 +7,7 @@
 
 import { sameOrg } from '../org-membership.ts';
 import { isAdmin, isSupplier, normalizeRole, type OrgTypeLike, type RoleLike } from '../roles.ts';
+import { supplierPrincipalRoleMayManage } from './supplier-principal.ts';
 
 export type ListingOwnershipFields = {
   seller_id?: string | null;
@@ -99,7 +100,12 @@ export function canManageMarketplaceListing(
   if (listing.organization_id == null) return isListingOwner(listing, actor.userId);
   if (!actorIsCurrentOrgMember(listing, actor)) return false;
   if (isListingOwner(listing, actor.userId)) return true;
-  if (actorIsSupplierPrincipal(listing.organization_id, actor)) return true;
+  if (
+    actorIsSupplierPrincipal(listing.organization_id, actor) &&
+    supplierPrincipalRoleMayManage(actorListingOrgRole(listing, actor))
+  ) {
+    return true;
+  }
   return canManageAllOrgListings(actorListingOrgRole(listing, actor));
 }
 

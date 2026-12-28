@@ -256,7 +256,9 @@ INSERT INTO auth.users (id) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000007'),
   ('aaaaaaaa-0000-4000-8000-000000000008'),
   ('aaaaaaaa-0000-4000-8000-000000000009'),
-  ('aaaaaaaa-0000-4000-8000-000000000010');
+  ('aaaaaaaa-0000-4000-8000-000000000010'),
+  ('aaaaaaaa-0000-4000-8000-000000000011'),
+  ('aaaaaaaa-0000-4000-8000-000000000012');
 CREATE POLICY organizations_member_update ON public.organizations
   FOR UPDATE TO authenticated
   USING (public.org_creator_access(id, created_by, created_at))
@@ -277,7 +279,9 @@ VALUES
   (88505, 'parts_supplier', 'New Supplier', 'aaaaaaaa-0000-4000-8000-000000000006', now(), false, NULL, NULL),
   (88506, 'parts_supplier', 'Founded Parts', 'aaaaaaaa-0000-4000-8000-000000000008', now() - interval '10 days', true, 'founded-parts', 'Founded'),
   (88508, 'parts_supplier', 'Former Founded', 'aaaaaaaa-0000-4000-8000-000000000009', now() - interval '10 days', false, NULL, NULL),
-  (88509, 'parts_supplier', 'Claimed Parts', NULL, now() - interval '10 days', true, 'claimed-parts', 'Claimed');
+  (88509, 'parts_supplier', 'Claimed Parts', NULL, now() - interval '10 days', true, 'claimed-parts', 'Claimed'),
+  (88510, 'parts_supplier', 'Rejoined Founded', 'aaaaaaaa-0000-4000-8000-000000000011', now() - interval '10 days', true, 'rejoined-founded', 'Founded'),
+  (88511, 'parts_supplier', 'Rejoined Claimed', NULL, now() - interval '10 days', true, 'rejoined-claimed', 'Claimed');
 INSERT INTO public.user_profiles (id, organization_id, role) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000001', 88501, 'owner'),
   ('aaaaaaaa-0000-4000-8000-000000000002', 88501, 'parts_supplier'),
@@ -288,23 +292,34 @@ INSERT INTO public.user_profiles (id, organization_id, role) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000007', 88503, 'fse'),
   ('aaaaaaaa-0000-4000-8000-000000000008', 88506, 'parts_supplier'),
   ('aaaaaaaa-0000-4000-8000-000000000009', 88508, 'parts_supplier'),
-  ('aaaaaaaa-0000-4000-8000-000000000010', 88509, 'parts_supplier');
+  ('aaaaaaaa-0000-4000-8000-000000000010', 88509, 'parts_supplier'),
+  ('aaaaaaaa-0000-4000-8000-000000000011', 88510, 'fse'),
+  ('aaaaaaaa-0000-4000-8000-000000000012', 88511, 'fse');
 INSERT INTO public.organization_memberships (user_id, organization_id, role) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000001', 88501, 'owner'),
   ('aaaaaaaa-0000-4000-8000-000000000002', 88501, 'parts_supplier'),
   ('aaaaaaaa-0000-4000-8000-000000000003', 88501, 'fse'),
   ('aaaaaaaa-0000-4000-8000-000000000005', 88503, 'fse'),
   ('aaaaaaaa-0000-4000-8000-000000000008', 88506, 'parts_supplier'),
-  ('aaaaaaaa-0000-4000-8000-000000000010', 88509, 'parts_supplier');
+  ('aaaaaaaa-0000-4000-8000-000000000010', 88509, 'parts_supplier'),
+  ('aaaaaaaa-0000-4000-8000-000000000011', 88510, 'fse'),
+  ('aaaaaaaa-0000-4000-8000-000000000012', 88511, 'fse');
 INSERT INTO public.organization_customers (customer_organization_id, service_organization_id)
 VALUES (88504, 88503);
 INSERT INTO public.directory_listing_invites (organization_id, consumed_by, consumed_at)
-VALUES (88509, 'aaaaaaaa-0000-4000-8000-000000000010', now());
+VALUES
+  (88509, 'aaaaaaaa-0000-4000-8000-000000000010', now()),
+  (88511, 'aaaaaaaa-0000-4000-8000-000000000012', now());
 INSERT INTO public.marketplace_listings (id, seller_id, created_by, organization_id, title, status)
 VALUES
-  ('11111111-0000-4000-8000-000000000008', 'aaaaaaaa-0000-4000-8000-000000000002', 'aaaaaaaa-0000-4000-8000-000000000002', 88506, 'Founded teammate', 'draft');
+  ('11111111-0000-4000-8000-000000000008', 'aaaaaaaa-0000-4000-8000-000000000002', 'aaaaaaaa-0000-4000-8000-000000000002', 88506, 'Founded teammate', 'draft'),
+  ('11111111-0000-4000-8000-000000000011', 'aaaaaaaa-0000-4000-8000-000000000002', 'aaaaaaaa-0000-4000-8000-000000000002', 88510, 'Rejoined founder teammate', 'draft'),
+  ('11111111-0000-4000-8000-000000000012', 'aaaaaaaa-0000-4000-8000-000000000002', 'aaaaaaaa-0000-4000-8000-000000000002', 88511, 'Rejoined claimant teammate', 'draft');
 INSERT INTO public.marketplace_wanted (id, created_by, organization_id, title, status)
-VALUES ('22222222-0000-4000-8000-000000000008', 'aaaaaaaa-0000-4000-8000-000000000002', 88506, 'Founded wanted', 'open');
+VALUES
+  ('22222222-0000-4000-8000-000000000008', 'aaaaaaaa-0000-4000-8000-000000000002', 88506, 'Founded wanted', 'open'),
+  ('22222222-0000-4000-8000-000000000011', 'aaaaaaaa-0000-4000-8000-000000000002', 88510, 'Rejoined founder wanted', 'open'),
+  ('22222222-0000-4000-8000-000000000012', 'aaaaaaaa-0000-4000-8000-000000000002', 88511, 'Rejoined claimant wanted', 'open');
 -- user 4 is a former member: profile still names the org, membership is gone.
 -- user 7 is a former shop member: created nothing, membership on the shop is gone.
 
@@ -527,6 +542,65 @@ DO $$ BEGIN
     RAISE EXCEPTION 'FAIL supplier claimant manage rights';
   END IF;
   RAISE NOTICE 'PASS current supplier claimant is a current organization principal';
+END $$;
+RESET ROLE;
+
+-- A founder or claimant who left and rejoined as fse keeps only that role.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000011');
+SET ROLE authenticated;
+DO $$ DECLARE n int; BEGIN
+  IF public.marketplace_supplier_org_principal(88510) THEN
+    RAISE EXCEPTION 'FAIL rejoined founder principal';
+  END IF;
+  IF public.marketplace_listing_is_org_admin(88510) THEN
+    RAISE EXCEPTION 'FAIL rejoined founder org admin';
+  END IF;
+  BEGIN
+    UPDATE public.organizations
+       SET name = 'Rejoined founder rename', storefront_enabled = false
+     WHERE id = 88510;
+    GET DIAGNOSTICS n = ROW_COUNT;
+  EXCEPTION WHEN insufficient_privilege THEN
+    n := 0;
+  END;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL rejoined founder renamed or changed storefront';
+  END IF;
+  UPDATE public.marketplace_listings SET title = 'rejoined founder edit' WHERE id = '11111111-0000-4000-8000-000000000011';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL rejoined founder managed a teammate listing';
+  END IF;
+  IF public.marketplace_wanted_can_manage(88510, 'aaaaaaaa-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'FAIL rejoined founder wanted manage';
+  END IF;
+  RAISE NOTICE 'PASS founder who rejoins as fse loses organization-wide rights';
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+  IF (SELECT name FROM public.organizations WHERE id = 88510) IS DISTINCT FROM 'Rejoined Founded' THEN
+    RAISE EXCEPTION 'FAIL rejoined founder renamed organization';
+  END IF;
+END $$;
+
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000012');
+SET ROLE authenticated;
+DO $$ DECLARE n int; BEGIN
+  IF public.marketplace_supplier_org_principal(88511) THEN
+    RAISE EXCEPTION 'FAIL rejoined claimant principal';
+  END IF;
+  IF public.marketplace_listing_is_org_admin(88511) THEN
+    RAISE EXCEPTION 'FAIL rejoined claimant org admin';
+  END IF;
+  UPDATE public.marketplace_listings SET title = 'rejoined claimant edit' WHERE id = '11111111-0000-4000-8000-000000000012';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL rejoined claimant managed a teammate listing';
+  END IF;
+  IF public.marketplace_wanted_can_manage(88511, 'aaaaaaaa-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'FAIL rejoined claimant wanted manage';
+  END IF;
+  RAISE NOTICE 'PASS claimant who rejoins as fse loses organization-wide rights';
 END $$;
 RESET ROLE;
 

@@ -48,6 +48,9 @@ test('storefront settings are limited to current owners and admins', () => {
   assert.equal(canManageStorefrontSettings('admin'), true);
   assert.equal(canManageStorefrontSettings('company_admin'), true);
   assert.equal(canManageStorefrontSettings('parts_supplier'), false);
+  assert.equal(canManageStorefrontSettings('parts_supplier', true), true);
+  assert.equal(canManageStorefrontSettings('supplier', true), true);
+  assert.equal(canManageStorefrontSettings('fse', true), false);
   assert.equal(canManageStorefrontSettings('fse'), false);
 });
 

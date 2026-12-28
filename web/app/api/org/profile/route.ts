@@ -9,7 +9,7 @@ import {
   MEMBERSHIP_LOOKUP_ERROR,
 } from '@/lib/org-current-membership';
 import { omitUnchangedOrgName, orgProfileRoleMayEdit, supplierOrgNameChangeAllowed } from '@/lib/org-profile-auth';
-import { lookupSupplierPrincipal } from '@/lib/marketplace/supplier-principal';
+import { lookupSupplierPrincipal, supplierPrincipalRoleMayManage } from '@/lib/marketplace/supplier-principal';
 import { companyBrandingEnabled, normalizeHex, type CompanyThemeSource } from '@/lib/company-theme';
 import { canEditOrgCurrency, validateOrgMoneyFields } from '@/lib/org-money';
 import { parseOrgTimeZone } from '@/lib/org-timezone';
@@ -161,7 +161,9 @@ export async function runOrgProfileSave(req: NextRequest, deps: OrgProfileDeps =
 
     const supplierPrincipal = await lookupSupplierPrincipal(admin, user.id, linkedId, true);
     const supplierAdmin =
-      isSupplierOrgType(org.type) && (canManageAllOrgListings(membershipRole) || supplierPrincipal);
+      isSupplierOrgType(org.type) &&
+      (canManageAllOrgListings(membershipRole) ||
+        (supplierPrincipal && supplierPrincipalRoleMayManage(membershipRole)));
     if (!supplierAdmin && (isOwnerish(membershipRole, org.type) || isOwnerOrgType(org.type))) {
       const t = String(org.type || '').toLowerCase();
       if (t && !isOwnerOrgType(t) && t !== 'customer') {
