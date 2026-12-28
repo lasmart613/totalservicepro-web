@@ -9,6 +9,14 @@
 -- other current members manage only listings they created.
 -- parts_supplier / vendor membership alone no longer grants manage-all.
 --
+-- Insert: "Authed users can create listings" still requires seller_id =
+-- auth.uid(), and an organization listing also requires current membership.
+-- Personal listings with no organization stay allowed.
+-- Read: "Anyone can view active listings" still shows active listings.
+-- A seller can read their own listing only when it is personal or they are
+-- still a current member of its organization. Former sellers cannot read
+-- their old organization's draft listings.
+--
 -- Wanted: marketplace_wanted_can_manage and the message SELECT policy
 -- require a current organization_memberships row.
 --
@@ -93,8 +101,8 @@ $$;
 COMMENT ON FUNCTION public.marketplace_listing_can_manage(bigint, uuid, uuid) IS
   '000991: personal listings stay with the seller or creator. Org listings need current membership; owners and admins manage all, other members manage rows they created.';
 
-REVOKE ALL ON FUNCTION public.marketplace_listing_can_manage(bigint, uuid, uuid) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.marketplace_listing_can_manage(bigint, uuid, uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.marketplace_listing_can_manage(bigint, uuid, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.marketplace_listing_can_manage(bigint, uuid, uuid) TO anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.marketplace_listing_private(p_id uuid)
 RETURNS jsonb
@@ -124,6 +132,31 @@ COMMENT ON FUNCTION public.marketplace_listing_private(uuid) IS
 
 REVOKE ALL ON FUNCTION public.marketplace_listing_private(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.marketplace_listing_private(uuid) TO authenticated, service_role;
+
+DROP POLICY IF EXISTS "Authed users can create listings" ON public.marketplace_listings;
+CREATE POLICY "Authed users can create listings" ON public.marketplace_listings
+  FOR INSERT
+  WITH CHECK (
+    seller_id = auth.uid()
+    AND (
+      organization_id IS NULL
+      OR public.is_active_org_member(organization_id)
+    )
+  );
+
+DROP POLICY IF EXISTS "Anyone can view active listings" ON public.marketplace_listings;
+CREATE POLICY "Anyone can view active listings" ON public.marketplace_listings
+  FOR SELECT
+  USING (
+    status = 'active'::text
+    OR (
+      seller_id = auth.uid()
+      AND (
+        organization_id IS NULL
+        OR public.is_active_org_member(organization_id)
+      )
+    )
+  );
 
 DROP POLICY IF EXISTS "Owners manage own listings" ON public.marketplace_listings;
 CREATE POLICY "Owners manage own listings" ON public.marketplace_listings

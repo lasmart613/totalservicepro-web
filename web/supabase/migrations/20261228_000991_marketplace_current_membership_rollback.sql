@@ -23,6 +23,16 @@ $$;
 COMMENT ON FUNCTION public.marketplace_listing_private(uuid) IS
   '000935: serial_number/notes/details for the listing seller, creator or a member of its org; NULL otherwise.';
 
+DROP POLICY IF EXISTS "Authed users can create listings" ON public.marketplace_listings;
+CREATE POLICY "Authed users can create listings" ON public.marketplace_listings
+  FOR INSERT
+  WITH CHECK (seller_id = auth.uid());
+
+DROP POLICY IF EXISTS "Anyone can view active listings" ON public.marketplace_listings;
+CREATE POLICY "Anyone can view active listings" ON public.marketplace_listings
+  FOR SELECT
+  USING ((status = 'active'::text) OR (seller_id = auth.uid()));
+
 DROP POLICY IF EXISTS "Owners manage own listings" ON public.marketplace_listings;
 CREATE POLICY "Owners manage own listings" ON public.marketplace_listings
   FOR ALL

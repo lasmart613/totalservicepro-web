@@ -151,6 +151,12 @@ test('migration is free, RLS-locked, and rolls back without touching other table
   assert.match(membership, /000991/);
   assert.match(membership, /marketplace_listing_can_manage/);
   assert.match(membership, /is_active_org_member\(p_org\)/);
+  assert.match(membership, /Authed users can create listings/);
+  assert.match(membership, /Anyone can view active listings/);
+  assert.match(membership, /organization_id IS NULL/);
+  const membershipDown = read('supabase/migrations/20261228_000991_marketplace_current_membership_rollback.sql');
+  assert.match(membershipDown, /WITH CHECK \(seller_id = auth\.uid\(\)\)/);
+  assert.match(membershipDown, /\(status = 'active'::text\) OR \(seller_id = auth\.uid\(\)\)/);
   assert.doesNotMatch(membership, /organization_id\s*=\s*(4|153|154|1005|2616|5509)\b/);
   assert.match(up, /status IN \('open', 'filled', 'closed'\)/);
   assert.match(up, /contact_via IN \('message', 'org'\)/);

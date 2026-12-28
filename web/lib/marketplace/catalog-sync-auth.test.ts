@@ -19,7 +19,18 @@ test('only the listing owner or a seller-org manager may sync the catalog', () =
     callerMaySyncPartCatalog(listing, { userId: 'u-tech', orgId: 'org-s', role: 'fse' }),
     false
   );
-  assert.equal(callerMaySyncPartCatalog(listing, { userId: 'u-seller' }), true);
+  assert.equal(callerMaySyncPartCatalog(listing, { userId: 'u-seller' }), false);
+  assert.equal(
+    callerMaySyncPartCatalog(listing, { userId: 'u-seller', membershipOrgIds: ['org-s'] }),
+    true
+  );
+  assert.equal(
+    callerMaySyncPartCatalog(
+      { seller_id: 'u-seller', created_by: 'u-seller', organization_id: null },
+      { userId: 'u-seller' }
+    ),
+    true
+  );
   assert.equal(
     callerMaySyncPartCatalog(listing, {
       userId: 'u-admin',

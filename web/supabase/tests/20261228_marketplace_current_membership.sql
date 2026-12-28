@@ -43,7 +43,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
     WHERE m.user_id = auth.uid() AND m.organization_id = p_org
   );
 $$;
-GRANT EXECUTE ON FUNCTION public.is_active_org_member(bigint) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.is_active_org_member(bigint) TO anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.get_my_org_id() RETURNS bigint
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
@@ -63,9 +63,19 @@ CREATE TABLE public.marketplace_listings (
   details jsonb DEFAULT '{}'::jsonb
 );
 ALTER TABLE public.marketplace_listings ENABLE ROW LEVEL SECURITY;
+GRANT SELECT ON public.marketplace_listings TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.marketplace_listings TO authenticated;
 GRANT ALL ON public.marketplace_listings TO service_role;
 
+CREATE POLICY "Anyone can view active listings" ON public.marketplace_listings
+  FOR SELECT
+  USING ((status = 'active'::text) OR (seller_id = auth.uid()));
+CREATE POLICY "Authed users can create listings" ON public.marketplace_listings
+  FOR INSERT
+  WITH CHECK (seller_id = auth.uid());
+CREATE POLICY "Authenticated can view active listings" ON public.marketplace_listings
+  FOR SELECT TO authenticated
+  USING (status = 'active'::text);
 CREATE POLICY "Owners manage own listings" ON public.marketplace_listings
   USING ((seller_id = auth.uid()) OR (created_by = auth.uid()))
   WITH CHECK ((seller_id = auth.uid()) OR (created_by = auth.uid()));
@@ -161,7 +171,8 @@ INSERT INTO public.marketplace_listings (id, seller_id, created_by, organization
 VALUES
   ('11111111-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-000000000003', 'aaaaaaaa-0000-4000-8000-000000000003', 88501, 'Tech listing', 'draft', 'SN-1', 'note', '{"sku":"A"}'),
   ('11111111-0000-4000-8000-000000000002', 'aaaaaaaa-0000-4000-8000-000000000004', 'aaaaaaaa-0000-4000-8000-000000000004', 88501, 'Former listing', 'draft', 'SN-2', 'secret', '{"sku":"B"}'),
-  ('11111111-0000-4000-8000-000000000003', 'aaaaaaaa-0000-4000-8000-000000000004', 'aaaaaaaa-0000-4000-8000-000000000004', NULL, 'Personal listing', 'draft', 'SN-3', 'mine', '{"sku":"C"}');
+  ('11111111-0000-4000-8000-000000000003', 'aaaaaaaa-0000-4000-8000-000000000004', 'aaaaaaaa-0000-4000-8000-000000000004', NULL, 'Personal listing', 'draft', 'SN-3', 'mine', '{"sku":"C"}'),
+  ('11111111-0000-4000-8000-000000000004', 'aaaaaaaa-0000-4000-8000-000000000003', 'aaaaaaaa-0000-4000-8000-000000000003', 88501, 'Public listing', 'active', 'SN-4', 'public', '{"sku":"D"}');
 
 INSERT INTO public.marketplace_wanted (id, created_by, organization_id, title, status)
 VALUES ('22222222-0000-4000-8000-000000000001', 'aaaaaaaa-0000-4000-8000-000000000004', 88501, 'Need a laser', 'closed');
@@ -264,5 +275,137 @@ DO $$ BEGIN
   RAISE NOTICE 'PASS current owner still reads Wanted posts and messages';
 END $$;
 RESET ROLE;
+
+-- Anonymous readers see an active listing and cannot insert or read a draft.
+SELECT pg_temp.as_user('');
+SET ROLE anon;
+DO $$ DECLARE n int; BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000004') THEN
+    RAISE EXCEPTION 'FAIL anonymous active listing read';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'FAIL anonymous draft listing read';
+  END IF;
+  BEGIN
+    INSERT INTO public.marketplace_listings (seller_id, title, status, organization_id)
+    VALUES ('aaaaaaaa-0000-4000-8000-000000000003', 'anon insert', 'draft', NULL);
+    GET DIAGNOSTICS n = ROW_COUNT;
+  EXCEPTION WHEN insufficient_privilege OR check_violation THEN
+    n := 0;
+  END;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL anonymous listing insert';
+  END IF;
+  RAISE NOTICE 'PASS anonymous user reads active listings only and cannot insert';
+END $$;
+RESET ROLE;
+
+-- A personal listing with no organization can still be created and read.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000004');
+SET ROLE authenticated;
+DO $$ BEGIN
+  INSERT INTO public.marketplace_listings (id, seller_id, created_by, organization_id, title, status)
+  VALUES ('11111111-0000-4000-8000-000000000005', 'aaaaaaaa-0000-4000-8000-000000000004', 'aaaaaaaa-0000-4000-8000-000000000004', NULL, 'Android personal', 'draft');
+  IF NOT EXISTS (SELECT 1 FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000005') THEN
+    RAISE EXCEPTION 'FAIL personal listing insert or read';
+  END IF;
+  RAISE NOTICE 'PASS personal listing stays available without an organization';
+END $$;
+RESET ROLE;
+
+-- A current member can create and read an organization draft.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000003');
+SET ROLE authenticated;
+DO $$ BEGIN
+  INSERT INTO public.marketplace_listings (id, seller_id, created_by, organization_id, title, status)
+  VALUES ('11111111-0000-4000-8000-000000000006', 'aaaaaaaa-0000-4000-8000-000000000003', 'aaaaaaaa-0000-4000-8000-000000000003', 88501, 'Member draft', 'draft');
+  IF NOT EXISTS (SELECT 1 FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000006') THEN
+    RAISE EXCEPTION 'FAIL current member org listing insert or read';
+  END IF;
+  RAISE NOTICE 'PASS current member creates and reads an organization listing';
+END $$;
+RESET ROLE;
+
+-- A former member cannot create an organization listing or read its draft.
+-- The public active listing stays visible.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000004');
+SET ROLE authenticated;
+DO $$ DECLARE n int; BEGIN
+  BEGIN
+    INSERT INTO public.marketplace_listings (seller_id, created_by, organization_id, title, status)
+    VALUES (
+      'aaaaaaaa-0000-4000-8000-000000000004',
+      'aaaaaaaa-0000-4000-8000-000000000004',
+      88501,
+      'former org insert',
+      'draft'
+    );
+    GET DIAGNOSTICS n = ROW_COUNT;
+  EXCEPTION WHEN insufficient_privilege OR check_violation THEN
+    n := 0;
+  END;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL former member created an organization listing';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000002') THEN
+    RAISE EXCEPTION 'FAIL former member read an old organization draft';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000004') THEN
+    RAISE EXCEPTION 'FAIL former member lost public active listing read';
+  END IF;
+  RAISE NOTICE 'PASS former member cannot create or read an old organization draft';
+END $$;
+RESET ROLE;
+
+-- No remaining permissive policy grants the former seller the old draft.
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'marketplace_listings'
+      AND policyname = 'Anyone can view active listings'
+      AND qual = '((status = ''active''::text) OR (seller_id = auth.uid()))'
+  ) THEN
+    RAISE EXCEPTION 'FAIL read policy still lets a seller read every own listing';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'marketplace_listings'
+      AND policyname = 'Authed users can create listings'
+      AND with_check = '(seller_id = auth.uid())'
+  ) THEN
+    RAISE EXCEPTION 'FAIL insert policy still checks only the seller';
+  END IF;
+  RAISE NOTICE 'PASS remaining listing policies do not restore the former-member access';
+END $$;
+
+\ir ../migrations/20261228_000991_marketplace_current_membership_rollback.sql
+
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'marketplace_listings'
+      AND policyname = 'Authed users can create listings'
+      AND with_check = '(seller_id = auth.uid())'
+  ) THEN
+    RAISE EXCEPTION 'FAIL rollback insert policy';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'marketplace_listings'
+      AND policyname = 'Anyone can view active listings'
+      AND qual = '((status = ''active''::text) OR (seller_id = auth.uid()))'
+  ) THEN
+    RAISE EXCEPTION 'FAIL rollback read policy';
+  END IF;
+  RAISE NOTICE 'PASS rollback restores the live insert and read policies';
+END $$;
+
+\ir ../migrations/20261228_000991_marketplace_current_membership.sql
 
 SELECT '000991 proof ok' AS status;
