@@ -11,8 +11,11 @@
 -- the public pay page or to satisfy its session check:
 --   * payment_url
 --   * any top-level key whose name contains checkout_session
---     (including stripe_open_checkout_session_id)
+--     (including stripe_open_checkout_session_id and
+--     stripe_checkout_sessions_needing_reconciliation)
 --   * stripe_credited_session_id
+--   * stripe_credited_session_ids
+--   * stripe_checkout_sessions_needing_reconciliation
 --   * stripe_checkout_expired_ids
 --   * stripe_checkout_expired_at
 -- Other invoice_data keys still save. A signed-in write that keeps these
@@ -99,6 +102,8 @@ BEGIN
     lower(e.key) = 'payment_url'
     OR position('checkout_session' IN lower(e.key)) > 0
     OR lower(e.key) = 'stripe_credited_session_id'
+    OR lower(e.key) = 'stripe_credited_session_ids'
+    OR lower(e.key) = 'stripe_checkout_sessions_needing_reconciliation'
     OR lower(e.key) = 'stripe_checkout_expired_ids'
     OR lower(e.key) = 'stripe_checkout_expired_at'
   )
@@ -139,6 +144,8 @@ BEGIN
     lower(e.key) = 'payment_url'
     OR position('checkout_session' IN lower(e.key)) > 0
     OR lower(e.key) = 'stripe_credited_session_id'
+    OR lower(e.key) = 'stripe_credited_session_ids'
+    OR lower(e.key) = 'stripe_checkout_sessions_needing_reconciliation'
     OR lower(e.key) = 'stripe_checkout_expired_ids'
     OR lower(e.key) = 'stripe_checkout_expired_at'
   )

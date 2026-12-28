@@ -26,9 +26,35 @@ test('000986 locks payment fields and the rollback restores the 000803 guard', (
   assert.match(forward, /stripe_credited_session_id/);
   assert.match(forward, /stripe_checkout_expired_at/);
   assert.match(forward, /TG_OP = 'INSERT'/);
+  assert.match(forward, /invoice payment fields cannot be set by the client/);
   assert.match(forward, /invoice payment fields cannot be changed by the client/);
+  assert.match(forward, /invoice_data must be a JSON object/);
   assert.match(forward, /Do not apply this file to production/);
+
+  const lockedKeys = [
+    "lower\\(e\\.key\\) = 'stripe_credited_session_ids'",
+    "lower\\(e\\.key\\) = 'stripe_checkout_sessions_needing_reconciliation'",
+    "lower\\(e\\.key\\) = 'stripe_credited_session_id'",
+    "lower\\(e\\.key\\) = 'stripe_checkout_expired_ids'",
+    "lower\\(e\\.key\\) = 'stripe_checkout_expired_at'",
+    "lower\\(e\\.key\\) = 'payment_url'",
+  ];
+  for (const key of lockedKeys) {
+    const hits = forward.match(new RegExp(key, 'g')) || [];
+    assert.equal(hits.length, 2, `${key} must be locked on insert and update`);
+  }
+  assert.equal((forward.match(/position\('checkout_session' IN lower\(e\.key\)\) > 0/g) || []).length, 2);
+
+  assert.match(rollback, /SECURITY DEFINER/);
+  assert.match(rollback, /IF auth\.uid\(\) IS NULL THEN/);
+  assert.match(rollback, /stripe_session_id cannot be set by the client/);
   assert.match(rollback, /stripe_session_id cannot be changed by the client/);
   assert.doesNotMatch(rollback, /invoice payment fields cannot be changed by the client/);
+  assert.doesNotMatch(rollback, /stripe_credited_session_ids/);
+  assert.doesNotMatch(rollback, /stripe_checkout_sessions_needing_reconciliation/);
+  assert.match(original, /SECURITY DEFINER/);
+  assert.match(original, /IF auth\.uid\(\) IS NULL THEN/);
+  assert.match(original, /stripe_session_id cannot be set by the client/);
   assert.match(original, /stripe_session_id cannot be changed by the client/);
+  assert.doesNotMatch(original, /invoice payment fields/);
 });
