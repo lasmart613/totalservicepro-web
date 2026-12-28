@@ -30,6 +30,21 @@ test('000986 locks payment fields and the rollback restores the 000803 guard', (
   assert.match(forward, /invoice payment fields cannot be changed by the client/);
   assert.match(forward, /invoice_data must be a JSON object/);
   assert.match(forward, /Do not apply this file to production/);
+  const updateGuard = forward.slice(forward.indexOf("IF TG_OP = 'INSERT' THEN"));
+  const sessionCheck = updateGuard.indexOf('stripe_session_id cannot be changed by the client');
+  const legacyReturn = updateGuard.indexOf('invoice_data cannot be changed by the client');
+  const eachCall = updateGuard.indexOf('jsonb_each(new_data)');
+  assert.equal(sessionCheck >= 0 && legacyReturn > sessionCheck && eachCall > legacyReturn, true);
+  const sqlProof = readFileSync(
+    join(here, '../../supabase/tests/20261227_service_invoice_payment_url_guard.sql'),
+    'utf8'
+  );
+  assert.match(sqlProof, /legacy-string/);
+  assert.match(sqlProof, /legacy-array/);
+  assert.match(sqlProof, /'12'::jsonb/);
+  assert.match(sqlProof, /Unrelated signed-in updates succeed/);
+  assert.match(sqlProof, /stripe_session_id cannot be changed by the client/);
+  assert.match(sqlProof, /invoice_data cannot be changed by the client/);
 
   const lockedKeys = [
     "lower\\(e\\.key\\) = 'stripe_credited_session_ids'",

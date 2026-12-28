@@ -80,14 +80,33 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF NEW.invoice_data IS NOT NULL
-     AND jsonb_typeof(NEW.invoice_data::jsonb) IS DISTINCT FROM 'object'
-     AND (
-       TG_OP = 'INSERT'
-       OR OLD.invoice_data IS NULL
-       OR NEW.invoice_data::jsonb IS DISTINCT FROM OLD.invoice_data::jsonb
-     ) THEN
-    RAISE EXCEPTION 'invoice_data must be a JSON object';
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.stripe_session_id IS NOT NULL THEN
+      RAISE EXCEPTION 'stripe_session_id cannot be set by the client';
+    END IF;
+    IF NEW.invoice_data IS NOT NULL
+       AND jsonb_typeof(NEW.invoice_data::jsonb) IS DISTINCT FROM 'object' THEN
+      RAISE EXCEPTION 'invoice_data must be a JSON object';
+    END IF;
+  ELSE
+    IF NEW.stripe_session_id IS DISTINCT FROM OLD.stripe_session_id THEN
+      RAISE EXCEPTION 'stripe_session_id cannot be changed by the client';
+    END IF;
+    -- Legacy string, array, or number invoice_data is not an object.
+    -- jsonb_each cannot run on those values. An unrelated update that leaves
+    -- the legacy value unchanged is allowed after the stripe_session_id check.
+    IF OLD.invoice_data IS NOT NULL
+       AND jsonb_typeof(OLD.invoice_data::jsonb) IS DISTINCT FROM 'object' THEN
+      IF NEW.invoice_data IS NULL
+         OR NEW.invoice_data::jsonb IS DISTINCT FROM OLD.invoice_data::jsonb THEN
+        RAISE EXCEPTION 'invoice_data cannot be changed by the client';
+      END IF;
+      RETURN NEW;
+    END IF;
+    IF NEW.invoice_data IS NOT NULL
+       AND jsonb_typeof(NEW.invoice_data::jsonb) IS DISTINCT FROM 'object' THEN
+      RAISE EXCEPTION 'invoice_data must be a JSON object';
+    END IF;
   END IF;
 
   new_data := CASE
@@ -110,24 +129,8 @@ BEGIN
   AND jsonb_typeof(e.value) IS DISTINCT FROM 'null';
 
   IF TG_OP = 'INSERT' THEN
-    IF NEW.stripe_session_id IS NOT NULL THEN
-      RAISE EXCEPTION 'stripe_session_id cannot be set by the client';
-    END IF;
     IF new_locked <> '{}'::jsonb THEN
       RAISE EXCEPTION 'invoice payment fields cannot be set by the client';
-    END IF;
-    RETURN NEW;
-  END IF;
-
-  IF NEW.stripe_session_id IS DISTINCT FROM OLD.stripe_session_id THEN
-    RAISE EXCEPTION 'stripe_session_id cannot be changed by the client';
-  END IF;
-
-  IF OLD.invoice_data IS NOT NULL
-     AND jsonb_typeof(OLD.invoice_data::jsonb) IS DISTINCT FROM 'object' THEN
-    IF NEW.invoice_data IS NULL
-       OR NEW.invoice_data::jsonb IS DISTINCT FROM OLD.invoice_data::jsonb THEN
-      RAISE EXCEPTION 'invoice_data cannot be changed by the client';
     END IF;
     RETURN NEW;
   END IF;
