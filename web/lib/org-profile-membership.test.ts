@@ -36,6 +36,13 @@ function memoryAdmin(
           pendingUpdate = payload;
           return api;
         },
+        limit: async (count: number) => {
+          if (opts.failMembership && table === 'organization_memberships') {
+            return { data: null, error: { message: 'db down' } };
+          }
+          const found = (tables[table] || []).filter(match).slice(0, count);
+          return { data: found, error: null };
+        },
         maybeSingle: async () => {
           if (opts.failMembership && table === 'organization_memberships') {
             return { data: null, error: { message: 'db down' } };

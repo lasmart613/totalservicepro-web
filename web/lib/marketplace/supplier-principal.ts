@@ -1,7 +1,7 @@
 /**
  * Current supplier founder or directory claimant.
  * Founded supplier orgs store membership role parts_supplier, not owner.
- * A claimant is recorded on directory_listing_invites.consumed_by.
+ * A claimant is recorded on directory_listing_invites.consumed_by with consumed_at set.
  * user_profiles is not consulted. Former or inactive members are not principals.
  */
 
@@ -33,16 +33,22 @@ export function supplierClaimantMayManage(input: {
   member: boolean;
   orgType?: string | null;
   consumedBy?: string | null;
+  consumedAt?: string | null;
 }): boolean {
   if (!input.userId || !input.member) return false;
   if (!isSupplierOrgType(input.orgType)) return false;
-  return input.consumedBy === input.userId;
+  if (input.consumedBy !== input.userId) return false;
+  if (input.consumedAt == null || String(input.consumedAt).trim() === '') return false;
+  return true;
 }
+
+type PrincipalResult = { data: unknown; error: { message?: string } | null };
 
 type PrincipalQuery = {
   select: (columns: string) => PrincipalQuery;
   eq: (column: string, value: unknown) => PrincipalQuery;
-  maybeSingle: () => Promise<{ data: unknown; error: { message?: string } | null }>;
+  limit: (count: number) => Promise<PrincipalResult>;
+  maybeSingle: () => Promise<PrincipalResult>;
 };
 
 export type SupplierPrincipalClient = {
@@ -70,21 +76,25 @@ export async function lookupSupplierPrincipal(
     const linkRes = await query(client, 'organization_customers')
       .select('customer_organization_id')
       .eq('customer_organization_id', organizationId)
-      .maybeSingle();
-    const hasCustomerLink = !linkRes.error && !!linkRes.data;
+      .limit(1);
+    if (linkRes.error || !Array.isArray(linkRes.data)) return false;
+    const hasCustomerLink = linkRes.data.length > 0;
     if (supplierFounderMayManage({ userId, member, org, hasCustomerLink })) return true;
 
     const claimRes = await query(client, 'directory_listing_invites')
-      .select('consumed_by, organization_id')
+      .select('consumed_by, organization_id, consumed_at')
       .eq('organization_id', organizationId)
       .eq('consumed_by', userId)
-      .maybeSingle();
-    if (claimRes.error || !claimRes.data || typeof claimRes.data !== 'object') return false;
+      .limit(1);
+    if (claimRes.error || !Array.isArray(claimRes.data) || claimRes.data.length === 0) return false;
+    const claim = claimRes.data[0];
+    if (!claim || typeof claim !== 'object') return false;
     return supplierClaimantMayManage({
       userId,
       member,
       orgType: org.type,
-      consumedBy: (claimRes.data as { consumed_by?: string | null }).consumed_by,
+      consumedBy: (claim as { consumed_by?: string | null }).consumed_by,
+      consumedAt: (claim as { consumed_at?: string | null }).consumed_at,
     });
   } catch {
     return false;
