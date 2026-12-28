@@ -12,6 +12,7 @@ export const dynamic = 'force-dynamic';
 /** Apply a paid Stripe Checkout session onto the TSP invoice. Public: Stripe is the source of truth. */
 type ConfirmDeps = {
   retrieve?: (sessionId: string) => Promise<StripeObject>;
+  retrieveSession?: (sessionId: string) => Promise<StripeObject>;
   writer?: SupabaseClient;
   serviceRole?: boolean;
 };
@@ -42,11 +43,11 @@ async function confirm(sessionId: string, deps: ConfirmDeps = {}) {
     return NextResponse.json({ ok: false, error: 'session_id required' }, { status: 400 });
   }
   const serviceRole = deps.serviceRole ?? hasServiceRole();
-  if (!serviceRole) {
+  if (!deps.writer && !serviceRole) {
     return NextResponse.json({ ok: false, error: 'Server cannot write invoice status.' }, { status: 503 });
   }
   try {
-    const retrieve = deps.retrieve ?? retrieveCheckoutSession;
+    const retrieve = deps.retrieve ?? deps.retrieveSession ?? retrieveCheckoutSession;
     const writer = deps.writer ?? getSupabaseAdmin();
     const session = await retrieve(sessionId);
     const result = await applyInvoiceCheckoutSession({

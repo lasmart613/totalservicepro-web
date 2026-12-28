@@ -340,13 +340,13 @@ export async function applyInvoiceCheckoutSession(input: {
 
   const sessionId = String(session.id || '').trim();
   if (!invoiceSessionClaimFilter(sessionId)) return failInvoicePay('bad_session_id');
-  const invoiceIdNum = Number(invoiceId);
-  if (!Number.isSafeInteger(invoiceIdNum)) return failInvoicePay('invoice_mismatch');
 
-  const loaded = await loadInvoice(input.writer, invoiceId);
+  const loaded = await loadInvoice(input.writer, invoiceId, sessionId);
   if (!loaded.ok) return loaded;
   const row = loaded.row;
   if (String(row.id) !== invoiceId) return failInvoicePay('invoice_mismatch');
+  const invoiceIdNum = Number(invoiceId);
+  if (!Number.isSafeInteger(invoiceIdNum)) return failInvoicePay('invoice_mismatch');
 
   const recorded = await recordedCheckoutSession(input.writer, sessionId);
   if (recorded) {
@@ -492,14 +492,21 @@ export async function applyInvoiceCheckoutSession(input: {
 
 async function loadInvoice(
   writer: SupabaseClient,
-  invoiceId: string
+  invoiceId: string,
+  sessionId: string
 ): Promise<{ ok: true; row: InvoicePaymentRow } | { ok: false; reason: string; retry: boolean }> {
   const { data, error } = await writer.from('service_invoices').select('*').eq('id', invoiceId).maybeSingle();
   if (error) {
     console.warn('[billing] invoice payment load failed', error.message);
     return failInvoicePay('load_failed');
   }
-  if (!data) return failInvoicePay('invoice_not_found');
+  if (!data) {
+    console.warn('[billing/invoice-payment] paid checkout session has no invoice row', {
+      invoiceId,
+      sessionId: sessionId || null,
+    });
+    return failInvoicePay('invoice_not_found');
+  }
   return { ok: true, row: data as InvoicePaymentRow };
 }
 

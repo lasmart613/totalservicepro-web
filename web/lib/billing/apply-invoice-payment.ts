@@ -108,6 +108,15 @@ function textId(value: unknown): string {
   return String(value).trim();
 }
 
+function creditedSessionIds(data: Record<string, unknown>): string[] {
+  const ids = data.stripe_checkout_session_ids;
+  if (!Array.isArray(ids)) return [];
+  return ids.map(String).map((id) => id.trim()).filter(Boolean);
+}
+
+export const OPEN_CHECKOUT_SESSION_KEY = 'stripe_open_checkout_session_id';
+export const CREDITED_CHECKOUT_SESSION_KEY = 'stripe_credited_session_id';
+
 /**
  * The Checkout session belongs to one invoice. metadata.invoice_id and
  * client_reference_id must agree when both are set. Either one is enough.
@@ -125,11 +134,19 @@ export function checkoutBelongsToInvoice(session: {
   return { ok: true, invoiceId };
 }
 
-/** True when the claim column already records this Checkout session. */
+/**
+ * True only when this Checkout session was already credited.
+ * send-invoice stores the open pay-link id before payment. That open id is
+ * not proof of payment. Credited sessions are the claim column, the credited
+ * session marker, and stripe_checkout_session_ids.
+ */
 export function alreadyAppliedSession(inv: InvoicePaymentRow, sessionId: string): boolean {
   const id = String(sessionId || '').trim();
   if (!id) return false;
-  return textId(inv.stripe_session_id) === id;
+  if (textId(inv.stripe_session_id) === id) return true;
+  const data = parseInvoiceData(inv.invoice_data);
+  if (textId(data[CREDITED_CHECKOUT_SESSION_KEY]) === id) return true;
+  return creditedSessionIds(data).includes(id);
 }
 
 /** Status paid, or amount_paid already covers the total. */
@@ -174,13 +191,22 @@ export function buildInvoicePaymentPatch(input: {
   // stripe_checkout_session. Leave those keys untouched unless this payment
   // is itself a Checkout session.
   if (sessionId) {
-    const ids = Array.isArray(data.stripe_checkout_session_ids)
-      ? data.stripe_checkout_session_ids.map(String)
-      : [];
-    // The previous stripe_checkout_session_id is the open pay link. It was
-    // not paid by this session, so it does not belong in the credited list.
+    const ids = creditedSessionIds(data);
+    const priorSession = String(data.stripe_checkout_session_id || '').trim();
+    // Keep a previously credited session in the list. An unpaid open link is not
+    // copied forward, so paying that later link can still credit.
+    if (
+      priorSession &&
+      priorSession !== sessionId &&
+      !ids.includes(priorSession) &&
+      alreadyAppliedSession(input.invoice, priorSession)
+    ) {
+      ids.push(priorSession);
+    }
     if (!ids.includes(sessionId)) ids.push(sessionId);
     data.stripe_checkout_session_id = sessionId;
+    data[CREDITED_CHECKOUT_SESSION_KEY] = sessionId;
+    delete data[OPEN_CHECKOUT_SESSION_KEY];
     data.stripe_checkout_session_ids = ids;
   }
   data.deposit = amount_paid;

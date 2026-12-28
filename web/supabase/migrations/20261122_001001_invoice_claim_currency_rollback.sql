@@ -340,8 +340,9 @@ BEGIN
           'last_payment_method', 'Stripe',
           'last_payment_at', to_jsonb(pg_catalog.now()),
           'stripe_checkout_session_id', v_session,
-          'stripe_checkout_session_ids', v_ids
-        )
+          'stripe_checkout_session_ids', v_ids,
+          'stripe_credited_session_id', v_session
+        ) - 'stripe_open_checkout_session_id'
       )
   WHERE id = p_invoice_id;
 

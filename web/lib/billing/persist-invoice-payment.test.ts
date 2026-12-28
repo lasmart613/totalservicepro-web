@@ -656,7 +656,9 @@ test('000803 guards stripe_session_id and client invoice edits leave it unchange
     applySrc.indexOf('export function alreadyAppliedSession'),
     applySrc.indexOf('export function invoiceFullyPaid')
   );
-  assert.doesNotMatch(already, /stripe_checkout_session_id/);
+  assert.doesNotMatch(already, /\bstripe_checkout_session_id\b/);
+  assert.match(already, /creditedSessionIds/);
+  assert.match(already, /CREDITED_CHECKOUT_SESSION_KEY/);
   for (const [reason, status] of Object.entries(INVOICE_PAY_WEBHOOK_STATUS)) {
     assert.equal(invoiceCheckoutWebhookResult(reason)?.status, status, reason);
   }

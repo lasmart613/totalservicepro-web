@@ -66,6 +66,7 @@ export function mergePaymentFieldsIntoInvoiceData(
     ...base,
     payment_url: fields.payment_url,
     stripe_checkout_session_id: fields.stripe_checkout_session_id,
+    stripe_open_checkout_session_id: fields.stripe_checkout_session_id,
     payment_amount: fields.payment_amount,
     payment_kind: fields.payment_kind,
     ...(fields.payment_currency ? { payment_currency: fields.payment_currency } : {}),
@@ -150,8 +151,10 @@ export async function saveInvoicePayLink(
       ...base,
       payment_url: patch.paymentUrl || '',
       stripe_checkout_session_id: patch.sessionId || '',
+      stripe_open_checkout_session_id: patch.sessionId || '',
       replaced_checkout_session_ids: replaced,
     };
+    if (!patch.sessionId) delete next.stripe_open_checkout_session_id;
     if (patch.paymentAmount != null) next.payment_amount = patch.paymentAmount;
     if (patch.paymentKind) next.payment_kind = patch.paymentKind;
     if (patch.paymentCurrency) next.payment_currency = patch.paymentCurrency;

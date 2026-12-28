@@ -84,7 +84,11 @@ export function sessionAlreadyCredited(invoice: PayLinkInvoice, sessionId: strin
   const id = String(sessionId || '').trim();
   if (!id) return false;
   if (String(invoice.stripe_session_id || '').trim() === id) return true;
-  return (invoice.creditedSessionIds || []).map(String).includes(id);
+  if ((invoice.creditedSessionIds || []).map(String).includes(id)) return true;
+  const data = parseInvoiceData(invoice.invoice_data);
+  if (String(data.stripe_credited_session_id || '').trim() === id) return true;
+  const credited = data.stripe_checkout_session_ids;
+  return Array.isArray(credited) && credited.map(String).includes(id);
 }
 
 export function invoiceAlreadyPaid(inv: PayLinkInvoice): boolean {
