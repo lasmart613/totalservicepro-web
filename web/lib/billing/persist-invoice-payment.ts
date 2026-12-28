@@ -72,8 +72,11 @@ export const INVOICE_PAY_WEBHOOK_STATUS = {
   bad_session_id: 200,
 } as const;
 
-/** Prod notifications_type_check. Invoice notices must use one of these. */
-export const NOTIFICATION_TYPE_ALLOWLIST = [
+/**
+ * Live `notifications_type_check` allowlist. `invoice_paid` is not in this list,
+ * so shop payment notices use `general` and keep the invoice link.
+ */
+export const LIVE_NOTIFICATION_TYPES = [
   'thread_reply',
   'post_reply',
   'answer_accepted',
@@ -91,7 +94,9 @@ export const NOTIFICATION_TYPE_ALLOWLIST = [
   'system',
 ] as const;
 
-export const INVOICE_NOTIFICATION_TYPE = 'general' as const;
+export const NOTIFICATION_TYPE_ALLOWLIST = LIVE_NOTIFICATION_TYPES;
+export const INVOICE_PAYMENT_NOTIFICATION_TYPE = 'general' as const;
+export const INVOICE_NOTIFICATION_TYPE = INVOICE_PAYMENT_NOTIFICATION_TYPE;
 
 /**
  * Turn a Postgres/PostgREST failure into a retryable reason. A recognized
@@ -584,7 +589,7 @@ export async function notifyShopOfPayment(
     try {
       const row: Record<string, unknown> = {
         user_id: userId,
-        type: INVOICE_NOTIFICATION_TYPE,
+        type: INVOICE_PAYMENT_NOTIFICATION_TYPE,
         message,
         is_read: false,
         link,
