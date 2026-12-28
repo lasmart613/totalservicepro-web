@@ -124,6 +124,18 @@ test('a stored-charge mismatch is a review result, not an ignored webhook', () =
     join(here, '../../supabase/migrations/20261122_001002_invoice_charge_mismatch_rollback.sql'),
     'utf8'
   );
+  const resolution = readFileSync(
+    join(here, '../../supabase/migrations/20261122_001003_invoice_data_invalid_resolution.sql'),
+    'utf8'
+  );
+  const resolutionRollback = readFileSync(
+    join(here, '../../supabase/migrations/20261122_001003_invoice_data_invalid_resolution_rollback.sql'),
+    'utf8'
+  );
+  assert.match(resolution, /resolve_service_invoice_invalid_payment/);
+  assert.match(resolution, /invoice_data_invalid_released/);
+  assert.match(resolution, /GRANT EXECUTE ON FUNCTION public\.resolve_service_invoice_invalid_payment/);
+  assert.match(resolutionRollback, /DROP FUNCTION IF EXISTS public\.resolve_service_invoice_invalid_payment/);
   assert.match(mismatch, /'charge_mismatch'/);
   assert.match(
     mismatch,

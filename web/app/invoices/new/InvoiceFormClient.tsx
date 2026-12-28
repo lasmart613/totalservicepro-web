@@ -1218,7 +1218,11 @@ export default function InvoiceFormClient() {
         toast.message(`Invoice re-sent to ${result.to} without a card-payment link.`);
         return;
       }
-      toast.success(`Invoice re-sent to ${result.to}`);
+      toast.success(
+        result.paymentUrl
+          ? `Invoice re-sent to ${result.to}`
+          : `Invoice re-sent to ${result.to}${result.stripeSkippedReason ? ` (${result.stripeSkippedReason})` : ''}`
+      );
     } finally {
       setEmailing(false);
     }

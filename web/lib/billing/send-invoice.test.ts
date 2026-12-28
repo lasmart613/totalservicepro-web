@@ -74,6 +74,12 @@ function memoryClient(tables: Record<string, Record<string, unknown>[]>) {
           );
           return { data: found || null, error: null };
         },
+        limit: async () => {
+          const rows = (data[table] || []).filter((row) =>
+            filters.every((f) => row[f.col] != null && String(row[f.col]) === String(f.val))
+          );
+          return { data: rows, error: null };
+        },
         update(patch: Record<string, unknown>) {
           const match: { col: string; val: unknown }[] = [];
           const upd = {
@@ -211,7 +217,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: null, stripe: 'unit-stripe' }, async () => {
         const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: checkout.createCheckout as never,
         });
         const json = await res.json();
@@ -255,14 +261,14 @@ describe('send invoice', { concurrency: false }, () => {
         for (let n = 0; n < DOCUMENT_SENDS_PER_DOCUMENT_PER_HOUR - 1; n++) {
           const res = await runSendInvoice(request({ invoice_id: 42 }), {
             userClient: db as never,
-            adminClient: null,
+            adminClient: db as never,
             createCheckout: checkout.createCheckout as never,
           });
           assert.equal(res.status, 502, `provider failure ${n + 1}`);
         }
         const thrown = await runSendInvoice(request({ invoice_id: 42 }), {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: checkout.createCheckout as never,
         });
         assert.equal(thrown.status, 500);
@@ -272,7 +278,7 @@ describe('send invoice', { concurrency: false }, () => {
         for (let n = 0; n < 2; n++) {
           const blocked = await runSendInvoice(request({ invoice_id: 42 }), {
             userClient: db as never,
-            adminClient: null,
+            adminClient: db as never,
             createCheckout: checkout.createCheckout as never,
           });
           const json = await blocked.json();
@@ -329,7 +335,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
         const deps = {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: createCheckout as never,
         };
         const thrown = await runSendInvoice(request({ invoice_id: 42, include_payment_link: false }), deps);
@@ -501,7 +507,7 @@ describe('send invoice', { concurrency: false }, () => {
           }),
           {
             userClient: db as never,
-            adminClient: null,
+            adminClient: db as never,
             createCheckout: checkout.createCheckout as never,
           }
         );
@@ -575,7 +581,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: null }, async () => {
         const bad = await runSendInvoice(
           request({ invoice_id: 42, include_payment_link: false, cc: ['not-an-email', 'office@clinic.test'], to_email: 'attacker@evil.test' }),
-          { userClient: db as never, adminClient: null }
+          { userClient: db as never, adminClient: db as never }
         );
         const badJson = await bad.json();
         assert.equal(bad.status, 400);
@@ -591,7 +597,7 @@ describe('send invoice', { concurrency: false }, () => {
             to: 'attacker@evil.test',
             reply_to: 'attacker@evil.test',
           }),
-          { userClient: db as never, adminClient: null }
+          { userClient: db as never, adminClient: db as never }
         );
         const json = await res.json();
         assert.equal(res.status, 200);
@@ -659,7 +665,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
         const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: checkout.createCheckout as never,
           loadCheckout: async () => ({ status: 'complete', payment_status: 'paid', url: null, amount_total: 30000 }),
           expireCheckout: async () => {
@@ -705,7 +711,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: null }, async () => {
         const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: checkout.createCheckout as never,
           loadCheckout: async () => {
             throw new Error('stripe lookup');
@@ -746,7 +752,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
         const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: checkout.createCheckout as never,
           loadCheckout: async () => {
             stripeCalls += 1;
@@ -799,7 +805,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
         const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: async (input) => {
             order.push('create');
             return checkout.createCheckout(input);
@@ -859,7 +865,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
         const paid = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
           userClient: paidDb as never,
-          adminClient: null,
+          adminClient: paidDb as never,
           createCheckout: checkout.createCheckout as never,
           loadCheckout: async () => ({ status: 'complete', payment_status: 'paid', url: null, amount_total: 12000 }),
           expireCheckout: async () => {
@@ -888,7 +894,7 @@ describe('send invoice', { concurrency: false }, () => {
         });
         const stuck = await runSendInvoice(request({ invoice_id: 43, include_payment_link: true }), {
           userClient: stuckDb as never,
-          adminClient: null,
+          adminClient: stuckDb as never,
           createCheckout: checkout.createCheckout as never,
           loadCheckout: async () => null,
           expireCheckout: async () => 'failed',
@@ -930,7 +936,7 @@ describe('send invoice', { concurrency: false }, () => {
         const res = await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, () =>
           runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
             userClient: db as never,
-            adminClient: null,
+            adminClient: db as never,
             createCheckout: checkout.createCheckout as never,
           })
         );
@@ -987,7 +993,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
         const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: checkout.createCheckout as never,
           loadCheckout: async () => {
             throw new Error('must not load after a payout refusal');
@@ -1046,7 +1052,7 @@ describe('send invoice', { concurrency: false }, () => {
       await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
         const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
           userClient: db as never,
-          adminClient: null,
+          adminClient: db as never,
           createCheckout: async () => {
             order.push('create');
             return { ok: false, code: 'stripe_error', message: 'Stripe is down', prompt: null };
@@ -1112,7 +1118,7 @@ describe('send invoice', { concurrency: false }, () => {
         const send = () =>
           runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
             userClient: db as never,
-            adminClient: null,
+            adminClient: db as never,
             createCheckout: async (input) => {
               keys.push(String(input.idempotencyKey || ''));
               n += 1;
@@ -1151,6 +1157,83 @@ describe('send invoice', { concurrency: false }, () => {
       });
     } finally {
       globalThis.fetch = original;
+    }
+  });
+
+  test('an unresolved invalid-data payment blocks a new pay link after the invoice is repaired', async () => {
+    resetDocumentSendRateLimit();
+    const row = {
+      ...invoiceRow(),
+      status: 'sent',
+      invoice_data: {
+        custEmail: CLINIC,
+        line_items: [{ description: 'Handpiece service', qty: 1, unit_price: 120, ext: 120 }],
+      },
+    };
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [row],
+      service_invoice_stripe_payments: [
+        { invoice_id: 42, session_id: 'cs_test_review', outcome: 'invoice_data_invalid', amount: 120 },
+      ],
+    });
+    const checkout = checkoutSpy();
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-review' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: checkout.createCheckout as never,
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.emailSent, true);
+        assert.equal(json.paymentUrl, null);
+        assert.match(String(json.stripeSkippedReason), /payment that needs review/);
+        assert.equal(checkout.calls.length, 0);
+        assert.equal((row.invoice_data as { payment_url?: string }).payment_url, undefined);
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
+  test('a pay link is not created when the payment review ledger cannot be checked', async () => {
+    resetDocumentSendRateLimit();
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [invoiceRow()],
+    });
+    const checkout = checkoutSpy();
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-unchecked' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: null,
+          createCheckout: checkout.createCheckout as never,
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.paymentUrl, null);
+        assert.match(String(json.stripeSkippedReason), /could not be checked/);
+        assert.equal(checkout.calls.length, 0);
+      });
+    } finally {
+      fetchLog.restore();
     }
   });
 });

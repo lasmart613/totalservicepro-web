@@ -168,6 +168,12 @@ function sharedDb(invoice: Row) {
           if (table === 'organization_memberships') {
             return Promise.resolve({ data: tables.organization_memberships, error: null });
           }
+          if (table === 'service_invoice_stripe_payments') {
+            const rows = (tables.service_invoice_stripe_payments || []).filter((row) =>
+              filters.every((filter) => row[filter.col] != null && String(row[filter.col]) === String(filter.val))
+            );
+            return Promise.resolve({ data: rows, error: null });
+          }
           return api;
         },
         maybeSingle: async () => {

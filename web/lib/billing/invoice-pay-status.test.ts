@@ -69,6 +69,7 @@ function deps(
   return {
     hasServiceRole: () => true,
     loadInvoice: async () => ({ data: invoice, error }),
+    checkReview: async () => 'clear',
   };
 }
 
@@ -113,6 +114,42 @@ test('a bad payment_url is the same unavailable response as a missing link', asy
     assert.deepEqual(await res.json(), missingBody, payment_url);
     assert.equal(missingBody.message, INVOICE_PAYMENT_LINK_UNAVAILABLE);
   }
+});
+
+test('an unresolved review hides a previously stored pay link', async () => {
+  const res = await runInvoicePayStatus(request('?id=9&session=' + SESSION), {
+    hasServiceRole: () => true,
+    loadInvoice: async () => ({
+      data: {
+        status: 'sent',
+        invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+      },
+      error: null,
+    }),
+    checkReview: async () => 'needs_review',
+  });
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.payable, false);
+  assert.equal(body.paymentUrl, undefined);
+  assert.match(String(body.message), /needs review/);
+});
+
+test('a pay link stays hidden when the review ledger cannot be checked', async () => {
+  const res = await runInvoicePayStatus(request('?id=9&session=' + SESSION), {
+    hasServiceRole: () => true,
+    loadInvoice: async () => ({
+      data: {
+        status: 'sent',
+        invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+      },
+      error: null,
+    }),
+    checkReview: async () => 'unchecked',
+  });
+  const body = await res.json();
+  assert.equal(body.payable, false);
+  assert.equal(body.paymentUrl, undefined);
 });
 
 test('string invoice_data still pays only an allowed Checkout URL', async () => {

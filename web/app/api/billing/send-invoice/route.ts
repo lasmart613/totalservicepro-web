@@ -64,6 +64,10 @@ import {
   loadChargeCurrency,
   stripeMinimumMajor,
 } from '@/lib/billing/stripe-currency';
+import {
+  invoicePaymentReviewMessage,
+  invoicePaymentReviewState,
+} from '@/lib/billing/invoice-payment-review';
 /** Same body for a missing invoice and an invoice owned by another shop. */
 const INVOICE_NOT_FOUND = 'Invoice not found.';
 
@@ -252,8 +256,13 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
     const chargeCurrency = charged && charged.ok ? charged.currency : null;
     const chargeMinor =
       chargeCurrency != null ? exactStripeMinorUnits(payAmount, chargeCurrency) : null;
+    const reviewMessage = includePay
+      ? invoicePaymentReviewMessage(await invoicePaymentReviewState(admin, invoiceId))
+      : null;
     if (isVoidInvoiceStatus(inv.status)) {
       stripeSkippedReason = VOIDED_INVOICE_MESSAGE;
+    } else if (includePay && reviewMessage) {
+      stripeSkippedReason = reviewMessage;
     } else if (includePay && charged && !charged.ok) {
       stripeSkippedReason =
         charged.reason === 'unsupported_currency'

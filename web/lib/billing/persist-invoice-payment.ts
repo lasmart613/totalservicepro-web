@@ -75,6 +75,7 @@ export const INVOICE_PAY_WEBHOOK_STATUS = {
   bad_amount: 200,
   bad_session_id: 200,
   invoice_data_invalid: 200,
+  invoice_data_invalid_released: 200,
 } as const;
 
 /**
@@ -142,7 +143,8 @@ export function invoiceCheckoutWebhookResult(
     classified === 'currency_mismatch' ||
     classified === 'amount_mismatch' ||
     classified === 'charge_mismatch' ||
-    classified === 'invoice_data_invalid'
+    classified === 'invoice_data_invalid' ||
+    classified === 'invoice_data_invalid_released'
   ) {
     return { status: 200, body: { ok: true, review: classified, kind: 'invoice' } };
   }
@@ -457,7 +459,8 @@ export async function applyInvoiceCheckoutSession(input: {
       recorded.outcome === 'overpaid_not_credited' ||
       recorded.outcome === 'possibly_already_credited' ||
       recorded.outcome === 'charge_mismatch' ||
-      recorded.outcome === 'invoice_data_invalid'
+      recorded.outcome === 'invoice_data_invalid' ||
+      recorded.outcome === 'invoice_data_invalid_released'
     ) {
       return failInvoicePay(recorded.outcome);
     }

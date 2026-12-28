@@ -72,7 +72,13 @@ export async function checkoutSessionWasCredited(
       .maybeSingle();
     if (error || !data) return false;
     const outcome = String(data.outcome || 'credited');
-    return outcome === 'credited' || outcome === 'overpaid_not_credited' || outcome === 'possibly_already_credited';
+    return (
+      outcome === 'credited' ||
+      outcome === 'overpaid_not_credited' ||
+      outcome === 'possibly_already_credited' ||
+      outcome === 'invoice_data_invalid' ||
+      outcome === 'invoice_data_invalid_released'
+    );
   } catch (e) {
     console.warn('[billing] credited Checkout session lookup failed', e);
     return false;

@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { invoicePayStatusDecision } from '@/lib/billing/invoice-pay-status';
+import {
+  INVOICE_PAY_PAGE_NEEDS_REVIEW,
+  invoicePaymentReviewState,
+} from '@/lib/billing/invoice-payment-review';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,6 +20,7 @@ export type InvoicePayStatusDeps = {
     data: InvoicePayRow | null;
     error: { message?: string } | null;
   }>;
+  checkReview?: (invoiceId: string) => Promise<'clear' | 'needs_review' | 'unchecked'>;
 };
 
 /**
@@ -40,6 +45,17 @@ export async function runInvoicePayStatus(req: NextRequest, deps: InvoicePayStat
   const { data, error } = await load(id);
   if (error || !data) return NextResponse.json({ error: 'Invoice not found.' }, { status: 404 });
   const decision = invoicePayStatusDecision(data, session);
+  if (decision.body.payable === true) {
+    const review = deps.checkReview
+      ? await deps.checkReview(id)
+      : await invoicePaymentReviewState(getSupabaseAdmin(), id);
+    if (review !== 'clear') {
+      return NextResponse.json(
+        { voided: false, payable: false, message: INVOICE_PAY_PAGE_NEEDS_REVIEW },
+        { status: 200 }
+      );
+    }
+  }
   return NextResponse.json(decision.body, { status: decision.httpStatus });
 }
 
