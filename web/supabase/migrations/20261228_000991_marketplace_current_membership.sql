@@ -20,10 +20,12 @@
 -- Wanted: marketplace_wanted_can_manage and the message SELECT policy
 -- require a current organization_memberships row.
 --
--- Storefront settings are organization-wide. Direct client updates of
--- organizations.name, storefront_enabled, storefront_slug, and
--- storefront_bio require a current owner, admin, or company_admin
--- membership. Other current members still manage listings they created.
+-- Storefront settings and supplier organization names are restricted to a
+-- current owner, admin, or company_admin membership. CRM clinic renames by
+-- the shop creator, and onboarding renames of a newly created unclaimed
+-- organization, stay allowed through org_creator_access. Client updates
+-- cannot change organizations.type. Former members stay blocked. Other
+-- current members still manage listings they created.
 --
 -- Does not UPDATE listing or Wanted rows. Repo only. Do not apply from
 -- this pull request. Apply after 000935 and 000953.
@@ -39,6 +41,10 @@ BEGIN
   END IF;
   IF to_regprocedure('public.is_active_org_member(bigint)') IS NULL THEN
     RAISE EXCEPTION '000991 drift: public.is_active_org_member(bigint) is missing';
+  END IF;
+  IF to_regprocedure('public.org_creator_access(bigint, uuid, timestamp with time zone)') IS NULL
+     OR to_regprocedure('public.org_unclaimed_new(bigint, timestamp with time zone)') IS NULL THEN
+    RAISE EXCEPTION '000991 drift: org_creator_access / org_unclaimed_new missing';
   END IF;
   IF to_regprocedure('public.marketplace_listing_private(uuid)') IS NULL THEN
     RAISE EXCEPTION '000991 drift: apply 000935 before 000991';
@@ -267,26 +273,47 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
+DECLARE
+  supplier_org boolean;
 BEGIN
   IF auth.uid() IS NULL THEN
     RETURN NEW;
   END IF;
-  IF NEW.name IS NOT DISTINCT FROM OLD.name
-     AND NEW.storefront_enabled IS NOT DISTINCT FROM OLD.storefront_enabled
-     AND NEW.storefront_slug IS NOT DISTINCT FROM OLD.storefront_slug
-     AND NEW.storefront_bio IS NOT DISTINCT FROM OLD.storefront_bio THEN
+  IF NEW.type IS DISTINCT FROM OLD.type THEN
+    RAISE EXCEPTION 'organization type cannot be changed by the client'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.storefront_enabled IS DISTINCT FROM OLD.storefront_enabled
+     OR NEW.storefront_slug IS DISTINCT FROM OLD.storefront_slug
+     OR NEW.storefront_bio IS DISTINCT FROM OLD.storefront_bio THEN
+    IF NOT public.marketplace_listing_is_org_admin(OLD.id) THEN
+      RAISE EXCEPTION 'only current owners and admins can change storefront settings'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  IF NEW.name IS NOT DISTINCT FROM OLD.name THEN
     RETURN NEW;
   END IF;
-  IF public.marketplace_listing_is_org_admin(NEW.id) THEN
+  supplier_org := pg_catalog.lower(pg_catalog.btrim(coalesce(OLD.type, '')))
+    IN ('parts_supplier', 'vendor');
+  IF NOT supplier_org THEN
     RETURN NEW;
   END IF;
-  RAISE EXCEPTION 'only current owners and admins can change storefront settings'
+  IF public.marketplace_listing_is_org_admin(OLD.id) THEN
+    RETURN NEW;
+  END IF;
+  -- Brand-new unclaimed supplier orgs can still be renamed during onboarding.
+  IF public.org_creator_access(OLD.id, OLD.created_by, OLD.created_at)
+     AND public.org_unclaimed_new(OLD.id, OLD.created_at) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'only current owners and admins can change a supplier organization name'
     USING ERRCODE = '42501';
 END;
 $$;
 
 COMMENT ON FUNCTION public.organizations_guard_storefront_settings() IS
-  '000991: client updates of org name and storefront fields need a current owner, admin, or company_admin membership.';
+  '000991: storefront fields and supplier org names need a current owner, admin, or company_admin. CRM and unclaimed onboarding renames stay on org_creator_access. Client type changes are refused.';
 
 REVOKE ALL ON FUNCTION public.organizations_guard_storefront_settings() FROM PUBLIC, anon, authenticated;
 
@@ -304,6 +331,15 @@ BEGIN
   ) OR NOT EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'organizations' AND column_name = 'storefront_bio'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'organizations' AND column_name = 'created_by'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'organizations' AND column_name = 'created_at'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'organizations' AND column_name = 'type'
   ) THEN
     RAISE EXCEPTION '000991 drift: apply storefront columns before 000991';
   END IF;

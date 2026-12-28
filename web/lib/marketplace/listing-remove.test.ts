@@ -23,6 +23,15 @@ test('a removal that returns the listing row succeeds', () => {
   assert.deepEqual(listingRemovalOutcome(null, [{ id: 'listing-1' }]), { ok: true });
 });
 
+test('parts DELETE reports an error when no listing row changed', () => {
+  const src = readFileSync(join(web, 'app/api/marketplace/parts/[id]/route.ts'), 'utf8');
+  const del = src.slice(src.indexOf('export async function DELETE'));
+  assert.match(del, /listingRemovalOutcome/);
+  assert.match(del, /\.select\('id'\)/);
+  assert.match(del, /status: 409/);
+  assert.equal(listingRemovalOutcome(null, []).ok, false);
+});
+
 test('My Listings keeps the listing when removal fails', () => {
   const src = readFileSync(join(web, 'app/marketplace/my-listings/page.tsx'), 'utf8');
   assert.match(src, /listingRemovalOutcome/);

@@ -125,6 +125,9 @@ test('storefront and upload routes require current membership before service-rol
   const migration = readFileSync(join(web, 'supabase/migrations/20261228_000991_marketplace_current_membership.sql'), 'utf8');
   assert.match(migration, /organizations_guard_storefront_settings/);
   assert.match(migration, /marketplace_listing_is_org_admin/);
+  assert.match(migration, /org_creator_access/);
+  assert.match(migration, /org_unclaimed_new/);
+  assert.match(migration, /organization type cannot be changed by the client/);
   const rollback = readFileSync(
     join(web, 'supabase/migrations/20261228_000991_marketplace_current_membership_rollback.sql'),
     'utf8'

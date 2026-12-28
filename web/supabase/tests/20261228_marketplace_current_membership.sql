@@ -31,9 +31,24 @@ CREATE TABLE public.organizations (
   id bigint PRIMARY KEY,
   type text,
   name text,
+  created_by uuid,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  creator_shop_org_id bigint,
   storefront_enabled boolean NOT NULL DEFAULT false,
   storefront_slug text,
   storefront_bio text
+);
+CREATE TABLE public.organization_customers (
+  customer_organization_id bigint NOT NULL,
+  service_organization_id bigint NOT NULL
+);
+CREATE TABLE public.service_reports (
+  id bigserial PRIMARY KEY,
+  customer_organization_id bigint
+);
+CREATE TABLE public.service_tickets (
+  id bigserial PRIMARY KEY,
+  customer_organization_id bigint
 );
 ALTER TABLE public.organizations ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, UPDATE ON public.organizations TO authenticated;
@@ -60,6 +75,71 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   SELECT organization_id FROM public.user_profiles WHERE id = auth.uid() LIMIT 1;
 $$;
 GRANT EXECUTE ON FUNCTION public.get_my_org_id() TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.org_unclaimed_new(p_org bigint, p_created_at timestamptz)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT p_org IS NOT NULL
+    AND p_created_at IS NOT NULL
+    AND p_created_at > now() - interval '24 hours'
+    AND NOT EXISTS (
+      SELECT 1 FROM public.organization_customers oc
+      WHERE oc.customer_organization_id = p_org
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM public.organization_memberships m
+      WHERE m.organization_id = p_org
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.org_creator_access(p_org bigint, p_created_by uuid, p_created_at timestamptz)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT p_org IS NOT NULL
+    AND p_created_by IS NOT NULL
+    AND auth.uid() IS NOT NULL
+    AND p_created_by = auth.uid()
+    AND (
+      public.is_active_org_member(p_org)
+      OR (
+        NOT EXISTS (
+          SELECT 1 FROM public.organization_memberships m
+          WHERE m.organization_id = p_org
+        )
+        AND EXISTS (
+          SELECT 1 FROM public.organization_customers oc
+          WHERE oc.customer_organization_id = p_org
+            AND public.is_active_org_member(oc.service_organization_id)
+        )
+      )
+      OR (
+        public.org_unclaimed_new(p_org, p_created_at)
+        AND NOT EXISTS (
+          SELECT 1 FROM public.organizations o
+          WHERE o.id = p_org
+            AND o.creator_shop_org_id IS NOT NULL
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.service_reports r
+          WHERE r.customer_organization_id = p_org
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.service_tickets t
+          WHERE t.customer_organization_id = p_org
+        )
+      )
+    );
+$$;
+GRANT EXECUTE ON FUNCTION public.org_unclaimed_new(bigint, timestamptz) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.org_creator_access(bigint, uuid, timestamptz) TO authenticated, service_role;
 
 CREATE TABLE public.marketplace_listings (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -164,29 +244,45 @@ INSERT INTO auth.users (id) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000001'),
   ('aaaaaaaa-0000-4000-8000-000000000002'),
   ('aaaaaaaa-0000-4000-8000-000000000003'),
-  ('aaaaaaaa-0000-4000-8000-000000000004');
+  ('aaaaaaaa-0000-4000-8000-000000000004'),
+  ('aaaaaaaa-0000-4000-8000-000000000005'),
+  ('aaaaaaaa-0000-4000-8000-000000000006'),
+  ('aaaaaaaa-0000-4000-8000-000000000007');
 CREATE POLICY organizations_member_update ON public.organizations
   FOR UPDATE TO authenticated
-  USING (public.is_active_org_member(id))
-  WITH CHECK (public.is_active_org_member(id));
+  USING (public.org_creator_access(id, created_by, created_at))
+  WITH CHECK (public.org_creator_access(id, created_by, created_at));
 CREATE POLICY organizations_member_select ON public.organizations
   FOR SELECT TO authenticated
-  USING (public.is_active_org_member(id));
+  USING (
+    public.is_active_org_member(id)
+    OR public.org_creator_access(id, created_by, created_at)
+  );
 
-INSERT INTO public.organizations (id, type, name, storefront_enabled, storefront_slug, storefront_bio)
+INSERT INTO public.organizations (id, type, name, created_by, created_at, storefront_enabled, storefront_slug, storefront_bio)
 VALUES
-  (88501, 'parts_supplier', 'Cedar Parts', true, 'cedar-parts', 'OEM parts'),
-  (88502, 'vendor', 'Other Vendor', false, NULL, NULL);
+  (88501, 'parts_supplier', 'Cedar Parts', 'aaaaaaaa-0000-4000-8000-000000000001', now() - interval '10 days', true, 'cedar-parts', 'OEM parts'),
+  (88502, 'vendor', 'Other Vendor', 'aaaaaaaa-0000-4000-8000-000000000001', now() - interval '10 days', false, NULL, NULL),
+  (88503, 'service_company', 'Shop Co', 'aaaaaaaa-0000-4000-8000-000000000005', now() - interval '10 days', false, NULL, NULL),
+  (88504, 'laser_clinic', 'CRM Clinic', 'aaaaaaaa-0000-4000-8000-000000000005', now() - interval '2 days', false, NULL, NULL),
+  (88505, 'parts_supplier', 'New Supplier', 'aaaaaaaa-0000-4000-8000-000000000006', now(), false, NULL, NULL);
 INSERT INTO public.user_profiles (id, organization_id, role) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000001', 88501, 'owner'),
   ('aaaaaaaa-0000-4000-8000-000000000002', 88501, 'parts_supplier'),
   ('aaaaaaaa-0000-4000-8000-000000000003', 88501, 'fse'),
-  ('aaaaaaaa-0000-4000-8000-000000000004', 88501, 'owner');
+  ('aaaaaaaa-0000-4000-8000-000000000004', 88501, 'owner'),
+  ('aaaaaaaa-0000-4000-8000-000000000005', 88503, 'fse'),
+  ('aaaaaaaa-0000-4000-8000-000000000006', NULL, 'owner'),
+  ('aaaaaaaa-0000-4000-8000-000000000007', 88503, 'fse');
 INSERT INTO public.organization_memberships (user_id, organization_id, role) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000001', 88501, 'owner'),
   ('aaaaaaaa-0000-4000-8000-000000000002', 88501, 'parts_supplier'),
-  ('aaaaaaaa-0000-4000-8000-000000000003', 88501, 'fse');
+  ('aaaaaaaa-0000-4000-8000-000000000003', 88501, 'fse'),
+  ('aaaaaaaa-0000-4000-8000-000000000005', 88503, 'fse');
+INSERT INTO public.organization_customers (customer_organization_id, service_organization_id)
+VALUES (88504, 88503);
 -- user 4 is a former member: profile still names the org, membership is gone.
+-- user 7 is a former shop member: created nothing, membership on the shop is gone.
 
 INSERT INTO public.marketplace_listings (id, seller_id, created_by, organization_id, title, status, serial_number, notes, details)
 VALUES
@@ -248,6 +344,28 @@ DO $$ BEGIN
 END $$;
 RESET ROLE;
 
+-- Client updates cannot change organization type, including a current owner.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000001');
+SET ROLE authenticated;
+DO $$ DECLARE n int; BEGIN
+  BEGIN
+    UPDATE public.organizations SET type = 'laser_clinic' WHERE id = 88501;
+    GET DIAGNOSTICS n = ROW_COUNT;
+  EXCEPTION WHEN insufficient_privilege THEN
+    n := 0;
+  END;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL owner changed organization type';
+  END IF;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+  IF (SELECT type FROM public.organizations WHERE id = 88501) IS DISTINCT FROM 'parts_supplier' THEN
+    RAISE EXCEPTION 'FAIL organization type changed';
+  END IF;
+  RAISE NOTICE 'PASS client updates cannot change organization type';
+END $$;
+
 -- Current parts_supplier cannot change storefront settings, but can still manage their own listing.
 SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000002');
 SET ROLE authenticated;
@@ -270,9 +388,86 @@ DO $$ DECLARE n int; BEGIN
   IF (SELECT title FROM public.marketplace_listings WHERE id = '11111111-0000-4000-8000-000000000007') IS DISTINCT FROM 'Supplier own edit' THEN
     RAISE EXCEPTION 'FAIL parts_supplier own listing manage';
   END IF;
+  BEGIN
+    UPDATE public.organizations SET type = 'laser_clinic' WHERE id = 88501;
+    GET DIAGNOSTICS n = ROW_COUNT;
+  EXCEPTION WHEN insufficient_privilege THEN
+    n := 0;
+  END;
+  IF n <> 0 OR (SELECT type FROM public.organizations WHERE id = 88501) IS DISTINCT FROM 'parts_supplier' THEN
+    RAISE EXCEPTION 'FAIL parts_supplier changed organization type';
+  END IF;
   RAISE NOTICE 'PASS current parts_supplier cannot change storefront settings and still manages their own listing';
 END $$;
 RESET ROLE;
+
+-- Shop creator can rename a CRM clinic that still has no members.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000005');
+SET ROLE authenticated;
+DO $$ BEGIN
+  UPDATE public.organizations SET name = 'CRM Clinic Renamed' WHERE id = 88504;
+  IF (SELECT name FROM public.organizations WHERE id = 88504) IS DISTINCT FROM 'CRM Clinic Renamed' THEN
+    RAISE EXCEPTION 'FAIL CRM clinic rename';
+  END IF;
+  RAISE NOTICE 'PASS shop creator renames a CRM clinic with no members';
+END $$;
+RESET ROLE;
+
+-- Creator can rename a newly created unclaimed organization during onboarding.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000006');
+SET ROLE authenticated;
+DO $$ BEGIN
+  UPDATE public.organizations SET name = 'New Supplier Onboarding' WHERE id = 88505;
+  IF (SELECT name FROM public.organizations WHERE id = 88505) IS DISTINCT FROM 'New Supplier Onboarding' THEN
+    RAISE EXCEPTION 'FAIL onboarding rename';
+  END IF;
+  RAISE NOTICE 'PASS creator renames a newly created unclaimed organization';
+END $$;
+RESET ROLE;
+
+-- Former shop member cannot rename the CRM clinic.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000007');
+SET ROLE authenticated;
+DO $$ DECLARE n int; BEGIN
+  BEGIN
+    UPDATE public.organizations SET name = 'Former shop rename' WHERE id = 88504;
+    GET DIAGNOSTICS n = ROW_COUNT;
+  EXCEPTION WHEN insufficient_privilege THEN
+    n := 0;
+  END;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL former shop member renamed CRM clinic';
+  END IF;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+  IF (SELECT name FROM public.organizations WHERE id = 88504) IS DISTINCT FROM 'CRM Clinic Renamed' THEN
+    RAISE EXCEPTION 'FAIL former shop member renamed CRM clinic';
+  END IF;
+  RAISE NOTICE 'PASS former shop member cannot rename a CRM clinic';
+END $$;
+
+-- Former supplier member cannot rename the supplier organization.
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000004');
+SET ROLE authenticated;
+DO $$ DECLARE n int; BEGIN
+  BEGIN
+    UPDATE public.organizations SET name = 'Former supplier rename' WHERE id = 88501;
+    GET DIAGNOSTICS n = ROW_COUNT;
+  EXCEPTION WHEN insufficient_privilege THEN
+    n := 0;
+  END;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'FAIL former member renamed supplier organization';
+  END IF;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+  IF (SELECT name FROM public.organizations WHERE id = 88501) IS DISTINCT FROM 'Cedar Parts Admin' THEN
+    RAISE EXCEPTION 'FAIL former member renamed supplier organization';
+  END IF;
+  RAISE NOTICE 'PASS former member cannot rename a supplier organization';
+END $$;
 
 -- Current parts_supplier cannot manage a teammate listing.
 SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000002');
@@ -467,10 +662,10 @@ DO $$ BEGIN
   RAISE NOTICE 'PASS rollback restores the live insert and read policies';
 END $$;
 
-SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000002');
+SELECT pg_temp.as_user('aaaaaaaa-0000-4000-8000-000000000001');
 SET ROLE authenticated;
 DO $$ BEGIN
-  UPDATE public.organizations SET name = 'Rollback rename' WHERE id = 88501;
+  UPDATE public.organizations SET name = 'Rollback rename', storefront_bio = 'rollback bio' WHERE id = 88501;
   IF (SELECT name FROM public.organizations WHERE id = 88501) IS DISTINCT FROM 'Rollback rename' THEN
     RAISE EXCEPTION 'FAIL rollback storefront settings guard';
   END IF;

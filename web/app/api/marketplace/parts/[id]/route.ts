@@ -25,6 +25,7 @@ import { listingPhotoCount, listingPhotoLimit, listingPhotoLimitError } from '@/
 import { resolveListingStorefront } from '@/lib/marketplace/storefront-server';
 import { listingOrgIdVisibleToViewer } from '@/lib/billing/listing-invoice';
 import { stripPrivatePartFields, viewerSeesPartSerial } from '@/lib/marketplace/part-public';
+import { listingRemovalOutcome } from '@/lib/marketplace/listing-remove';
 import type { MarketplaceCaller } from '@/lib/marketplace/caller';
 
 export const dynamic = 'force-dynamic';
@@ -257,10 +258,14 @@ export async function DELETE(
 
     const patch = buildListingRemovePayload();
     const admin = getSupabaseAdmin();
-    const { error } = await admin.from('marketplace_listings').update(patch).eq('id', id);
+    const { data, error } = await admin.from('marketplace_listings').update(patch).eq('id', id).select('id');
     if (error) {
       console.error('[marketplace/parts DELETE]', error);
       return NextResponse.json({ error: error.message || 'Could not remove listing' }, { status: 500 });
+    }
+    const outcome = listingRemovalOutcome(error, data);
+    if (!outcome.ok) {
+      return NextResponse.json({ error: outcome.error }, { status: 409 });
     }
 
     return NextResponse.json({
