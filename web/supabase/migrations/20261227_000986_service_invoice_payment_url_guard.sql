@@ -22,8 +22,13 @@
 -- values is allowed.
 --
 -- A signed-in INSERT cannot store invoice_data that is not a JSON object.
--- An UPDATE that leaves a legacy non-object invoice_data unchanged may still
--- change other columns. Changing that non-object value is rejected.
+-- Legacy invoice_data stored as a JSON string that encodes an object may be
+-- converted to an object on UPDATE. The decoded object is the source of the
+-- locked payment fields, so a client cannot add, drop, or change those keys
+-- during the conversion. Invalid JSON and other non-object values are left
+-- unchanged: an UPDATE that leaves that legacy value as-is may still change
+-- other columns. Changing that non-object value is rejected. This migration
+-- does not rewrite existing invoice rows.
 --
 -- The guard runs when current_user is authenticated or anon, and also when
 -- auth.uid() is set. The bypass is a non-client role with no JWT subject,
@@ -73,6 +78,9 @@ DECLARE
   new_data jsonb;
   old_locked jsonb;
   new_locked jsonb;
+  old_kind text;
+  parsed_old jsonb;
+  old_is_legacy_non_object boolean := false;
 BEGIN
   -- Client roles always run the guard. A signed-in JWT also runs it when
   -- current_user is the owner of a SECURITY DEFINER caller.
@@ -92,11 +100,38 @@ BEGIN
     IF NEW.stripe_session_id IS DISTINCT FROM OLD.stripe_session_id THEN
       RAISE EXCEPTION 'stripe_session_id cannot be changed by the client';
     END IF;
-    -- Legacy string, array, or number invoice_data is not an object.
-    -- jsonb_each cannot run on those values. An unrelated update that leaves
-    -- the legacy value unchanged is allowed after the stripe_session_id check.
-    IF OLD.invoice_data IS NOT NULL
-       AND jsonb_typeof(OLD.invoice_data::jsonb) IS DISTINCT FROM 'object' THEN
+
+    IF OLD.invoice_data IS NULL THEN
+      old_data := '{}'::jsonb;
+    ELSE
+      old_kind := jsonb_typeof(OLD.invoice_data::jsonb);
+      IF old_kind = 'object' THEN
+        old_data := OLD.invoice_data::jsonb;
+      ELSIF old_kind = 'string' THEN
+        parsed_old := NULL;
+        BEGIN
+          parsed_old := ((OLD.invoice_data::jsonb) #>> '{}')::jsonb;
+        EXCEPTION
+          WHEN OTHERS THEN
+            parsed_old := NULL;
+        END;
+        IF parsed_old IS NOT NULL AND jsonb_typeof(parsed_old) = 'object' THEN
+          -- Unchanged JSON-string invoice_data may stay while other columns change.
+          IF NEW.invoice_data IS NOT DISTINCT FROM OLD.invoice_data THEN
+            RETURN NEW;
+          END IF;
+          old_data := parsed_old;
+        ELSE
+          old_is_legacy_non_object := true;
+        END IF;
+      ELSE
+        old_is_legacy_non_object := true;
+      END IF;
+    END IF;
+
+    -- Legacy string, array, number, or boolean invoice_data that is not an
+    -- encoded object. jsonb_each cannot run on those values.
+    IF old_is_legacy_non_object THEN
       IF NEW.invoice_data IS NULL
          OR NEW.invoice_data::jsonb IS DISTINCT FROM OLD.invoice_data::jsonb THEN
         RAISE EXCEPTION 'invoice_data cannot be changed by the client';
@@ -135,10 +170,12 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  old_data := CASE
-    WHEN OLD.invoice_data IS NULL THEN '{}'::jsonb
-    ELSE OLD.invoice_data::jsonb
-  END;
+  IF old_data IS NULL THEN
+    old_data := CASE
+      WHEN OLD.invoice_data IS NULL THEN '{}'::jsonb
+      ELSE OLD.invoice_data::jsonb
+    END;
+  END IF;
 
   SELECT COALESCE(jsonb_object_agg(e.key, e.value), '{}'::jsonb)
     INTO old_locked

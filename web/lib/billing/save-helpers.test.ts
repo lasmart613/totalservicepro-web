@@ -7,9 +7,11 @@ import {
   estimateConfirmMode,
   estimateValidityText,
   isEstimateAwaitingCustomerAction,
+  missingColumnFromWriteError,
   parseCustomerActionKind,
   parseEstimateEmailAction,
   resolveCustomerActionApply,
+  writeWithColumnRetry,
 } from './save-helpers.ts';
 
 test('parseCustomerActionKind accepts email aliases', () => {
@@ -119,6 +121,95 @@ test('isEstimateAwaitingCustomerAction is sent + not terminal + not expired', ()
   );
   assert.equal(isEstimateAwaitingCustomerAction({ status: 'draft', created_at: fresh }), false);
   assert.equal(isEstimateAwaitingCustomerAction({ status: 'invoiced', created_at: fresh }), false);
+});
+
+test('missingColumnFromWriteError ignores trigger and constraint messages', () => {
+  assert.equal(
+    missingColumnFromWriteError("Could not find the 'invoice_data' column of 'service_invoices' in the schema cache"),
+    'invoice_data'
+  );
+  assert.equal(
+    missingColumnFromWriteError('column "estimate_data" of relation "service_estimates" does not exist'),
+    'estimate_data'
+  );
+  assert.equal(missingColumnFromWriteError('invoice_data cannot be changed by the client'), null);
+  assert.equal(missingColumnFromWriteError('invoice_data must be a JSON object'), null);
+  assert.equal(missingColumnFromWriteError('invoice payment fields cannot be changed by the client'), null);
+});
+
+function recordingClient(handler: (op: 'insert' | 'update', body: Record<string, unknown>) => { data: unknown; error: { message: string } | null }) {
+  const writes: Array<{ op: 'insert' | 'update'; body: Record<string, unknown> }> = [];
+  return {
+    writes,
+    from() {
+      return {
+        insert(body: Record<string, unknown>) {
+          writes.push({ op: 'insert', body: { ...body } });
+          return {
+            select: async () => handler('insert', body),
+          };
+        },
+        update(body: Record<string, unknown>) {
+          writes.push({ op: 'update', body: { ...body } });
+          return {
+            eq() {
+              return {
+                select: async () => handler('update', body),
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+test('writeWithColumnRetry retries only when a column is actually missing', async () => {
+  let calls = 0;
+  const client = recordingClient((_op, body) => {
+    calls += 1;
+    if (calls === 1) {
+      return {
+        data: null,
+        error: { message: "Could not find the 'legacy_col' column of 'service_invoices' in the schema cache" },
+      };
+    }
+    assert.equal('legacy_col' in body, false);
+    assert.equal('invoice_data' in body, true);
+    return { data: [{ id: 41 }], error: null };
+  });
+  const result = await writeWithColumnRetry(
+    client,
+    'service_invoices',
+    { invoice_data: { line_items: [] }, legacy_col: 'x' },
+    41
+  );
+  assert.equal(result.error, null);
+  assert.equal(result.persisted, true);
+  assert.equal(client.writes.length, 2);
+});
+
+test('writeWithColumnRetry returns a trigger rejection without dropping invoice_data', async () => {
+  const client = recordingClient(() => ({
+    data: null,
+    error: { message: 'invoice_data cannot be changed by the client' },
+  }));
+  const payload = {
+    status: 'draft',
+    invoice_data: { line_items: [{ description: 'Flashlamp' }], payment_url: 'https://checkout.stripe.com/c/pay/cs_keep' },
+  };
+  const updated = await writeWithColumnRetry(client, 'service_invoices', payload, 41);
+  assert.equal(updated.error?.message, 'invoice_data cannot be changed by the client');
+  assert.equal(updated.persisted, false);
+  assert.equal(client.writes.length, 1);
+  assert.deepEqual(client.writes[0].body.invoice_data, payload.invoice_data);
+
+  const inserted = await writeWithColumnRetry(client, 'service_invoices', payload, null);
+  assert.equal(inserted.error?.message, 'invoice_data cannot be changed by the client');
+  assert.equal(inserted.id, null);
+  assert.equal(inserted.persisted, false);
+  assert.equal(client.writes.length, 2);
+  assert.deepEqual(client.writes[1].body.invoice_data, payload.invoice_data);
 });
 
 test('estimate validity text is a stable UTC string', () => {

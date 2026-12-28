@@ -29,6 +29,9 @@ test('000986 locks payment fields and the rollback restores the 000803 guard', (
   assert.match(forward, /invoice payment fields cannot be set by the client/);
   assert.match(forward, /invoice payment fields cannot be changed by the client/);
   assert.match(forward, /invoice_data must be a JSON object/);
+  assert.match(forward, /#>> '\{\}'/);
+  assert.match(forward, /does not rewrite existing invoice rows/);
+  assert.doesNotMatch(forward, /UPDATE public\.service_invoices/);
   assert.match(forward, /Do not apply this file to production/);
   const updateGuard = forward.slice(forward.indexOf("IF TG_OP = 'INSERT' THEN"));
   const sessionCheck = updateGuard.indexOf('stripe_session_id cannot be changed by the client');
@@ -42,6 +45,10 @@ test('000986 locks payment fields and the rollback restores the 000803 guard', (
   assert.match(sqlProof, /legacy-string/);
   assert.match(sqlProof, /legacy-array/);
   assert.match(sqlProof, /'12'::jsonb/);
+  assert.match(sqlProof, /to_jsonb\('/);
+  assert.match(sqlProof, /not-json/);
+  assert.match(sqlProof, /'true'::jsonb/);
+  assert.match(sqlProof, /encoded-object invoice_data was not converted to an object/);
   assert.match(sqlProof, /Unrelated signed-in updates succeed/);
   assert.match(sqlProof, /stripe_session_id cannot be changed by the client/);
   assert.match(sqlProof, /invoice_data cannot be changed by the client/);
