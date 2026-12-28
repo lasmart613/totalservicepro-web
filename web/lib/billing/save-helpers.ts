@@ -100,17 +100,47 @@ function writtenRowId(data: unknown): string | number | null {
   return null;
 }
 
-/** PostgREST / Postgres missing-column errors only. Trigger and constraint text is not a retry. */
-export function missingColumnFromWriteError(message: unknown): string | null {
-  const m = String(message || '');
+type WriteError = { code?: unknown; message?: unknown } | null | undefined;
+
+function writeErrorCode(error: WriteError): string {
+  return String(error?.code || '').trim();
+}
+
+function writeErrorMessage(error: WriteError): string {
+  return String(error?.message || '');
+}
+
+/** Postgres integrity-constraint SQLSTATE class 23, including NOT NULL (23502). */
+export function isConstraintWriteError(error: WriteError): boolean {
+  return /^23/.test(writeErrorCode(error));
+}
+
+/**
+ * Missing-column retries only. PostgREST PGRST204 and Postgres 42703.
+ * Constraint text such as `null value in column "..." of relation "..."` is not a retry.
+ */
+export function missingColumnFromWriteError(error: WriteError | unknown): string | null {
+  const err =
+    error && typeof error === 'object'
+      ? (error as { code?: unknown; message?: unknown })
+      : { message: error };
+  const code = writeErrorCode(err);
+  if (code !== 'PGRST204' && code !== '42703') return null;
+  const m = writeErrorMessage(err);
   return (
     m.match(/Could not find the '([^']+)' column/i)?.[1] ||
-    m.match(/column ["']?(\w+)["']? of relation/i)?.[1] ||
+    m.match(/column ["']?(\w+)["']? of relation ["']?[\w.]+["']? does not exist/i)?.[1] ||
+    m.match(/column ["']?(\w+)["']? does not exist/i)?.[1] ||
     null
   );
 }
 
-function stripChar3Fields(body: Record<string, any>, message: string): boolean {
+function stripChar3Fields(body: Record<string, any>, error: WriteError): boolean {
+  if (isConstraintWriteError(error)) return false;
+  const code = writeErrorCode(error);
+  const message = writeErrorMessage(error);
+  // 22001 is string_data_right_truncation. Constraint failures never take this path.
+  if (code && code !== '22001') return false;
   if (!/value too long|character\(3\)|char\(3\)/i.test(message)) return false;
   let strippedChar = false;
   for (const key of ['customer_state', 'state', 'tech_company_state']) {
@@ -125,6 +155,8 @@ function stripChar3Fields(body: Record<string, any>, message: string): boolean {
 /**
  * Insert/update with retry stripping columns PostgREST reports as missing.
  * Matches NewServiceReportClient / Android stripOptionalCols pattern.
+ * Retries only PGRST204 and 42703. Constraint errors, including NOT NULL,
+ * return immediately and do not drop payload fields.
  * A rejected write (trigger, constraint, RLS) returns the error and does not
  * drop invoice_data or other payload fields.
  * persisted is false when PostgREST returns no row (the write did not stick).
@@ -147,15 +179,17 @@ export async function writeWithColumnRetry(
         const written = writtenRowId(data);
         return { id: written || existingId, error: null, persisted: written != null };
       }
-      const m = String(error.message || '');
-      const col = missingColumnFromWriteError(m);
+      if (isConstraintWriteError(error)) {
+        return { id: existingId, error, persisted: false };
+      }
+      const col = missingColumnFromWriteError(error);
       if (col && col in body) {
         console.warn(`${table} missing column, retry without:`, col);
         delete body[col];
         continue;
       }
       // CHAR(3) / value-too-long — omit the field instead of toasting
-      if (stripChar3Fields(body, m)) continue;
+      if (stripChar3Fields(body, error)) continue;
       return { id: existingId, error, persisted: false };
     }
 
@@ -164,14 +198,16 @@ export async function writeWithColumnRetry(
       const written = writtenRowId(data);
       return { id: written, error: null, persisted: written != null };
     }
-    const m = String(error.message || '');
-    const col = missingColumnFromWriteError(m);
+    if (isConstraintWriteError(error)) {
+      return { id: null, error, persisted: false };
+    }
+    const col = missingColumnFromWriteError(error);
     if (col && col in body) {
       console.warn(`${table} missing column, retry without:`, col);
       delete body[col];
       continue;
     }
-    if (stripChar3Fields(body, m)) continue;
+    if (stripChar3Fields(body, error)) continue;
     return { id: null, error, persisted: false };
   }
   return { id: null, error: new Error(`Could not save ${table} after schema retries`), persisted: false };

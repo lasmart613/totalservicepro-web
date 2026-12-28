@@ -6,6 +6,7 @@ import {
   customerActionLabel,
   estimateConfirmMode,
   estimateValidityText,
+  isConstraintWriteError,
   isEstimateAwaitingCustomerAction,
   missingColumnFromWriteError,
   parseCustomerActionKind,
@@ -125,19 +126,45 @@ test('isEstimateAwaitingCustomerAction is sent + not terminal + not expired', ()
 
 test('missingColumnFromWriteError ignores trigger and constraint messages', () => {
   assert.equal(
-    missingColumnFromWriteError("Could not find the 'invoice_data' column of 'service_invoices' in the schema cache"),
+    missingColumnFromWriteError({
+      code: 'PGRST204',
+      message: "Could not find the 'invoice_data' column of 'service_invoices' in the schema cache",
+    }),
     'invoice_data'
   );
   assert.equal(
-    missingColumnFromWriteError('column "estimate_data" of relation "service_estimates" does not exist'),
+    missingColumnFromWriteError({
+      code: '42703',
+      message: 'column "estimate_data" of relation "service_estimates" does not exist',
+    }),
     'estimate_data'
   );
-  assert.equal(missingColumnFromWriteError('invoice_data cannot be changed by the client'), null);
-  assert.equal(missingColumnFromWriteError('invoice_data must be a JSON object'), null);
-  assert.equal(missingColumnFromWriteError('invoice payment fields cannot be changed by the client'), null);
+  assert.equal(
+    missingColumnFromWriteError({
+      code: '23502',
+      message: 'null value in column "customer_name" of relation "service_invoices" violates not-null constraint',
+    }),
+    null
+  );
+  assert.equal(
+    missingColumnFromWriteError({
+      message: 'null value in column "customer_name" of relation "service_invoices" violates not-null constraint',
+    }),
+    null
+  );
+  assert.equal(missingColumnFromWriteError({ code: 'P0001', message: 'invoice_data cannot be changed by the client' }), null);
+  assert.equal(missingColumnFromWriteError({ message: 'invoice_data must be a JSON object' }), null);
+  assert.equal(missingColumnFromWriteError({ message: 'invoice payment fields cannot be changed by the client' }), null);
+  assert.equal(isConstraintWriteError({ code: '23502', message: 'null value in column "customer_name"' }), true);
+  assert.equal(isConstraintWriteError({ code: '42703', message: 'column "estimate_data" does not exist' }), false);
 });
 
-function recordingClient(handler: (op: 'insert' | 'update', body: Record<string, unknown>) => { data: unknown; error: { message: string } | null }) {
+function recordingClient(
+  handler: (
+    op: 'insert' | 'update',
+    body: Record<string, unknown>
+  ) => { data: unknown; error: { code?: string; message: string } | null }
+) {
   const writes: Array<{ op: 'insert' | 'update'; body: Record<string, unknown> }> = [];
   return {
     writes,
@@ -165,28 +192,108 @@ function recordingClient(handler: (op: 'insert' | 'update', body: Record<string,
 }
 
 test('writeWithColumnRetry retries only when a column is actually missing', async () => {
-  let calls = 0;
-  const client = recordingClient((_op, body) => {
-    calls += 1;
-    if (calls === 1) {
+  let updateCalls = 0;
+  const updateClient = recordingClient((_op, body) => {
+    updateCalls += 1;
+    if (updateCalls === 1) {
       return {
         data: null,
-        error: { message: "Could not find the 'legacy_col' column of 'service_invoices' in the schema cache" },
+        error: {
+          code: 'PGRST204',
+          message: "Could not find the 'legacy_col' column of 'service_invoices' in the schema cache",
+        },
       };
     }
     assert.equal('legacy_col' in body, false);
     assert.equal('invoice_data' in body, true);
     return { data: [{ id: 41 }], error: null };
   });
-  const result = await writeWithColumnRetry(
-    client,
+  const updated = await writeWithColumnRetry(
+    updateClient,
     'service_invoices',
     { invoice_data: { line_items: [] }, legacy_col: 'x' },
     41
   );
-  assert.equal(result.error, null);
-  assert.equal(result.persisted, true);
+  assert.equal(updated.error, null);
+  assert.equal(updated.persisted, true);
+  assert.equal(updateClient.writes.length, 2);
+
+  let insertCalls = 0;
+  const insertClient = recordingClient((_op, body) => {
+    insertCalls += 1;
+    if (insertCalls === 1) {
+      return {
+        data: null,
+        error: {
+          code: '42703',
+          message: 'column "legacy_col" of relation "service_estimates" does not exist',
+        },
+      };
+    }
+    assert.equal('legacy_col' in body, false);
+    assert.equal('estimate_data' in body, true);
+    return { data: [{ id: 9 }], error: null };
+  });
+  const inserted = await writeWithColumnRetry(
+    insertClient,
+    'service_estimates',
+    { estimate_data: { line_items: [] }, legacy_col: 'x' },
+    null
+  );
+  assert.equal(inserted.error, null);
+  assert.equal(inserted.persisted, true);
+  assert.equal(insertClient.writes.length, 2);
+});
+
+test('writeWithColumnRetry returns NOT NULL errors without dropping the field', async () => {
+  const notNull = {
+    code: '23502',
+    message: 'null value in column "customer_name" of relation "service_invoices" violates not-null constraint',
+  };
+  const payload = {
+    customer_name: null,
+    customer_state: 'California',
+    invoice_data: { line_items: [{ description: 'Flashlamp' }] },
+  };
+
+  const updateClient = recordingClient(() => ({ data: null, error: notNull }));
+  const updated = await writeWithColumnRetry(updateClient, 'service_invoices', payload, 41);
+  assert.equal(updated.error?.code, '23502');
+  assert.equal(updated.error?.message, notNull.message);
+  assert.equal(updated.persisted, false);
+  assert.equal(updateClient.writes.length, 1);
+  assert.equal(updateClient.writes[0].body.customer_name, null);
+  assert.equal(updateClient.writes[0].body.customer_state, 'California');
+  assert.deepEqual(updateClient.writes[0].body.invoice_data, payload.invoice_data);
+
+  const insertClient = recordingClient(() => ({ data: null, error: notNull }));
+  const inserted = await writeWithColumnRetry(insertClient, 'service_invoices', payload, null);
+  assert.equal(inserted.error?.code, '23502');
+  assert.equal(inserted.error?.message, notNull.message);
+  assert.equal(inserted.id, null);
+  assert.equal(inserted.persisted, false);
+  assert.equal(insertClient.writes.length, 1);
+  assert.equal(insertClient.writes[0].body.customer_name, null);
+  assert.equal(insertClient.writes[0].body.customer_state, 'California');
+  assert.deepEqual(insertClient.writes[0].body.invoice_data, payload.invoice_data);
+});
+
+test('writeWithColumnRetry does not use the CHAR fallback for constraint errors', async () => {
+  const checkError = {
+    code: '23514',
+    message: 'new row for relation "service_invoices" violates check constraint "customer_state_character(3)"',
+  };
+  const payload = { customer_state: 'California', invoice_data: { line_items: [] } };
+  const client = recordingClient(() => ({ data: null, error: checkError }));
+  const updated = await writeWithColumnRetry(client, 'service_invoices', payload, 41);
+  assert.equal(updated.error?.code, '23514');
+  assert.equal(client.writes.length, 1);
+  assert.equal(client.writes[0].body.customer_state, 'California');
+
+  const inserted = await writeWithColumnRetry(client, 'service_invoices', payload, null);
+  assert.equal(inserted.error?.code, '23514');
   assert.equal(client.writes.length, 2);
+  assert.equal(client.writes[1].body.customer_state, 'California');
 });
 
 test('writeWithColumnRetry returns a trigger rejection without dropping invoice_data', async () => {
