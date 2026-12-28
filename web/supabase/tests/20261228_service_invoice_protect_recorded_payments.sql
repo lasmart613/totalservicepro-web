@@ -126,7 +126,7 @@ DO $$ DECLARE msg text; BEGIN
 END $$;
 
 -- Legacy paid rows can already store deposit 0. An unrelated update is allowed
--- and this write brings deposit up to amount_paid. A further reduction still fails.
+-- and keeps that stored deposit. A different deposit still below amount_paid fails.
 INSERT INTO public.service_invoices (id, status, amount_paid, paid_at, payment_method, invoice_data, description)
 VALUES (8, 'paid', 120, '2026-11-02 12:00:00+00', 'Stripe', '{"deposit":0,"delivery_status":"sent"}'::jsonb, 'legacy paid');
 UPDATE public.service_invoices
@@ -136,11 +136,26 @@ WHERE id = 8;
 DO $$ BEGIN
   IF (SELECT description FROM public.service_invoices WHERE id = 8) IS DISTINCT FROM 'delivery metadata'
      OR (SELECT amount_paid FROM public.service_invoices WHERE id = 8) IS DISTINCT FROM 120
-     OR (SELECT (invoice_data ->> 'deposit')::numeric FROM public.service_invoices WHERE id = 8) IS DISTINCT FROM 120
+     OR (SELECT (invoice_data ->> 'deposit')::numeric FROM public.service_invoices WHERE id = 8) IS DISTINCT FROM 0
      OR (SELECT invoice_data ->> 'delivery_status' FROM public.service_invoices WHERE id = 8) IS DISTINCT FROM 'delivered' THEN
     RAISE EXCEPTION 'FAIL legacy paid row blocked an unrelated update';
   END IF;
-  RAISE NOTICE 'PASS legacy paid invoice accepts an unrelated update and aligns deposit';
+  RAISE NOTICE 'PASS legacy paid invoice accepts an unrelated update and keeps the stored deposit';
+END $$;
+
+DO $$ DECLARE msg text; BEGIN
+  msg := pg_temp.try_update($q$
+    UPDATE public.service_invoices
+    SET invoice_data = '{"deposit":10,"delivery_status":"delivered"}'::jsonb
+    WHERE id = 8
+  $q$);
+  IF msg = 'ok' THEN
+    RAISE EXCEPTION 'FAIL explicit legacy deposit change reported success';
+  END IF;
+  IF (SELECT (invoice_data ->> 'deposit')::numeric FROM public.service_invoices WHERE id = 8) IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'FAIL explicit legacy deposit change rewrote the stored deposit';
+  END IF;
+  RAISE NOTICE 'PASS an explicit deposit still below the recorded payment is refused';
 END $$;
 
 INSERT INTO public.service_invoices (id, status, amount_paid, paid_at, invoice_data, description)
@@ -151,7 +166,7 @@ WHERE id = 9;
 DO $$ BEGIN
   IF (SELECT status FROM public.service_invoices WHERE id = 9) IS DISTINCT FROM 'void'
      OR (SELECT amount_paid FROM public.service_invoices WHERE id = 9) IS DISTINCT FROM 80
-     OR (SELECT (invoice_data ->> 'deposit')::numeric FROM public.service_invoices WHERE id = 9) IS DISTINCT FROM 80 THEN
+     OR (SELECT (invoice_data ->> 'deposit')::numeric FROM public.service_invoices WHERE id = 9) IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'FAIL legacy paid invoice could not be voided';
   END IF;
   RAISE NOTICE 'PASS legacy paid invoice can be voided without reducing the recorded payment';

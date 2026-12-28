@@ -189,9 +189,10 @@ export function invoicePaymentWriteRejected(
   const deposit = 'invoice_data' in payload ? invoiceDataDeposit(payload.invoice_data) : null;
   const storedDeposit = invoiceDataDeposit(stored.invoice_data);
   if (storedPaid > 0 && deposit != null && deposit + 0.004 < storedPaid && moneyAmount(payload.amount_paid) <= storedPaid + 0.004) {
-    // Legacy rows can already store a deposit below amount_paid. Keeping that
-    // deposit is allowed. Lowering it further is not.
-    if (storedDeposit != null && storedDeposit + 0.004 < storedPaid && deposit + 0.004 >= storedDeposit) {
+    // Legacy rows can already store a deposit below amount_paid. An unrelated
+    // save that leaves that deposit unchanged is allowed. A different deposit
+    // that is still below the recorded payment is not.
+    if (storedDeposit != null && Math.abs(deposit - storedDeposit) < 0.005) {
       return false;
     }
     return true;
@@ -200,9 +201,31 @@ export function invoicePaymentWriteRejected(
 }
 
 /**
+ * Notes-only saves hydrate Amount received from amount_paid. When the stored
+ * deposit is already below that payment and the user did not change the
+ * received amount, keep the stored deposit.
+ */
+export function preserveUnchangedLegacyDeposit(
+  payload: Record<string, unknown>,
+  stored: StoredInvoicePayment | null | undefined,
+  receivedUnchanged: boolean
+): Record<string, unknown> {
+  if (!stored || !receivedUnchanged || !('invoice_data' in payload)) return payload;
+  const storedPaid = moneyAmount(stored.amount_paid);
+  const storedDeposit = invoiceDataDeposit(stored.invoice_data);
+  if (storedPaid <= 0 || storedDeposit == null || storedDeposit + 0.004 >= storedPaid) return payload;
+  const nextPaid = 'amount_paid' in payload ? moneyAmount(payload.amount_paid) : storedPaid;
+  if (nextPaid > storedPaid + 0.004) return payload;
+  const data = { ...parseJsonField(payload.invoice_data) };
+  data.deposit = storedDeposit;
+  return { ...payload, invoice_data: data };
+}
+
+/**
  * Keep a legitimate payment increase. Do not rewrite a refused payment change
  * into a successful save. Callers must reject the write when
- * invoicePaymentWriteRejected is true.
+ * invoicePaymentWriteRejected is true. An unchanged legacy deposit stays as
+ * stored when amount_paid does not rise.
  */
 export function protectRecordedInvoicePayment(
   payload: Record<string, unknown>,
@@ -212,7 +235,7 @@ export function protectRecordedInvoicePayment(
   if (!stored || invoicePaymentWriteRejected(body, stored)) return body;
   const storedPaid = moneyAmount(stored.amount_paid);
   const nextPaid = 'amount_paid' in body ? moneyAmount(body.amount_paid) : storedPaid;
-  if (nextPaid + 0.004 >= storedPaid && storedPaid > 0 && 'invoice_data' in body) {
+  if (nextPaid > storedPaid + 0.004 && 'invoice_data' in body) {
     const data = { ...parseJsonField(body.invoice_data) };
     const deposit = invoiceDataDeposit(data);
     if (deposit == null || deposit + 0.004 < nextPaid) {

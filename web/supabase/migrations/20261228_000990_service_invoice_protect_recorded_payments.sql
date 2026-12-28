@@ -20,7 +20,9 @@
 -- Legitimate recording still writes: sent → partially_paid, sent → paid,
 -- partially_paid → paid, and a higher amount_paid. Void stays allowed.
 -- When amount_paid rises, a lower invoice_data.deposit is brought up to
--- that amount so the two stay consistent.
+-- that amount so the two stay consistent. A legacy row whose stored deposit
+-- is already below amount_paid keeps that deposit when an update leaves it
+-- unchanged. A different deposit that is still below amount_paid raises.
 --
 -- Leaves invoice_data checkout keys unchanged. Compatible with draft
 -- migrations 000986 (#434) and 001000–001002 (#437): those replace a
@@ -157,15 +159,10 @@ BEGIN
        AND new_deposit IS NOT NULL
        AND new_deposit + 0.004 < old_paid
        AND NOT payment_raised THEN
-      -- A legacy row may already store deposit below amount_paid. An update
-      -- that does not lower that deposit further is allowed, and this write
-      -- brings deposit up to the recorded payment. A new reduction still fails.
-      IF old_deposit IS NOT NULL
-         AND old_deposit + 0.004 < old_paid
-         AND new_deposit + 0.004 >= old_deposit THEN
-        new_data := jsonb_set(new_data, '{deposit}', to_jsonb(old_paid), true);
-        NEW := jsonb_populate_record(NEW, jsonb_build_object('invoice_data', new_data));
-      ELSE
+      -- A legacy row may already store deposit below amount_paid. Keep that
+      -- deposit when the update leaves it unchanged. A different deposit that
+      -- is still below the recorded payment is refused.
+      IF old_deposit IS NULL OR abs(new_deposit - old_deposit) >= 0.005 THEN
         RAISE EXCEPTION 'invoice deposit cannot fall below the recorded payment'
           USING ERRCODE = '23514';
       END IF;

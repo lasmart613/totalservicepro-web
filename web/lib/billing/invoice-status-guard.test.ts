@@ -10,6 +10,7 @@ import {
   invoicePaymentWriteRejected,
   invoiceStatusBlocksDraftDowngrade,
   preserveInvoiceDeliveryFields,
+  preserveUnchangedLegacyDeposit,
   protectRecordedInvoicePayment,
 } from './invoice-status-guard.ts';
 
@@ -243,11 +244,44 @@ test('paid invoices cannot move backward and recorded payments cannot shrink', (
     ),
     true
   );
+  assert.equal(
+    invoicePaymentWriteRejected(
+      { amount_paid: 120, invoice_data: { deposit: 10 } },
+      { status: 'paid', amount_paid: 120, paid_at: paidAt, invoice_data: { deposit: 0 } }
+    ),
+    true
+  );
   const legacy = protectRecordedInvoicePayment(
-    { description: 'delivery note', invoice_data: { deposit: 0 } },
+    { description: 'delivery note', amount_paid: 120, invoice_data: { deposit: 0 } },
     { status: 'paid', amount_paid: 120, paid_at: paidAt, invoice_data: { deposit: 0 } }
   );
-  assert.equal((legacy.invoice_data as { deposit: number }).deposit, 120);
+  assert.equal((legacy.invoice_data as { deposit: number }).deposit, 0);
+  const notesOnly = preserveUnchangedLegacyDeposit(
+    { description: 'notes only', amount_paid: 120, invoice_data: { deposit: 120, note: 'keep' } },
+    { status: 'paid', amount_paid: 120, paid_at: paidAt, invoice_data: { deposit: 0 } },
+    true
+  );
+  assert.equal((notesOnly.invoice_data as { deposit: number }).deposit, 0);
+  const explicit = preserveUnchangedLegacyDeposit(
+    { amount_paid: 120, invoice_data: { deposit: 10 } },
+    { status: 'paid', amount_paid: 120, paid_at: paidAt, invoice_data: { deposit: 0 } },
+    false
+  );
+  assert.equal((explicit.invoice_data as { deposit: number }).deposit, 10);
+  assert.equal(
+    invoicePaymentWriteRejected(explicit, {
+      status: 'paid',
+      amount_paid: 120,
+      paid_at: paidAt,
+      invoice_data: { deposit: 0 },
+    }),
+    true
+  );
+  const paidAgain = protectRecordedInvoicePayment(
+    { status: 'paid', amount_paid: 150, invoice_data: { deposit: 150 } },
+    { status: 'paid', amount_paid: 120, paid_at: paidAt, invoice_data: { deposit: 0 } }
+  );
+  assert.equal((paidAgain.invoice_data as { deposit: number }).deposit, 150);
 });
 
 test('sent → paid and paid → void are not treated as a draft downgrade', () => {
@@ -308,6 +342,8 @@ test('invoice form disables Save Draft after send and saves edits without drafti
   assert.match(src, /Recorded payments stay on this invoice/);
   assert.match(src, /invoicePaymentWriteRejected/);
   assert.match(src, /INVOICE_PAYMENT_NOT_SAVED/);
+  assert.match(src, /preserveUnchangedLegacyDeposit/);
+  assert.match(src, /setDeposit\(loadedReceivedRef\.current\)/);
   const blockedReturn = saveFn.slice(saveFn.indexOf('invoicePaymentBlocksStatusChange'));
   assert.match(blockedReturn, /return null;/);
   assert.doesNotMatch(
@@ -349,6 +385,7 @@ test('a rejected payment save returns null so callers do not treat it as saved',
     saveFn.indexOf('payloadSignatureRef')
   );
   assert.match(rejected, /toast\.error/);
+  assert.match(rejected, /setDeposit\(loadedReceivedRef\.current\)/);
   assert.match(rejected, /return null;/);
   assert.doesNotMatch(rejected, /return existingId/);
   const collect = src.slice(

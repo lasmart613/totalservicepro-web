@@ -60,6 +60,7 @@ import {
   invoicePaymentBlocksStatusChange,
   invoicePaymentWriteRejected,
   invoiceStatusBlocksDraftDowngrade,
+  preserveUnchangedLegacyDeposit,
   resolveInvoiceSaveStatus,
 } from '@/lib/billing/invoice-status-guard';
 import {
@@ -169,6 +170,7 @@ export default function InvoiceFormClient() {
   const [tax, setTax] = useState(0);
   const [totalOverride, setTotalOverride] = useState<number | null>(null);
   const [deposit, setDeposit] = useState(0);
+  const loadedReceivedRef = useRef(0);
   const [depositDate, setDepositDate] = useState('');
   const [depositMethod, setDepositMethod] = useState('');
   /** Unpaid parts/travel deposit due now. Null = charge the full remaining total. */
@@ -345,6 +347,7 @@ export default function InvoiceFormClient() {
         invoice_data: idata,
       });
       setDeposit(split.amountPaid);
+      loadedReceivedRef.current = split.amountPaid;
       setDepositDate(idata.depositDate || '');
       setDepositMethod(idata.depositMethod || '');
       if (split.hasDeferredSplit) {
@@ -805,6 +808,7 @@ export default function InvoiceFormClient() {
         opts?.preserveStatus && invoiceStatusBlocksDraftDowngrade(status) ? 'draft' : nextStatus;
       if (existingId && invoicePaymentBlocksStatusChange(status, requestedStatus) && !opts?.preserveStatus) {
         toast.error(t('Recorded payments stay on this invoice. Status cannot move backward.'));
+        setDeposit(loadedReceivedRef.current);
         return null;
       }
       const statusDecision = resolveInvoiceSaveStatus(status, requestedStatus);
@@ -813,6 +817,8 @@ export default function InvoiceFormClient() {
           ? await loadStoredInvoiceData(supabase, existingId)
           : undefined;
       const storedPayment = existingId ? await loadStoredInvoicePayment(supabase, existingId) : undefined;
+      const receivedUnchanged =
+        Boolean(existingId) && Math.abs(received - loadedReceivedRef.current) < 0.005;
 
       const payload: Record<string, any> = {
         customer_name: name,
@@ -845,7 +851,7 @@ export default function InvoiceFormClient() {
 
       // A draft request after send keeps the stored status. Field edits still write.
       const guarded = applyInvoiceStatusGuard(
-        payload,
+        preserveUnchangedLegacyDeposit(payload, storedPayment, receivedUnchanged),
         status,
         requestedStatus,
         previousInvoiceData,
@@ -853,6 +859,7 @@ export default function InvoiceFormClient() {
       );
       if (invoicePaymentWriteRejected(guarded.payload, storedPayment ?? { status })) {
         toast.error(t(INVOICE_PAYMENT_NOT_SAVED));
+        setDeposit(loadedReceivedRef.current);
         return null;
       }
       const signature = JSON.stringify(guarded.payload);
@@ -874,6 +881,7 @@ export default function InvoiceFormClient() {
       }
       payloadSignatureRef.current = signature;
       formTouchedRef.current = false;
+      loadedReceivedRef.current = received;
       savedCustomerRef.current = { ...customerRef.current };
 
       if (result.id) {
