@@ -36,6 +36,14 @@ test('on-site notification links and android html paths still open', () => {
     notificationClickPath('https://repairplanet.net/invoices/new?id=3', 'invoice_paid', ORIGIN),
     '/invoices/new?id=3'
   );
+  assert.equal(
+    notificationClickPath('/invoices/new?id=3', 'general', ORIGIN),
+    '/invoices/new?id=3'
+  );
+  assert.equal(
+    notificationClickPath('https://repairplanet.net/invoices/new?id=3', 'general', ORIGIN),
+    '/invoices/new?id=3'
+  );
   assert.equal(notificationClickPath('service_requests.html?id=9', null, ORIGIN), '/accepted-bids?id=9');
   assert.equal(notificationClickPath('/accepted-bids?id=4', 'bid_awarded', ORIGIN), '/accepted-bids?id=4');
   assert.equal(notificationClickPath(null, 'bid_accepted', ORIGIN), '/accepted-bids');
