@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildInvoicePaymentPatch, invoiceSessionClaimFilter } from './apply-invoice-payment.ts';
+import { buildInvoicePaymentPatch } from './apply-invoice-payment.ts';
 import {
   applyInvoiceCheckoutSession,
   INVOICE_NOTIFICATION_TYPE,

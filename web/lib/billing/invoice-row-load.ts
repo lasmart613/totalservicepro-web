@@ -109,8 +109,18 @@ export type InvoicePayLinkSave = {
  * since the send started, including stripe_checkout_session_ids, stay.
  * No new SQL function: the read and the conditional update are the merge.
  */
+type InvoicePayLinkQuery = {
+  eq: (column: string, value: unknown) => InvoicePayLinkQuery;
+  filter: (column: string, op: string, value: unknown) => InvoicePayLinkQuery;
+  select: (columns: string) => InvoicePayLinkQuery;
+  maybeSingle: () => Promise<{ data: Record<string, unknown> | null; error: { message?: string } | null }>;
+} & PromiseLike<{ data: unknown; error: { message?: string } | null }>;
+
 export async function saveInvoicePayLink(
-  invoices: { select: (columns: string) => any; update: (patch: Record<string, unknown>) => any },
+  invoices: {
+    select: (columns: string) => InvoicePayLinkQuery;
+    update: (patch: Record<string, unknown>) => InvoicePayLinkQuery;
+  },
   invoiceId: string | number,
   patch: InvoicePayLinkSave
 ): Promise<{ saved: boolean; currentSessionId: string | null }> {

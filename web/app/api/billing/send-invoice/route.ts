@@ -337,7 +337,7 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
             }
             stripeSkippedReason = pay.message;
             if (plan.expiredSessionId && invoiceId && inv) {
-              await saveInvoicePayLink(writer.from('service_invoices'), invoiceId, {
+              await saveInvoicePayLink(writer.from('service_invoices') as never, invoiceId, {
                 paymentUrl: null,
                 sessionId: null,
                 expectedSessionId: plan.expiredSessionId,
@@ -345,7 +345,7 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
               });
             }
           } else if (invoiceId && inv) {
-            const saved = await saveInvoicePayLink(writer.from('service_invoices'), invoiceId, {
+            const saved = await saveInvoicePayLink(writer.from('service_invoices') as never, invoiceId, {
               paymentUrl: pay.url,
               sessionId: pay.sessionId,
               paymentAmount: payAmount,
