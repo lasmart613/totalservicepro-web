@@ -356,7 +356,17 @@ export async function runSendInvoice(req: NextRequest, deps: SendInvoiceDeps = {
             }
           } else {
             const checkoutUrl = allowedInvoicePaymentUrl(pay.url);
-            if (!checkoutUrl) {
+            const reviewAfterCreate = invoicePaymentReviewMessage(
+              await invoicePaymentReviewState(admin, invoiceId)
+            );
+            if (reviewAfterCreate) {
+              try {
+                await expireNewSession(pay.sessionId);
+              } catch (e) {
+                console.warn('[billing] could not expire a Checkout session created during payment review', e);
+              }
+              stripeSkippedReason = reviewAfterCreate;
+            } else if (!checkoutUrl) {
               stripeSkippedReason = 'Stripe did not return a Checkout payment link.';
               try {
                 await expireNewSession(pay.sessionId);

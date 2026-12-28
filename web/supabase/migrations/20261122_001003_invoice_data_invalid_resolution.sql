@@ -7,10 +7,13 @@
 -- Resolution is service_role only:
 --   SELECT public.resolve_service_invoice_invalid_payment(<invoice id>, '<session id>', 'credit');
 --   SELECT public.resolve_service_invoice_invalid_payment(<invoice id>, '<session id>', 'release');
--- credit applies the ledger amount once, and only when invoice_data can be read.
+-- credit applies the ledger amount once, and only when invoice_data can be read
+-- and the invoice is not void or voided. The invoice row is locked before the
+-- ledger row, matching apply_service_invoice_stripe_payment. Amounts use the
+-- same currency scale as that function.
 -- If that session was already counted on the invoice, the amount is not added again.
--- If the amount is larger than the remaining balance, the row becomes
--- overpaid_not_credited and the invoice amount stays unchanged.
+-- If the invoice is void, already paid, or the amount exceeds the remaining
+-- balance, credit returns ok false and leaves the payment invoice_data_invalid.
 -- release marks the payment reviewed and not credited, so a remaining balance
 -- can be collected later. Other invoice_data_invalid rows stay unresolved.
 -- A replay of the same action is a no-op. A replay of the Checkout session
@@ -224,6 +227,25 @@ BEGIN
       VALUES (p_invoice_id, v_session, GREATEST(ROUND(COALESCE(p_amount, 0), 2), 0), 'invoice_data_invalid');
       RETURN jsonb_build_object('ok', false, 'reason', 'invoice_data_invalid', 'notify', true, 'invoice_id', p_invoice_id);
     END IF;
+  END IF;
+
+  -- A later paid session is not credited while an earlier payment on this
+  -- invoice is still invoice_data_invalid. Record it for review instead.
+  IF EXISTS (
+    SELECT 1
+    FROM public.service_invoice_stripe_payments
+    WHERE invoice_id = p_invoice_id
+      AND outcome = 'invoice_data_invalid'
+      AND session_id IS DISTINCT FROM v_session
+  ) THEN
+    INSERT INTO public.service_invoice_stripe_payments (invoice_id, session_id, amount, outcome)
+    VALUES (p_invoice_id, v_session, v_amount, 'invoice_data_invalid');
+    RETURN jsonb_build_object(
+      'ok', false,
+      'reason', 'invoice_data_invalid',
+      'notify', true,
+      'invoice_id', p_invoice_id
+    );
   END IF;
 
   -- Recognize a session credited before this ledger existed, even when the
@@ -788,6 +810,11 @@ DECLARE
   v_credited_ids jsonb;
   v_already boolean;
   v_open bigint;
+  v_currency text;
+  v_scale integer;
+  v_eps numeric;
+  v_over numeric;
+  v_amount numeric;
 BEGIN
   v_action := lower(btrim(COALESCE(p_action, '')));
   v_session := btrim(COALESCE(p_session_id, ''));
@@ -796,6 +823,15 @@ BEGIN
   END IF;
   IF v_session = '' OR v_session !~ '^[A-Za-z0-9_]+$' THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'bad_session_id');
+  END IF;
+
+  -- Same lock order as apply_service_invoice_stripe_payment: invoice, then ledger.
+  SELECT * INTO v_row
+  FROM public.service_invoices
+  WHERE id = p_invoice_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'invoice_not_found');
   END IF;
 
   SELECT * INTO v_pay
@@ -809,13 +845,29 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'reason', 'invoice_mismatch');
   END IF;
 
-  SELECT * INTO v_row
-  FROM public.service_invoices
-  WHERE id = p_invoice_id
-  FOR UPDATE;
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'invoice_not_found');
+  v_currency := 'usd';
+  BEGIN
+    SELECT lower(btrim(currency_code::text)) INTO v_currency
+    FROM public.organizations
+    WHERE id = v_row.organization_id;
+  EXCEPTION
+    WHEN undefined_table OR undefined_column THEN
+      v_currency := 'usd';
+  END;
+  IF v_currency IS NULL OR v_currency = '' THEN
+    v_currency := 'usd';
   END IF;
+  v_scale := CASE
+    WHEN v_currency IN (
+      'bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf',
+      'vnd', 'vuv', 'xaf', 'xof', 'xpf', 'isk', 'ugx'
+    ) THEN 0
+    WHEN v_currency IN ('bhd', 'jod', 'kwd', 'omr', 'tnd') THEN 3
+    ELSE 2
+  END;
+  v_eps := CASE v_scale WHEN 0 THEN 0.4 WHEN 3 THEN 0.0004 ELSE 0.004 END;
+  v_over := CASE v_scale WHEN 0 THEN 0.5 WHEN 3 THEN 0.001 ELSE 0.01 END;
+  v_amount := ROUND(COALESCE(v_pay.amount, 0), v_scale);
 
   IF v_pay.outcome = 'credited' AND v_action = 'credit' THEN
     SELECT count(*) INTO v_open
@@ -826,7 +878,7 @@ BEGIN
       'already_resolved', true,
       'action', 'credit',
       'outcome', 'credited',
-      'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), 2),
+      'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale),
       'unresolved', COALESCE(v_open, 0)
     );
   END IF;
@@ -839,7 +891,7 @@ BEGIN
       'already_resolved', true,
       'action', 'release',
       'outcome', 'invoice_data_invalid_released',
-      'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), 2),
+      'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale),
       'unresolved', COALESCE(v_open, 0)
     );
   END IF;
@@ -861,9 +913,13 @@ BEGIN
       'already_resolved', false,
       'action', 'release',
       'outcome', 'invoice_data_invalid_released',
-      'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), 2),
+      'amount_paid', ROUND(COALESCE(v_row.amount_paid, 0), v_scale),
       'unresolved', COALESCE(v_open, 0)
     );
+  END IF;
+
+  IF lower(btrim(COALESCE(v_row.status, ''))) IN ('void', 'voided') THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'invoice_void');
   END IF;
 
   -- Credit only after invoice_data can be read. The stored amount is the
@@ -897,14 +953,29 @@ BEGIN
     END IF;
   END IF;
 
-  v_total := ROUND(COALESCE(v_row.total, 0), 2);
-  v_paid := ROUND(COALESCE(v_row.amount_paid, 0), 2);
+  IF btrim(COALESCE(v_data->>'payment_currency', '')) <> '' THEN
+    v_currency := lower(btrim(v_data->>'payment_currency'));
+    v_scale := CASE
+      WHEN v_currency IN (
+        'bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg', 'rwf',
+        'vnd', 'vuv', 'xaf', 'xof', 'xpf', 'isk', 'ugx'
+      ) THEN 0
+      WHEN v_currency IN ('bhd', 'jod', 'kwd', 'omr', 'tnd') THEN 3
+      ELSE 2
+    END;
+    v_eps := CASE v_scale WHEN 0 THEN 0.4 WHEN 3 THEN 0.0004 ELSE 0.004 END;
+    v_over := CASE v_scale WHEN 0 THEN 0.5 WHEN 3 THEN 0.001 ELSE 0.01 END;
+    v_amount := ROUND(COALESCE(v_pay.amount, 0), v_scale);
+  END IF;
+
+  v_total := ROUND(COALESCE(v_row.total, 0), v_scale);
+  v_paid := ROUND(COALESCE(v_row.amount_paid, 0), v_scale);
   IF v_paid <= 0
      AND jsonb_typeof(v_data->'deposit') = 'number'
      AND (v_data->>'deposit')::numeric > 0 THEN
-    v_paid := ROUND((v_data->>'deposit')::numeric, 2);
+    v_paid := ROUND((v_data->>'deposit')::numeric, v_scale);
   END IF;
-  v_remaining := ROUND(GREATEST(v_total - v_paid, 0), 2);
+  v_remaining := ROUND(GREATEST(v_total - v_paid, 0), v_scale);
 
   v_already := btrim(COALESCE(v_row.stripe_session_id, '')) = v_session;
   IF NOT v_already AND jsonb_typeof(v_data->'stripe_credited_session_ids') = 'array' THEN
@@ -935,28 +1006,15 @@ BEGIN
     );
   END IF;
 
-  IF v_pay.amount > v_remaining + 0.01 THEN
-    UPDATE public.service_invoice_stripe_payments
-    SET outcome = 'overpaid_not_credited'
-    WHERE session_id = v_session
-      AND invoice_id = p_invoice_id
-      AND outcome = 'invoice_data_invalid';
-    SELECT count(*) INTO v_open
-    FROM public.service_invoice_stripe_payments
-    WHERE invoice_id = p_invoice_id AND outcome = 'invoice_data_invalid';
-    RETURN jsonb_build_object(
-      'ok', true,
-      'already_resolved', false,
-      'action', 'credit',
-      'outcome', 'overpaid_not_credited',
-      'credited', false,
-      'amount_paid', v_paid,
-      'unresolved', COALESCE(v_open, 0)
-    );
+  IF v_total > 0 AND v_paid + v_eps >= v_total THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'invoice_already_paid');
+  END IF;
+  IF v_amount > v_remaining + v_over THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'amount_exceeds_balance');
   END IF;
 
-  v_new_paid := ROUND(v_paid + v_pay.amount, 2);
-  IF v_total > 0 AND v_new_paid + 0.004 >= v_total THEN
+  v_new_paid := ROUND(v_paid + v_amount, v_scale);
+  IF v_total > 0 AND v_new_paid + v_eps >= v_total THEN
     v_status := 'paid';
   ELSE
     v_status := 'partially_paid';
@@ -989,14 +1047,14 @@ BEGIN
       paid_at = CASE WHEN v_status = 'paid' THEN pg_catalog.now() ELSE paid_at END,
       invoice_data = CASE WHEN v_was_string THEN to_jsonb((v_data || jsonb_build_object(
         'deposit', v_new_paid,
-        'balanceDue', ROUND(GREATEST(v_total - v_new_paid, 0), 2),
+        'balanceDue', ROUND(GREATEST(v_total - v_new_paid, 0), v_scale),
         'last_payment_method', 'Stripe',
         'stripe_credited_session_id', v_session,
         'stripe_credited_session_ids', v_credited_ids,
         'stripe_checkout_session_ids', v_ids
       ))::text) ELSE v_data || jsonb_build_object(
         'deposit', v_new_paid,
-        'balanceDue', ROUND(GREATEST(v_total - v_new_paid, 0), 2),
+        'balanceDue', ROUND(GREATEST(v_total - v_new_paid, 0), v_scale),
         'last_payment_method', 'Stripe',
         'stripe_credited_session_id', v_session,
         'stripe_credited_session_ids', v_credited_ids,

@@ -9,7 +9,7 @@ import {
   sessionAlreadyFlaggedForReconciliation,
 } from './apply-invoice-payment.ts';
 import {
-  applyInvoiceCheckoutSession,
+  applyInvoiceCheckoutSession as applyInvoiceCheckoutSessionRaw,
   INVOICE_NOTIFICATION_TYPE,
   INVOICE_PAY_WEBHOOK_STATUS,
   NOTIFICATION_TYPE_ALLOWLIST,
@@ -23,6 +23,25 @@ import { buildVoidInvoicePatch } from './void-invoice.ts';
 import { runConfirmInvoice } from '../../app/api/billing/invoices/confirm/route.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+const quietCheckoutReview = {
+  searchCheckout: async () => [],
+  retrieveCheckout: async (sessionId: string) => ({
+    id: sessionId,
+    status: 'expired',
+    metadata: { invoice_id: '44' },
+  }),
+  expireCheckout: async () => 'already_expired' as const,
+};
+
+function applyInvoiceCheckoutSession(
+  input: Parameters<typeof applyInvoiceCheckoutSessionRaw>[0]
+) {
+  return applyInvoiceCheckoutSessionRaw({
+    ...input,
+    checkoutReview: input.checkoutReview ?? quietCheckoutReview,
+  });
+}
 
 const QA_ORG = 2655;
 
@@ -323,6 +342,27 @@ function memoryInvoice(initial: Record<string, unknown>, options: { failPaymentI
             return Promise.resolve({ data: [{ user_id: 'admin-1', role: 'admin' }], error: null });
           }
           return api;
+        },
+        then(
+          onFulfilled: (value: unknown) => unknown,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          if (table === 'service_invoice_stripe_payments' && op === 'select') {
+            const rows = [...payments.entries()]
+              .filter(([sessionId, payment]) => {
+                if (filters.invoice_id != null && String(payment.invoiceId) !== String(filters.invoice_id)) return false;
+                if (filters.session_id != null && sessionId !== String(filters.session_id)) return false;
+                if (filters.outcome != null && payment.outcome !== String(filters.outcome)) return false;
+                return true;
+              })
+              .map(([sessionId, payment]) => ({
+                session_id: sessionId,
+                invoice_id: payment.invoiceId,
+                outcome: payment.outcome,
+              }));
+            return Promise.resolve({ data: rows, error: null }).then(onFulfilled, onRejected);
+          }
+          return Promise.resolve({ data: null, error: null }).then(onFulfilled, onRejected);
         },
         maybeSingle: async () => {
           if (table === 'organizations') {
@@ -1921,6 +1961,7 @@ test('confirm records invalid invoice_data for review and retries when that reco
     serviceRole: true,
     writer: db.writer as never,
     retrieve: async () => session,
+    checkoutReview: quietCheckoutReview,
   });
   assert.equal(first.status, 409);
   assert.equal(db.paymentOutcome('cs_test_confirm_bad'), 'invoice_data_invalid');
@@ -1931,6 +1972,7 @@ test('confirm records invalid invoice_data for review and retries when that reco
     serviceRole: true,
     writer: db.writer as never,
     retrieve: async () => session,
+    checkoutReview: quietCheckoutReview,
   });
   assert.equal(second.status, 409);
   assert.equal(db.notes, 1);
@@ -1940,6 +1982,7 @@ test('confirm records invalid invoice_data for review and retries when that reco
     serviceRole: true,
     writer: failing.writer as never,
     retrieve: async () => paidSession('cs_test_confirm_fail', '44', 10000),
+    checkoutReview: quietCheckoutReview,
   });
   assert.equal(failed.status, 500);
   assert.equal(failing.notes, 0);
@@ -1969,3 +2012,141 @@ test('a currency mismatch on a legacy JSON-string invoice keeps the stored line 
   assert.deepEqual(data.line_items, stored.line_items);
   assert.equal(db.row.amount_paid, 0);
 });
+
+test('an invalid-data payment expires other open Checkout sessions for the same invoice', async () => {
+  const db = memoryInvoice(
+    openInvoice({
+      invoice_data: ['not', 'an', 'object'],
+      stripe_session_id: 'cs_test_other_open',
+    })
+  );
+  const expired: string[] = [];
+  const result = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession('cs_test_bad_expire', '44', 10000),
+    checkoutReview: {
+      searchCheckout: async () => [],
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'open',
+        payment_status: 'unpaid',
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async (sessionId) => {
+        expired.push(sessionId);
+        return 'expired';
+      },
+    },
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'invoice_data_invalid');
+  assert.deepEqual(expired, ['cs_test_other_open']);
+  assert.equal(db.row.amount_paid, 0);
+  assert.deepEqual(db.row.invoice_data, ['not', 'an', 'object']);
+});
+
+test('a failed Checkout expire stays retryable after the review row is saved', async () => {
+  const db = memoryInvoice(
+    openInvoice({
+      invoice_data: ['not', 'an', 'object'],
+      stripe_session_id: 'cs_test_expire_fail',
+    })
+  );
+  const session = paidSession('cs_test_bad_expire_retry', '44', 10000);
+  const first = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session,
+    checkoutReview: {
+      searchCheckout: async () => [],
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'open',
+        payment_status: 'unpaid',
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async () => 'failed',
+    },
+  });
+  assert.equal(first.ok, false);
+  if (!first.ok) {
+    assert.equal(first.reason, 'checkout_expire_failed');
+    assert.equal(first.retry, true);
+  }
+  assert.equal(db.paymentOutcome('cs_test_bad_expire_retry'), 'invoice_data_invalid');
+  assert.equal(db.notes, 1);
+  const second = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session,
+    checkoutReview: {
+      searchCheckout: async () => [],
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'open',
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async () => 'expired',
+    },
+  });
+  assert.equal(second.ok, false);
+  if (!second.ok) assert.equal(second.reason, 'invoice_data_invalid');
+  assert.equal(db.notes, 1);
+});
+
+test('a Checkout session that completed before expire is recorded for review and not credited', async () => {
+  const db = memoryInvoice(
+    openInvoice({
+      invoice_data: ['not', 'an', 'object'],
+      stripe_session_id: 'cs_test_raced',
+    })
+  );
+  const result = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession('cs_test_bad_race', '44', 10000),
+    checkoutReview: {
+      searchCheckout: async () => [],
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'complete',
+        payment_status: 'paid',
+        amount_total: 2500,
+        currency: 'usd',
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async () => 'completed',
+    },
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'invoice_data_invalid');
+  assert.equal(db.paymentOutcome('cs_test_raced'), 'invoice_data_invalid');
+  assert.equal(db.row.amount_paid, 0);
+});
+
+test('a Checkout session for another invoice is not expired', async () => {
+  const db = memoryInvoice(
+    openInvoice({
+      invoice_data: ['not', 'an', 'object'],
+      stripe_session_id: 'cs_test_foreign',
+    })
+  );
+  let expired = 0;
+  const result = await applyInvoiceCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession('cs_test_bad_foreign', '44', 10000),
+    checkoutReview: {
+      searchCheckout: async () => [],
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: 'open',
+        metadata: { invoice_id: '99' },
+      }),
+      expireCheckout: async () => {
+        expired += 1;
+        return 'expired';
+      },
+    },
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'invoice_data_invalid');
+  assert.equal(expired, 0);
+});
+

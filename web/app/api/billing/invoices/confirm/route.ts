@@ -15,6 +15,7 @@ type ConfirmDeps = {
   retrieveSession?: (sessionId: string) => Promise<StripeObject>;
   writer?: SupabaseClient;
   serviceRole?: boolean;
+  checkoutReview?: import('@/lib/billing/invoice-review-checkout').ReviewCheckoutDeps;
 };
 
 export async function GET(req: NextRequest) {
@@ -53,6 +54,7 @@ async function confirm(sessionId: string, deps: ConfirmDeps = {}) {
     const result = await applyInvoiceCheckoutSession({
       writer,
       session,
+      checkoutReview: deps.checkoutReview,
     });
     if (!result.ok) {
       console.warn('[billing] invoice confirm refused', { reason: result.reason });

@@ -20,6 +20,10 @@ import type { StripeObject } from './stripe-subscription.ts';
 import { formatOrgMoney } from '../money-format.ts';
 import { loadOrgMoneyPrefs } from '../org-money.ts';
 import { invoicePayoutRecord } from './stripe-connect.ts';
+import {
+  expireInvoiceCheckoutSessionsForReview,
+  type ReviewCheckoutDeps,
+} from './invoice-review-checkout.ts';
 import { isVoidInvoiceStatus } from './void-invoice.ts';
 
 export type AppliedInvoicePayment = {
@@ -76,6 +80,7 @@ export const INVOICE_PAY_WEBHOOK_STATUS = {
   bad_session_id: 200,
   invoice_data_invalid: 200,
   invoice_data_invalid_released: 200,
+  checkout_expire_failed: 500,
 } as const;
 
 /**
@@ -360,6 +365,8 @@ async function recordChargeMismatch(
       Number(detail.amount)
     );
     if (!recordedInvalid.ok) return recordedInvalid;
+    const expired = await expireInvoiceCheckoutSessionsForReview(writer, row, sessionId);
+    if (!expired) return failInvoicePay('checkout_expire_failed');
     return failInvoicePay('invoice_data_invalid');
   }
   const existing = data[STRIPE_PAYMENT_CONFLICT_KEY];
@@ -406,6 +413,7 @@ async function recordChargeMismatch(
 export async function applyInvoiceCheckoutSession(input: {
   writer: SupabaseClient;
   session: StripeObject;
+  checkoutReview?: ReviewCheckoutDeps;
 }): Promise<InvoiceCheckoutApplyResult> {
   const session = input.session;
   if (!checkoutLooksLikeInvoicePay(session)) return failInvoicePay('not_invoice_checkout');
@@ -462,6 +470,15 @@ export async function applyInvoiceCheckoutSession(input: {
       recorded.outcome === 'invoice_data_invalid' ||
       recorded.outcome === 'invoice_data_invalid_released'
     ) {
+      if (recorded.outcome === 'invoice_data_invalid') {
+        const expired = await expireInvoiceCheckoutSessionsForReview(
+          input.writer,
+          row,
+          sessionId,
+          input.checkoutReview
+        );
+        if (!expired) return failInvoicePay('checkout_expire_failed');
+      }
       return failInvoicePay(recorded.outcome);
     }
   }
@@ -479,6 +496,13 @@ export async function applyInvoiceCheckoutSession(input: {
       Number.isFinite(majorAmount) ? majorAmount : 0
     );
     if (!recordedInvalid.ok) return recordedInvalid;
+    const expired = await expireInvoiceCheckoutSessionsForReview(
+      input.writer,
+      row,
+      sessionId,
+      input.checkoutReview
+    );
+    if (!expired) return failInvoicePay('checkout_expire_failed');
     return failInvoicePay('invoice_data_invalid');
   }
 
@@ -607,6 +631,13 @@ export async function applyInvoiceCheckoutSession(input: {
           'invoice_data_invalid'
         );
       }
+      const expired = await expireInvoiceCheckoutSessionsForReview(
+        input.writer,
+        row,
+        sessionId,
+        input.checkoutReview
+      );
+      if (!expired) return failInvoicePay('checkout_expire_failed');
       return failInvoicePay(reason);
     }
     if (reason === 'different_paid_session') {

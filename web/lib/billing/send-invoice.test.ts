@@ -1205,6 +1205,57 @@ describe('send invoice', { concurrency: false }, () => {
     }
   });
 
+  test('a Checkout session created while a review payment lands is expired and not returned', async () => {
+    resetDocumentSendRateLimit();
+    const payments: Record<string, unknown>[] = [];
+    const db = memoryClient({
+      user_profiles: [profile],
+      organizations: [shopOrg],
+      service_invoices: [invoiceRow()],
+      service_invoice_stripe_payments: payments,
+    });
+    const expired: string[] = [];
+    const fetchLog = installFetch(() => {
+      return new Response(JSON.stringify({ id: 'msg-race-review' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      await withEnv({ resend: 'resend-test', stripe: 'unit-stripe' }, async () => {
+        const res = await runSendInvoice(request({ invoice_id: 42, include_payment_link: true }), {
+          userClient: db as never,
+          adminClient: db as never,
+          createCheckout: async () => {
+            payments.push({
+              invoice_id: 42,
+              session_id: 'cs_test_review_race',
+              outcome: 'invoice_data_invalid',
+              amount: 120,
+            });
+            return {
+              ok: true as const,
+              url: 'https://checkout.stripe.com/c/pay/cs_test_race_new',
+              sessionId: 'cs_test_race_new',
+              livemode: null,
+            };
+          },
+          expireCheckout: async (sessionId) => {
+            expired.push(sessionId);
+            return 'expired';
+          },
+        });
+        const json = await res.json();
+        assert.equal(res.status, 200);
+        assert.equal(json.paymentUrl, null);
+        assert.match(String(json.stripeSkippedReason), /payment that needs review/);
+        assert.deepEqual(expired, ['cs_test_race_new']);
+      });
+    } finally {
+      fetchLog.restore();
+    }
+  });
+
   test('a pay link is not created when the payment review ledger cannot be checked', async () => {
     resetDocumentSendRateLimit();
     const db = memoryClient({

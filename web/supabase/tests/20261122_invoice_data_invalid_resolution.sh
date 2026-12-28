@@ -50,13 +50,19 @@ $P <<'SQL' >/dev/null
 INSERT INTO public.service_invoices (id, organization_id, status, total, amount_paid, invoice_data)
 VALUES
   (265540, 2655, 'sent', 40, 0, '["bad"]'::jsonb),
-  (265541, 2655, 'sent', 80, 0, '["bad"]'::jsonb);
+  (265541, 2655, 'sent', 80, 0, '["bad"]'::jsonb),
+  (265542, 2655, 'void', 40, 0, '["bad"]'::jsonb),
+  (265543, 2655, 'paid', 40, 40, '["bad"]'::jsonb),
+  (265544, 2655, 'sent', 40, 0, '["bad"]'::jsonb);
 SQL
 
 $P -At -c "SELECT public.apply_service_invoice_stripe_payment(265540, 'cs_test_resolve', 40, 'usd', '{}'::jsonb)" >/dev/null
 $P -At -c "SELECT public.apply_service_invoice_stripe_payment(265541, 'cs_test_keep_a', 30, 'usd', '{}'::jsonb)" >/dev/null
 $P -At -c "SELECT public.apply_service_invoice_stripe_payment(265541, 'cs_test_keep_b', 20, 'usd', '{}'::jsonb)" >/dev/null
-$P -c "UPDATE public.service_invoices SET invoice_data = '{\"line_items\":[{\"description\":\"Repaired\"}]}'::jsonb WHERE id IN (265540, 265541)" >/dev/null
+$P -At -c "SELECT public.apply_service_invoice_stripe_payment(265542, 'cs_test_void', 40, 'usd', '{}'::jsonb)" >/dev/null
+$P -At -c "SELECT public.apply_service_invoice_stripe_payment(265543, 'cs_test_paid', 40, 'usd', '{}'::jsonb)" >/dev/null
+$P -At -c "SELECT public.apply_service_invoice_stripe_payment(265544, 'cs_test_over', 55, 'usd', '{}'::jsonb)" >/dev/null
+$P -c "UPDATE public.service_invoices SET invoice_data = '{\"line_items\":[{\"description\":\"Repaired\"}]}'::jsonb WHERE id IN (265540, 265541, 265542, 265543, 265544)" >/dev/null
 
 OPEN=$($P -At -c "SELECT count(*) FROM public.service_invoice_stripe_payments WHERE invoice_id = 265540 AND outcome = 'invoice_data_invalid'")
 CREDIT=$($P -At -c "SELECT public.resolve_service_invoice_invalid_payment(265540, 'cs_test_resolve', 'credit')->>'amount_paid'")
@@ -78,6 +84,19 @@ check "credit replay does not add the amount again" "$CREDITAGAIN $REPLAY $REPLA
 check "credit keeps the repaired line item" "$LINE" "Repaired"
 check "releasing one payment leaves the other unresolved" "$RELEASE $STILL $RELAMT" "1 invoice_data_invalid 0.00"
 check "a released payment is not credited on replay" "$RELREPLAY $RELREPLAYAMT" "invoice_data_invalid_released 0.00"
+
+VOID=$($P -At -c "SELECT public.resolve_service_invoice_invalid_payment(265542, 'cs_test_void', 'credit')->>'reason'")
+VOIDSTATE=$($P -At -c "SELECT status || ':' || amount_paid::text || ':' || (SELECT outcome FROM public.service_invoice_stripe_payments WHERE session_id = 'cs_test_void') FROM public.service_invoices WHERE id = 265542")
+PAID=$($P -At -c "SELECT public.resolve_service_invoice_invalid_payment(265543, 'cs_test_paid', 'credit')->>'reason'")
+PAIDSTATE=$($P -At -c "SELECT amount_paid::text || ':' || (SELECT outcome FROM public.service_invoice_stripe_payments WHERE session_id = 'cs_test_paid') FROM public.service_invoices WHERE id = 265543")
+OVER=$($P -At -c "SELECT public.resolve_service_invoice_invalid_payment(265544, 'cs_test_over', 'credit')->>'reason'")
+OVERSTATE=$($P -At -c "SELECT amount_paid::text || ':' || (SELECT outcome FROM public.service_invoice_stripe_payments WHERE session_id = 'cs_test_over') FROM public.service_invoices WHERE id = 265544")
+LATER=$($P -At -c "SELECT public.apply_service_invoice_stripe_payment(265541, 'cs_test_later', 10, 'usd', '{}'::jsonb)->>'reason'")
+LATERAMT=$($P -At -c "SELECT amount_paid FROM public.service_invoices WHERE id = 265541")
+check "credit refuses a void invoice and leaves the payment unresolved" "$VOID $VOIDSTATE" "invoice_void void:0.00:invoice_data_invalid"
+check "credit refuses an already paid invoice and keeps the review block" "$PAID $PAIDSTATE" "invoice_already_paid 40.00:invoice_data_invalid"
+check "credit refuses an amount over the balance and keeps the review block" "$OVER $OVERSTATE" "amount_exceeds_balance 0.00:invoice_data_invalid"
+check "a later session is held for review while another payment is unresolved" "$LATER $LATERAMT" "invoice_data_invalid 0.00"
 
 $P -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'invoice_client') THEN CREATE ROLE invoice_client NOINHERIT; END IF; END \$\$;" >/dev/null
 DENIED=$($P -At -c "SET ROLE invoice_client; SELECT public.resolve_service_invoice_invalid_payment(265541, 'cs_test_keep_b', 'release');" 2>&1 || true)
