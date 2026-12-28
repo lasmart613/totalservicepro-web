@@ -712,9 +712,9 @@ test('send routes stay locked to owned-document mail', () => {
 test('invoice send still merges payment fields only after an owned invoice row', () => {
   const src = routeSource('../../app/api/billing/send-invoice/route.ts');
   assert.match(src, /loadInvoiceRow/);
-  assert.match(src, /mergePaymentFieldsIntoInvoiceData/);
+  assert.match(src, /saveInvoicePayLink/);
   assert.match(src, /if \(invoiceId && inv\)/);
-  assert.match(src, /if \(merged\)/);
+  assert.match(src, /if \(saved\.saved \|\| saved\.currentSessionId === pay\.sessionId\)/);
   assert.match(src, /Invoice not found/);
   assert.doesNotMatch(src, /belongs to another organization/);
   assert.doesNotMatch(src, /row\.organization_id == null/);
