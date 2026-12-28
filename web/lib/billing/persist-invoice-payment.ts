@@ -89,7 +89,13 @@ export async function applyInvoiceCheckoutSession(input: {
     .eq('id', invoiceId)
     .maybeSingle();
   if (error) return { ok: false, reason: error.message || 'load_failed', retry: true };
-  if (!inv) return { ok: false, reason: 'invoice_not_found', retry: false };
+  if (!inv) {
+    console.warn('[billing/invoice-payment] paid checkout session has no invoice row', {
+      invoiceId,
+      sessionId: sessionId || null,
+    });
+    return { ok: false, reason: 'invoice_not_found', retry: false };
+  }
 
   const row = inv as InvoicePaymentRow;
   if (isVoidInvoiceStatus(row.status)) {

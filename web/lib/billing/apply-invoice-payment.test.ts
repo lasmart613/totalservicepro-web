@@ -23,11 +23,33 @@ test('Stripe invoice checkout is detected from metadata, not subscription mode',
   assert.equal(checkoutLooksLikeInvoicePay({ mode: 'payment', metadata: {} }), false);
 });
 
+test('an unpaid pay-link session is not treated as a credited payment', () => {
+  const inv = {
+    id: 9,
+    total: 250,
+    amount_paid: 0,
+    status: 'sent',
+    invoice_data: {
+      stripe_checkout_session_id: 'cs_live_open',
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_live_open',
+      payment_amount: 250,
+    },
+  };
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_open'), false);
+});
+
 test('applying a Stripe session is idempotent and adds to prior deposit', () => {
   const inv = {
     id: 9,
     total: 250,
-    invoice_data: { deposit: 50, stripe_checkout_session_id: 'cs_live_old' },
+    amount_paid: 50,
+    status: 'partially_paid',
+    invoice_data: {
+      deposit: 50,
+      stripe_checkout_session_id: 'cs_live_old',
+      stripe_checkout_session_ids: ['cs_live_old'],
+      last_payment_at: '2026-08-20T12:00:00Z',
+    },
   };
   assert.equal(alreadyAppliedSession(inv, 'cs_live_old'), true);
   assert.equal(alreadyAppliedSession(inv, 'cs_live_new'), false);
@@ -42,6 +64,42 @@ test('applying a Stripe session is idempotent and adds to prior deposit', () => 
   assert.equal(patch.amount_paid, 250);
   assert.equal(patch.invoice_data.balanceDue, 0);
   assert.deepEqual(patch.invoice_data.stripe_checkout_session_ids, ['cs_live_old', 'cs_live_new']);
+});
+
+test('crediting a session does not mark a newer unpaid pay link as credited', () => {
+  const inv = {
+    id: 9,
+    total: 250,
+    amount_paid: 50,
+    status: 'partially_paid',
+    invoice_data: {
+      deposit: 50,
+      stripe_checkout_session_id: 'cs_live_open',
+      stripe_checkout_session_ids: ['cs_live_old'],
+      payment_amount: 200,
+      payment_url: 'https://checkout.stripe.com/c/pay/cs_live_open',
+    },
+  };
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_open'), false);
+  const patch = buildInvoicePaymentPatch({
+    invoice: inv,
+    addAmount: 200,
+    method: 'Stripe',
+    sessionId: 'cs_live_open',
+    now: new Date('2026-08-25T12:00:00Z'),
+  });
+  assert.deepEqual(patch.invoice_data.stripe_checkout_session_ids, ['cs_live_old', 'cs_live_open']);
+});
+
+test('a legacy credited session without a session list stays idempotent', () => {
+  const inv = {
+    id: 3,
+    total: 80,
+    amount_paid: 80,
+    status: 'paid',
+    invoice_data: { deposit: 80, stripe_checkout_session_id: 'cs_live_legacy' },
+  };
+  assert.equal(alreadyAppliedSession(inv, 'cs_live_legacy'), true);
 });
 
 test('cash partial leaves remaining balance', () => {

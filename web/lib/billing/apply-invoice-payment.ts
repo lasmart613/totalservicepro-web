@@ -14,6 +14,8 @@ export type InvoicePaymentRow = {
   organization_id?: string | number | null;
   invoice_data?: unknown;
   amount_paid?: number | string | null;
+  /** Claim column. Set only when a Checkout payment is applied. */
+  stripe_session_id?: string | null;
 };
 
 export type InvoicePaymentPatch = {
@@ -80,14 +82,42 @@ export function invoiceSessionClaimFilter(sessionId: string): string | null {
   return `${INVOICE_STRIPE_SESSION_COLUMN}.is.null,${INVOICE_STRIPE_SESSION_COLUMN}.neq.${id}`;
 }
 
+function creditedSessionIds(data: Record<string, unknown>): string[] {
+  const ids = data.stripe_checkout_session_ids;
+  if (!Array.isArray(ids)) return [];
+  return ids.map(String).map((id) => id.trim()).filter(Boolean);
+}
+
+function remainingBalance(inv: InvoicePaymentRow): number {
+  const total = money2(Number(inv.total) || 0);
+  return money2(Math.max(0, total - existingPaidAmount(inv)));
+}
+
+/**
+ * True only when this Checkout session was already credited.
+ * send-invoice stores the open pay-link id in stripe_checkout_session_id
+ * before payment. That id is not proof of payment.
+ * Credited sessions are the claim column and stripe_checkout_session_ids.
+ */
 export function alreadyAppliedSession(inv: InvoicePaymentRow, sessionId: string): boolean {
   const id = String(sessionId || '').trim();
   if (!id) return false;
+  if (String(inv.stripe_session_id || '').trim() === id) return true;
   const data = parseInvoiceData(inv.invoice_data);
-  if (String(data.stripe_checkout_session_id || '') === id) return true;
-  const ids = data.stripe_checkout_session_ids;
-  if (Array.isArray(ids) && ids.map(String).includes(id)) return true;
-  return false;
+  const credited = creditedSessionIds(data);
+  if (credited.includes(id)) return true;
+  if (credited.length > 0) return false;
+  if (String(inv.stripe_session_id || '').trim()) return false;
+  if (existingPaidAmount(inv) <= 0) return false;
+  if (String(data.stripe_checkout_session_id || '').trim() !== id) return false;
+  // Legacy credited row with no session list. A later unpaid link for the
+  // remaining balance stores that new session id and payment_amount.
+  const linkAmount = Number(data.payment_amount);
+  if (Number.isFinite(linkAmount) && Math.abs(money2(linkAmount) - remainingBalance(inv)) < 0.001) {
+    const status = String(inv.status || '').trim().toLowerCase();
+    if (status !== 'paid' && remainingBalance(inv) > 0) return false;
+  }
+  return true;
 }
 
 export function checkoutLooksLikeInvoicePay(session: {
@@ -119,11 +149,18 @@ export function buildInvoicePaymentPatch(input: {
   const status = paymentStatusFromAmounts(total, amount_paid);
   const data = parseInvoiceData(input.invoice.invoice_data);
   const sessionId = String(input.sessionId || '').trim();
-  const ids = Array.isArray(data.stripe_checkout_session_ids)
-    ? data.stripe_checkout_session_ids.map(String)
-    : [];
-  const priorSession = String(data.stripe_checkout_session_id || '');
-  if (priorSession && !ids.includes(priorSession)) ids.push(priorSession);
+  const ids = creditedSessionIds(data);
+  const priorSession = String(data.stripe_checkout_session_id || '').trim();
+  // Keep a previously credited session in the list. An unpaid open link is not
+  // copied forward, so paying that later link can still credit.
+  if (
+    priorSession &&
+    priorSession !== sessionId &&
+    !ids.includes(priorSession) &&
+    alreadyAppliedSession(input.invoice, priorSession)
+  ) {
+    ids.push(priorSession);
+  }
   if (sessionId && !ids.includes(sessionId)) ids.push(sessionId);
   if (sessionId) data.stripe_checkout_session_id = sessionId;
   if (ids.length) data.stripe_checkout_session_ids = ids;
