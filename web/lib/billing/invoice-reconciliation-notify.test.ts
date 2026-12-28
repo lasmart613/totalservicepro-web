@@ -136,7 +136,7 @@ test('a reconciliation notice uses general, keeps the invoice link, and survives
   assert.equal(writer.notes()[0].link, '/invoices/new?id=44');
 });
 
-test('reconciliation notify source uses general and leaves the existing payment notice unchanged', () => {
+test('reconciliation notify source uses general and keeps the invoice link', () => {
   const src = readFileSync(join(here, 'persist-invoice-payment.ts'), 'utf8');
   const reconcileAt = src.indexOf('async function notifyShopOfReconciliation');
   const paymentAt = src.indexOf('export async function notifyShopOfPayment');
@@ -147,5 +147,5 @@ test('reconciliation notify source uses general and leaves the existing payment 
   assert.match(reconcileSrc, /type: INVOICE_RECONCILIATION_NOTIFICATION_TYPE/);
   assert.doesNotMatch(reconcileSrc, /type:\s*'invoice_paid'/);
   assert.match(reconcileSrc, /link = `\/invoices\/new\?id=\$\{inv\.id\}`/);
-  assert.match(paymentSrc, /type: 'invoice_paid'/);
+  assert.match(paymentSrc, /type: INVOICE_PAYMENT_NOTIFICATION_TYPE/);
 });

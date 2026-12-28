@@ -31,9 +31,8 @@ export type AppliedInvoicePayment = {
 };
 
 /**
- * Live `notifications_type_check` allowlist. Reconciliation notices use
- * `general`. notifyShopOfPayment is unchanged here; draft #438 updates that
- * existing payment notice separately.
+ * Live `notifications_type_check` allowlist. `invoice_paid` is not in this list,
+ * so shop payment and reconciliation notices use `general` and keep the invoice link.
  */
 export const LIVE_NOTIFICATION_TYPES = [
   'thread_reply',
@@ -53,6 +52,7 @@ export const LIVE_NOTIFICATION_TYPES = [
   'system',
 ] as const;
 
+export const INVOICE_PAYMENT_NOTIFICATION_TYPE = 'general' as const;
 export const INVOICE_RECONCILIATION_NOTIFICATION_TYPE = 'general' as const;
 
 function meta(session: StripeObject): Record<string, string> {
@@ -439,7 +439,7 @@ export async function notifyShopOfPayment(
     try {
       let row: Record<string, unknown> = {
         user_id: userId,
-        type: 'invoice_paid',
+        type: INVOICE_PAYMENT_NOTIFICATION_TYPE,
         message,
         is_read: false,
         link,
