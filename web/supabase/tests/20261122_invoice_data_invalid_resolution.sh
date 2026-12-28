@@ -39,7 +39,8 @@ for mig in \
   20261122_001002_invoice_charge_mismatch.sql \
   20261122_001003_invoice_data_invalid_resolution.sql \
   20261122_001004_invoice_checkout_cleanup.sql \
-  20261122_001005_invoice_checkout_cleanup_scan.sql
+  20261122_001005_invoice_checkout_cleanup_scan.sql \
+  20261122_001006_invoice_checkout_cleanup_claim.sql
 do
   $P -c "BEGIN" -f "$ROOT/migrations/$mig" -c "COMMIT" >/tmp/pay-resolve-mig.log 2>&1 || {
     echo "FAIL migration $mig"
@@ -104,6 +105,13 @@ $P -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'invo
 DENIED=$($P -At -c "SET ROLE invoice_client; SELECT public.resolve_service_invoice_invalid_payment(265541, 'cs_test_keep_b', 'release');" 2>&1 || true)
 $P -c "RESET ROLE" >/dev/null
 check "client cannot resolve a review payment" "$(printf '%s' "$DENIED" | grep -c 'permission denied')" "1"
+
+$P -c "BEGIN" -f "$ROOT/migrations/20261122_001006_invoice_checkout_cleanup_claim_rollback.sql" -c "COMMIT" >/tmp/pay-cleanup-claim-rb.log 2>&1 || {
+  echo "FAIL rollback 001006"
+  cat /tmp/pay-cleanup-claim-rb.log
+  exit 1
+}
+check "claim rollback drops the cleanup lease" "$($P -At -c "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'service_invoice_checkout_cleanup' AND column_name = 'claimed_until'")" "0"
 
 $P -c "BEGIN" -f "$ROOT/migrations/20261122_001005_invoice_checkout_cleanup_scan_rollback.sql" -c "COMMIT" >/tmp/pay-cleanup-scan-rb.log 2>&1 || {
   echo "FAIL rollback 001005"

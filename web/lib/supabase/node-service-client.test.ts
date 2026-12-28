@@ -35,6 +35,7 @@ test('every Netlify function and the service scripts build clients through creat
     .map((name) => `netlify/functions/${name}`);
   assert.ok(functions.includes('netlify/functions/manual-index-catchup.mts'));
   assert.ok(functions.includes('netlify/functions/past-due-downgrade.mts'));
+  assert.ok(functions.includes('netlify/functions/invoice-checkout-cleanup.mts'));
   for (const rel of [
     ...functions,
     'scripts/index-missing-manuals.mjs',

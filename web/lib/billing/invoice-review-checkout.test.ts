@@ -352,3 +352,115 @@ test('a malformed Checkout list keeps cleanup pending after known sessions are e
   assert.deepEqual(expired, ['cs_test_known_malformed']);
   assert.equal(db.cleanup?.pending, true);
 });
+
+test('a cursor session expired by cleanup still reaches a later open invoice session', async () => {
+  const sessions = [
+    ...Array.from({ length: 99 }, (_, index) => ({
+      id: `cs_test_closed_${String(index + 1).padStart(3, '0')}`,
+      status: 'expired',
+      payment_status: 'unpaid',
+      metadata: { invoice_id: '99' },
+    })),
+    {
+      id: 'cs_test_cursor_expired_by_cleanup',
+      status: 'open',
+      payment_status: 'unpaid',
+      metadata: { invoice_id: '44' },
+    },
+    {
+      id: 'cs_test_later_open',
+      status: 'open',
+      payment_status: 'unpaid',
+      metadata: { invoice_id: '44' },
+    },
+  ];
+  const db = writer({});
+  const expired: string[] = [];
+  const ok = await expireInvoiceCheckoutSessionsForReview(
+    db as never,
+    { id: 44 },
+    'cs_test_review',
+    {
+      listOpenCheckout: async (input) => {
+        const start = input.startingAfter
+          ? sessions.findIndex((session) => session.id === input.startingAfter) + 1
+          : 0;
+        if (input.startingAfter && start === 0) throw new Error('No such checkout.session');
+        const data = sessions.slice(start, start + 100);
+        return { data, hasMore: start + data.length < sessions.length };
+      },
+      retrieveCheckout: async (sessionId) => {
+        const session = sessions.find((item) => item.id === sessionId);
+        if (!session) return { id: sessionId, status: 'expired', metadata: { invoice_id: '44' } };
+        return {
+          ...session,
+          status: expired.includes(sessionId) ? 'expired' : session.status,
+        };
+      },
+      expireCheckout: async (sessionId) => {
+        expired.push(sessionId);
+        return 'expired';
+      },
+    }
+  );
+  assert.equal(ok, true);
+  assert.deepEqual(expired, ['cs_test_cursor_expired_by_cleanup', 'cs_test_later_open']);
+  assert.equal(db.cleanup?.pending, false);
+});
+
+test('a cursor session that closed before retry is recovered and the later session is expired', async () => {
+  const db = writer({
+    cleanup: {
+      invoice_id: 44,
+      pending: true,
+      cutoff_at: null,
+      scan_after: 'cs_test_cursor_closed',
+    },
+  });
+  const expired: string[] = [];
+  let rejected = 0;
+  const ok = await expireInvoiceCheckoutSessionsForReview(
+    db as never,
+    { id: 44 },
+    'cs_test_review',
+    {
+      listOpenCheckout: async (input) => {
+        if (input.startingAfter === 'cs_test_cursor_closed') {
+          rejected += 1;
+          throw new Error('No such checkout.session: cs_test_cursor_closed');
+        }
+        return {
+          data: [
+            {
+              id: 'cs_test_cursor_closed',
+              status: 'expired',
+              payment_status: 'unpaid',
+              metadata: { invoice_id: '44' },
+            },
+            {
+              id: 'cs_test_after_closed_cursor',
+              status: 'open',
+              payment_status: 'unpaid',
+              metadata: { invoice_id: '44' },
+            },
+          ],
+          hasMore: false,
+        };
+      },
+      retrieveCheckout: async (sessionId) => ({
+        id: sessionId,
+        status: sessionId === 'cs_test_after_closed_cursor' ? 'open' : 'expired',
+        payment_status: 'unpaid',
+        metadata: { invoice_id: '44' },
+      }),
+      expireCheckout: async (sessionId) => {
+        expired.push(sessionId);
+        return 'expired';
+      },
+    }
+  );
+  assert.equal(rejected, 1);
+  assert.equal(ok, true);
+  assert.deepEqual(expired, ['cs_test_after_closed_cursor']);
+  assert.equal(db.cleanup?.pending, false);
+});

@@ -303,14 +303,35 @@ export async function expireInvoiceCheckoutSessionsForReview(
   const createdGte = nowSeconds() - INVOICE_CHECKOUT_LIST_WINDOW_SECONDS;
   let startingAfter = pending.scanAfter;
   let startedFromBeginning = !startingAfter;
+  let cursorRecovered = false;
   try {
     for (let page = 0; page < 10000; page += 1) {
-      const listed = listedPage(await listOpen({ createdGte, startingAfter }));
+      let listed: { data: StripeObject[]; hasMore: boolean } | null = null;
+      try {
+        listed = listedPage(await listOpen({ createdGte, startingAfter }));
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e || '');
+        const cursorRejected =
+          Boolean(startingAfter) &&
+          /no such checkout|resource_missing|starting_after|cursor/i.test(message);
+        if (!cursorRejected || cursorRecovered) throw e;
+        cursorRecovered = true;
+        const reset = await saveInvoiceCheckoutScanAfter(writer, invoiceId, null);
+        if (!reset) {
+          discoveryFailed = true;
+          break;
+        }
+        startingAfter = null;
+        startedFromBeginning = true;
+        handled.clear();
+        continue;
+      }
       if (!listed) {
         discoveryFailed = true;
         break;
       }
       for (const session of listed.data) {
+        if (String(session.status || '') !== 'open') continue;
         if (!sessionBelongsToInvoice(session, invoiceId)) continue;
         const sessionId = String(session.id || '').trim();
         if (SESSION_ID.test(sessionId)) await expireOne(sessionId);

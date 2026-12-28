@@ -2205,7 +2205,7 @@ test('review discovery lists open Checkout sessions and still expires known sess
     session: paidSession('cs_test_bad_list', '44', 10000),
     checkoutReview: {
       listOpenCheckout: async (input) => {
-        listed.push(`status=open&created[gte]=${input.createdGte}`);
+        listed.push(`created[gte]=${input.createdGte}`);
         throw new Error('list unavailable');
       },
       retrieveCheckout: async (sessionId) => ({
@@ -2228,7 +2228,7 @@ test('review discovery lists open Checkout sessions and still expires known sess
   }
   assert.deepEqual(expired, ['cs_test_known_open']);
   assert.equal(listed.length, 1);
-  assert.match(listed[0] || '', /^status=open&created\[gte\]=/);
+  assert.match(listed[0] || '', /^created\[gte\]=/);
 });
 
 test('a permanently missing legacy session does not block expiration of the others', async () => {

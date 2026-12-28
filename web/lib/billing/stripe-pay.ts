@@ -368,8 +368,9 @@ export type CheckoutExpireResult = {
 export const INVOICE_CHECKOUT_LIST_WINDOW_SECONDS = 24 * 60 * 60;
 
 /**
- * List open Checkout Sessions on the same platform account that creates invoice
- * sessions. Uses GET /v1/checkout/sessions, not Search.
+ * List Checkout Sessions on the same platform account that creates invoice
+ * sessions. Uses GET /v1/checkout/sessions, not Search. The status filter is
+ * omitted so a cursor stays valid after that session is expired or paid.
  */
 export async function listOpenCheckoutSessions(input: {
   createdGte: number;
@@ -378,7 +379,6 @@ export async function listOpenCheckoutSessions(input: {
   const secret = getStripeSecret();
   if (!secret) throw new Error('stripe_unavailable');
   const params = new URLSearchParams();
-  params.set('status', 'open');
   params.set('limit', '100');
   params.set('created[gte]', String(Math.max(0, Math.floor(input.createdGte))));
   const after = String(input.startingAfter || '').trim();

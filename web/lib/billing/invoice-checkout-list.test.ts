@@ -20,8 +20,9 @@ test('open Checkout discovery uses the paginated Checkout Sessions list endpoint
     assert.equal(urls.length, 1);
     const parsed = new URL(urls[0] || '');
     assert.equal(parsed.origin + parsed.pathname, 'https://api.stripe.com/v1/checkout/sessions');
-    assert.equal(parsed.searchParams.get('status'), 'open');
+    assert.equal(parsed.searchParams.get('status'), null);
     assert.equal(parsed.searchParams.get('created[gte]'), '1700000000');
+    assert.equal(parsed.searchParams.get('limit'), '100');
     assert.equal(parsed.pathname.includes('/search'), false);
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ object: 'list' }), {
