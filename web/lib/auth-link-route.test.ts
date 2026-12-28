@@ -240,8 +240,8 @@ test('callback, set-password, and email callers use the link-type router', () =>
   assert.match(login, /loginMagicLinkRedirect/);
   assert.match(login, /resetPasswordForEmail\(cleanEmail,\s*\{[\s\S]*?redirectTo: recoveryRedirect\(origin\)/);
   assert.match(forgot, /resetPasswordForEmail\(cleanEmail,\s*\{[\s\S]*?redirectTo: recoveryRedirect\(origin\)/);
-  assert.match(invite, /setupLinkRedirect\(base, 'invite'\)/);
-  assert.match(invite, /setupLinkRedirect\(base, linkType\)/);
+  assert.match(invite, /setupLinkRedirect\(base, 'invite'/);
+  assert.match(invite, /setupLinkRedirect\(base, linkType/);
   assert.doesNotMatch(invite, /recovery/);
   assert.doesNotMatch(invite, /magiclink/);
   assert.doesNotMatch(invite, /inviteUserByEmail/);

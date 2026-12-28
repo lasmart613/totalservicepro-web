@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { getSupabaseClient } from '@/lib/supabase/client';
-import { postTeamClaim } from '@/lib/invite-claim';
+import { postTeamClaim, teamClaimBody } from '@/lib/invite-claim';
 import { toast } from 'sonner';
 import { useSiteLocale } from '@/lib/fa/locale';
 import { roleLabel } from '@/lib/labels';
@@ -43,7 +43,7 @@ export default function MemberOnboardingPage() {
       // Read the sign-in claim when login or the callback already ran it.
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.access_token) {
-        await postTeamClaim(session.access_token, undefined, { userId: user.id }).catch(() => {});
+        await postTeamClaim(session.access_token, teamClaimBody(), { userId: user.id }).catch(() => {});
       }
 
       const { data: profile } = await supabase

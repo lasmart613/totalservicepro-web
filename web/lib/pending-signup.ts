@@ -4,7 +4,7 @@ import {
   readClaimToken,
   refuseClaimOrgAutoCreate,
 } from '@/lib/claim-signup-metadata';
-import { destAfterInviteClaim, inviteInPlay, postTeamClaim } from '@/lib/invite-claim';
+import { destAfterInviteClaim, inviteInPlay, postTeamClaim, teamClaimBody } from '@/lib/invite-claim';
 import { postFounderOrganization } from '@/lib/org-founder-client';
 import { applyComplimentarySignupFields } from '@/lib/complimentary-premium';
 import { optionalContactError, optionalContactValues } from '@/lib/fax-address';
@@ -374,7 +374,7 @@ export async function applyPendingSignup(
     const { data: { session } } = await supabase.auth.getSession();
     // Email claim always runs. A clinic claimToken on the pending payload is not a gate.
     if (session?.access_token) {
-      const claim = await postTeamClaim(session.access_token);
+      const claim = await postTeamClaim(session.access_token, teamClaimBody());
       if (inviteInPlay(claim)) {
         clearPendingSignup();
         return {

@@ -20,7 +20,7 @@ import { useEquipmentCatalog } from '@/lib/use-equipment-catalog';
 import { applyPendingSignup, ensureOrganizationMembership, resolvePendingSignup } from '@/lib/pending-signup';
 import { postFounderOrganization } from '@/lib/org-founder-client';
 import { postOrgWelcome } from '@/lib/org-welcome-client';
-import { destAfterInviteClaim, inviteInPlay, postTeamClaim, type InviteClaimResult } from '@/lib/invite-claim';
+import { destAfterInviteClaim, inviteInPlay, postTeamClaim, teamClaimBody, teamInviteIdFromSearch, type InviteClaimResult } from '@/lib/invite-claim';
 import { onboardingLeaveTarget, profileOrgId } from '@/lib/no-org-route';
 import { adminRoutingNeedsOrgSetupLookup, lookupOrgSetUp } from '@/lib/org-setup';
 import {
@@ -135,7 +135,11 @@ export default function Onboarding() {
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.access_token) {
-          claimJson = await postTeamClaim(session.access_token);
+          const inviteId =
+            typeof window !== 'undefined'
+              ? teamInviteIdFromSearch(new URLSearchParams(window.location.search))
+              : null;
+          claimJson = await postTeamClaim(session.access_token, teamClaimBody(inviteId));
         }
       } catch (e) {
         console.warn('onboarding claim invite', e);
@@ -527,8 +531,11 @@ export default function Onboarding() {
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.access_token) {
-        const claimJson = await postTeamClaim(session.access_token, undefined, { fresh: true });
+        const claimJson = await postTeamClaim(session.access_token, teamClaimBody(), { fresh: true });
         if (inviteInPlay(claimJson)) {
+          if (claimJson.claimed !== true && claimJson.pendingInvite) {
+            return;
+          }
           router.replace(destAfterInviteClaim(claimJson, '/onboarding/member'));
           return;
         }
@@ -869,7 +876,7 @@ export default function Onboarding() {
       try {
         const { data: { session: afterSession } } = await supabase.auth.getSession();
         if (afterSession?.access_token) {
-          await postTeamClaim(afterSession.access_token, undefined, { fresh: true });
+          await postTeamClaim(afterSession.access_token, teamClaimBody(), { fresh: true });
         }
       } catch (e) {
         console.warn('onboarding post-save claim invite', e);

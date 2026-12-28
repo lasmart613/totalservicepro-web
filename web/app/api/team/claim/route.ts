@@ -5,6 +5,7 @@ import { emailsMatch, exactEmailImatch, normalizeLookupEmail } from '@/lib/email
 import { ensureTeamMemberProfile } from '@/lib/team-profile';
 import {
   decideClaim,
+  invitationIsOpen,
   inviteMustNotLeaveHome,
   isInvitableTeamRole,
   teamClaimMovesHome,
@@ -163,19 +164,31 @@ export async function runTeamClaim(
       }
       inv = byId as ClaimInvite | null;
     }
-    if (!inv) {
-      const { data: openInv, error: openError } = await admin
+    if (!inv && !body.inviteId) {
+      const { data: openRows, error: openError } = await admin
         .from('engineer_invitations')
         .select('*')
         .filter('email', 'imatch', exactEmailImatch(email))
         .eq('accepted', false)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+        .order('created_at', { ascending: false });
       if (openError) {
         return NextResponse.json({ ok: false, error: 'Could not look up the team invite.' }, { status: 500 });
       }
-      if (emailsMatch(openInv?.email, email)) inv = openInv as ClaimInvite;
+      const openInvites = asInviteRows(openRows).filter(
+        (row) => emailsMatch(row.email, email) && invitationIsOpen(row)
+      );
+      if (openInvites.length > 1) {
+        return NextResponse.json({
+          ok: true,
+          skipped: true,
+          claimed: false,
+          pendingInvite: true,
+          organization_id: existingProf?.organization_id ?? null,
+          role: existingProf?.role ?? null,
+          needsMemberOnboarding: existingProf?.onboarding_completed !== true,
+        });
+      }
+      if (openInvites.length === 1) inv = openInvites[0];
     }
     if (!inv && !body.inviteId) {
       const { data: anyInv, error: anyError } = await admin
@@ -459,6 +472,12 @@ type ClaimInvite = {
 
 function sameActive(a: number | string | null | undefined, b: number | string | null | undefined) {
   return a != null && b != null && String(a) === String(b);
+}
+
+function asInviteRows(data: unknown): ClaimInvite[] {
+  if (Array.isArray(data)) return data as ClaimInvite[];
+  if (data && typeof data === 'object') return [data as ClaimInvite];
+  return [];
 }
 
 const INVITEE_NO_SEATS = 'This team has no open seats. Ask the person who invited you.';

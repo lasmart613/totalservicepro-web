@@ -58,7 +58,7 @@ export async function listMembershipsWithOrgs(
     .order('is_home', { ascending: false });
   if (error) {
     console.warn('listMembershipsWithOrgs', error.message);
-    return [];
+    throw new Error('Could not load organization memberships.');
   }
   return (data || []) as MembershipRow[];
 }

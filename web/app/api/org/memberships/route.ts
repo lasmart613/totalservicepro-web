@@ -118,10 +118,16 @@ export async function runOrgMemberships(
         }));
       }
     } else {
-      const { data: rows } = await userClient
+      const { data: rows, error: membershipError } = await userClient
         .from('organization_memberships')
         .select('organization_id, role, is_home, organizations(name, type)')
         .eq('user_id', user.id);
+      if (membershipError) {
+        return NextResponse.json(
+          { error: 'Could not load organization memberships.', memberships: [] },
+          { status: 500 }
+        );
+      }
       memberships = (rows || []).map((row: any) => ({
         organizationId: row.organization_id,
         name: row.organizations?.name || `Company ${row.organization_id}`,
@@ -130,19 +136,6 @@ export async function runOrgMemberships(
         isHome: !!row.is_home,
         isActive: String(row.organization_id) === String(activeId),
       }));
-    }
-
-    if (!memberships.length && profile?.organization_id) {
-      memberships = [
-        {
-          organizationId: profile.organization_id,
-          name: 'Current company',
-          type: null,
-          role: profile.role || 'fse',
-          isHome: true,
-          isActive: true,
-        },
-      ];
     }
 
     return NextResponse.json({

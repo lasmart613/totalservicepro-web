@@ -102,6 +102,12 @@ function partWriter() {
   const orders = new Map<string, { id: string; listing_id: string; payout_status: string }>();
   let inserts = 0;
   const writer = {
+    rpc(name: string) {
+      if (name !== 'marketplace_order_claim_stock') {
+        return Promise.resolve({ data: null, error: { message: 'missing function' } });
+      }
+      return Promise.resolve({ data: 'claimed', error: null });
+    },
     from(table: string) {
       const filters: Record<string, unknown> = {};
       let payload: Record<string, unknown> | null = null;

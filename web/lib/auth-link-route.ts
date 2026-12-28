@@ -143,13 +143,20 @@ export function recoveryRedirect(origin: string): string {
 }
 
 /** generateLink redirect. type invite → callback with flow=invite. Any other setup type → recovery page. */
-export function setupLinkRedirect(origin: string, linkType: string): string {
+export function setupLinkRedirect(
+  origin: string,
+  linkType: string,
+  inviteId?: string | number | null
+): string {
   const invite = String(linkType || '').trim().toLowerCase() === 'invite';
   if (!invite) return recoveryRedirect(origin);
-  return callbackUrl(origin, [
+  const pairs: Array<[string, string]> = [
     ['next', safeRedirectPath(SET_PASSWORD, origin, '')],
     ['flow', 'invite'],
-  ]);
+  ];
+  const id = inviteId == null ? '' : String(inviteId).trim();
+  if (id) pairs.push(['inviteId', id]);
+  return callbackUrl(origin, pairs);
 }
 
 function normalizePath(pathname: string): string {

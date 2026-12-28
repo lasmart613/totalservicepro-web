@@ -262,7 +262,8 @@ export async function runTeamInvite(req: NextRequest, deps: InviteDeps = {}) {
       site_url: base,
     };
 
-    const loginUrl = teamInviteLoginUrl(base);
+    let recordedInviteId: string | number | null = null;
+    let loginUrl = teamInviteLoginUrl(base);
     const subject = teamInviteSubject(organizationName);
 
     const deliverBrandedInvite = async (opts: {
@@ -458,7 +459,7 @@ export async function runTeamInvite(req: NextRequest, deps: InviteDeps = {}) {
           type: 'invite',
           email,
           options: {
-            redirectTo: setupLinkRedirect(base, 'invite'),
+            redirectTo: setupLinkRedirect(base, 'invite', recordedInviteId),
             data: inviteMeta,
           },
         });
@@ -478,7 +479,7 @@ export async function runTeamInvite(req: NextRequest, deps: InviteDeps = {}) {
           type: linkType,
           email,
           options: {
-            redirectTo: setupLinkRedirect(base, linkType),
+            redirectTo: setupLinkRedirect(base, linkType, recordedInviteId),
             data: inviteMeta,
           },
         } as never);
@@ -675,6 +676,8 @@ export async function runTeamInvite(req: NextRequest, deps: InviteDeps = {}) {
 
     // Existing profile: invite row only. Membership is created later by /api/team/claim.
     const inviteId = await recordInvitation();
+    recordedInviteId = inviteId;
+    loginUrl = teamInviteLoginUrl(base, inviteId);
 
     if (preserveInviteRow || reopenFormerMember) {
       return deliverForExistingAccount({ greetName, moonlight });

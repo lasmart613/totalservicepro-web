@@ -67,6 +67,14 @@ export function destAfterInviteClaim(
   fallback: string = '/onboarding'
 ): string {
   if (inviteInPlay(result)) {
+    // Several open invites and no claim yet: stay put so the pending-invite UI can pick.
+    if (
+      result?.claimed !== true &&
+      result?.pendingInvite &&
+      (result.organization_id == null || String(result.organization_id).trim() === '')
+    ) {
+      return fallback;
+    }
     if (result?.needsMemberOnboarding === false && result.organization_id) return '/hub';
     return '/onboarding/member';
   }
@@ -98,6 +106,7 @@ export function routeAfterTeamClaim(
 }
 
 const CLAIM_STORAGE_PREFIX = 'tsp-team-claim:';
+const INVITE_ID_STORAGE = 'tsp-team-invite-id';
 
 type ClaimCallOptions = {
   /** Skip the sign-in cache and ask the server again (Finish, before creating an org). */
@@ -139,6 +148,48 @@ function claimDedupeKey(userId: string, body?: Record<string, unknown>): string 
   return `${userId}:${invite}`;
 }
 
+export function parseTeamInviteId(raw: unknown): number | null {
+  if (raw == null || raw === '') return null;
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) return null;
+  const id = Number(text);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  return id;
+}
+
+export function rememberTeamInviteId(raw: unknown): number | null {
+  const id = parseTeamInviteId(raw);
+  const store = claimSession();
+  try {
+    if (id == null) store?.removeItem(INVITE_ID_STORAGE);
+    else store?.setItem(INVITE_ID_STORAGE, String(id));
+  } catch {
+    /* private mode */
+  }
+  return id;
+}
+
+export function rememberedTeamInviteId(): number | null {
+  try {
+    return parseTeamInviteId(claimSession()?.getItem(INVITE_ID_STORAGE));
+  } catch {
+    return null;
+  }
+}
+
+export function teamInviteIdFromSearch(
+  searchParams?: { get: (key: string) => string | null } | null
+): number | null {
+  const fromUrl = parseTeamInviteId(searchParams?.get('inviteId'));
+  if (fromUrl != null) return rememberTeamInviteId(fromUrl);
+  return rememberedTeamInviteId();
+}
+
+export function teamClaimBody(inviteId?: unknown): Record<string, unknown> | undefined {
+  const id = parseTeamInviteId(inviteId) ?? rememberedTeamInviteId();
+  return id == null ? undefined : { inviteId: id };
+}
+
 function readStoredClaim(key: string): InviteClaimResult | null {
   const store = claimSession();
   if (!store) return null;
@@ -178,6 +229,11 @@ function deleteStoredPrefix(prefix: string): void {
 export function clearTeamClaimDedupe(): void {
   claimInFlight.clear();
   deleteStoredPrefix(CLAIM_STORAGE_PREFIX);
+  try {
+    claimSession()?.removeItem(INVITE_ID_STORAGE);
+  } catch {
+    /* ignore */
+  }
 }
 
 /**

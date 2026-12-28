@@ -307,5 +307,5 @@ test('void uses the membership role and fails closed on a lookup error', async (
   });
   assert.equal(lookup.status, 503);
   const lookupBody = (await lookup.json()) as { error?: string };
-  assert.equal(lookupBody.error, ORG_ROLE_LOOKUP_ERROR);
+  assert.equal(lookupBody.error, 'Could not verify organization membership.');
 });
