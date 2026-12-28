@@ -67,8 +67,8 @@ import {
 } from '@/lib/billing/invoice-status-guard';
 import {
   invoicePayeeWrite,
+  persistSentInvoicePayeeWrite,
   profileDisplayName,
-  sentInvoicePayeePatch,
   storedInvoicePayee,
   type InvoicePayeeKind,
 } from '@/lib/billing/invoice-payee';
@@ -955,19 +955,14 @@ export default function InvoiceFormClient() {
       toast.error(t('Add your first and last name on your profile to send an invoice in your name.'));
       return false;
     }
-    const stored = await loadStoredInvoiceData(supabase, existingId);
-    const patch = sentInvoicePayeePatch({
+    const kept = await persistSentInvoicePayeeWrite({
+      client: supabase,
+      invoiceId: existingId,
       existingStatus: status,
-      storedInvoiceData: stored,
       payee,
     });
-    if (!patch) {
-      toast.error(t('Could not update the payable name without changing this invoice.'));
-      return false;
-    }
-    const result = await writeWithColumnRetry(supabase, 'service_invoices', patch, existingId);
-    if (result.error) {
-      toast.error(result.error.message || t('Could not update the payable name without changing this invoice.'));
+    if (!kept.ok) {
+      toast.error(t(kept.message));
       return false;
     }
     setStoredPayeeKind(payee.payee_kind);

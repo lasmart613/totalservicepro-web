@@ -13,9 +13,10 @@
  * That description is not the charge destination.
  */
 
-import { parseJsonField } from './save-helpers.ts';
+import { parseJsonField, writeWithColumnRetry } from './save-helpers.ts';
 import { invoiceStatusBlocksDraftDowngrade } from './invoice-status-guard.ts';
 import { sealClientInvoicePaymentKeys } from './invoice-payment-fields.ts';
+import { decodeStoredInvoiceDataObject, loadStoredInvoiceData } from './invoice-form-data.ts';
 
 export const INVOICE_PAYEE_ORGANIZATION = 'organization';
 export const INVOICE_PAYEE_PERSONAL = 'personal';
@@ -133,8 +134,12 @@ export function invoiceChecksPayableName(
 }
 
 export function mergePayeeIntoInvoiceData(existing: unknown, payee: InvoicePayeeChoice): Record<string, unknown> {
+  const stored = decodeStoredInvoiceDataObject(existing);
+  if (stored == null) {
+    throw new Error('invoice_data cannot be changed by the client');
+  }
   return sealClientInvoicePaymentKeys(existing, {
-    ...parseJsonField(existing),
+    ...stored,
     payee_kind: payee.payee_kind,
     payee_name: payee.payee_name,
   });
@@ -142,7 +147,8 @@ export function mergePayeeIntoInvoiceData(existing: unknown, payee: InvoicePayee
 
 /**
  * Update who a sent (or otherwise finalized) invoice is payable to.
- * Returns null for a draft, or when the stored JSON could not be read.
+ * Returns null for a draft, when the stored JSON could not be read, or when
+ * invoice_data is a plain string, array, number, boolean, or other non-object.
  * The patch has no status and no money columns. Line items, deposits, and
  * Stripe session ids already in invoice_data stay.
  */
@@ -153,6 +159,7 @@ export function sentInvoicePayeePatch(input: {
 }): Record<string, unknown> | null {
   if (!invoiceStatusBlocksDraftDowngrade(input.existingStatus)) return null;
   if (input.storedInvoiceData === undefined) return null;
+  if (decodeStoredInvoiceDataObject(input.storedInvoiceData) == null) return null;
   const patch: Record<string, unknown> = {
     payee_kind: input.payee.payee_kind,
     payee_name: input.payee.payee_name,
@@ -162,4 +169,54 @@ export function sentInvoicePayeePatch(input: {
     delete patch[key];
   }
   return patch;
+}
+
+type PayeeWriteClient = {
+  from: (table: string) => any;
+};
+
+export const SENT_INVOICE_PAYEE_WRITE_FAILED =
+  'Could not update the payable name without changing this invoice.';
+
+/**
+ * Load stored invoice_data, refuse unsafe legacy values, then write the payee.
+ * Email and resend must not continue unless this returns ok.
+ */
+export async function persistSentInvoicePayeeWrite(opts: {
+  client: PayeeWriteClient;
+  invoiceId: string | number;
+  existingStatus: unknown;
+  payee: InvoicePayeeChoice;
+}): Promise<{ ok: true } | { ok: false; message: string }> {
+  let stored: unknown;
+  try {
+    stored = await loadStoredInvoiceData(opts.client, opts.invoiceId);
+  } catch {
+    return { ok: false, message: SENT_INVOICE_PAYEE_WRITE_FAILED };
+  }
+  const patch = sentInvoicePayeePatch({
+    existingStatus: opts.existingStatus,
+    storedInvoiceData: stored,
+    payee: opts.payee,
+  });
+  if (!patch) return { ok: false, message: SENT_INVOICE_PAYEE_WRITE_FAILED };
+  const result = await writeWithColumnRetry(opts.client, 'service_invoices', patch, opts.invoiceId);
+  if (result.error || !result.persisted) {
+    return {
+      ok: false,
+      message: result.error?.message || SENT_INVOICE_PAYEE_WRITE_FAILED,
+    };
+  }
+  return { ok: true };
+}
+
+/** Email and resend send only after the sent-invoice payee write succeeds. */
+export async function sendAfterSentPayeeWrite(
+  persist: () => Promise<boolean>,
+  send: () => Promise<void>
+): Promise<boolean> {
+  const kept = await persist();
+  if (!kept) return false;
+  await send();
+  return true;
 }
