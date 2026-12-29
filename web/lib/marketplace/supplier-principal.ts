@@ -72,56 +72,85 @@ function query(client: SupplierPrincipalClient, table: string): PrincipalQuery {
   return client.from(table) as PrincipalQuery;
 }
 
-export async function lookupSupplierPrincipal(
+export type SupplierPrincipalLookupResult =
+  | { ok: true; principal: boolean }
+  | { ok: false };
+
+/**
+ * Same founder/claimant check as lookupSupplierPrincipal, but a query error
+ * is reported separately so callers can fail closed instead of treating the
+ * error as "not a principal".
+ */
+export async function lookupSupplierPrincipalResult(
   client: SupplierPrincipalClient,
   userId: string,
   organizationId: unknown,
   member: boolean
-): Promise<boolean> {
-  if (!userId || !member || organizationId == null || organizationId === '') return false;
+): Promise<SupplierPrincipalLookupResult> {
+  if (!userId || !member || organizationId == null || organizationId === '') {
+    return { ok: true, principal: false };
+  }
   try {
     const memberRes = await query(client, 'organization_memberships')
       .select('role')
       .eq('user_id', userId)
       .eq('organization_id', organizationId)
       .limit(1);
-    if (memberRes.error || !Array.isArray(memberRes.data) || memberRes.data.length === 0) return false;
+    if (memberRes.error || !Array.isArray(memberRes.data)) return { ok: false };
+    if (memberRes.data.length === 0) return { ok: true, principal: false };
     const membership = memberRes.data[0];
-    if (!membership || typeof membership !== 'object') return false;
+    if (!membership || typeof membership !== 'object') return { ok: true, principal: false };
     const role = (membership as { role?: string | null }).role;
-    if (!supplierPrincipalRoleMayManage(role)) return false;
+    if (!supplierPrincipalRoleMayManage(role)) return { ok: true, principal: false };
 
     const orgRes = await query(client, 'organizations')
       .select('id, type, created_by, creator_shop_org_id')
       .eq('id', organizationId)
       .maybeSingle();
-    if (orgRes.error || !orgRes.data || typeof orgRes.data !== 'object') return false;
+    if (orgRes.error) return { ok: false };
+    if (!orgRes.data || typeof orgRes.data !== 'object') return { ok: true, principal: false };
     const org = orgRes.data as SupplierPrincipalOrg;
     const linkRes = await query(client, 'organization_customers')
       .select('customer_organization_id')
       .eq('customer_organization_id', organizationId)
       .limit(1);
-    if (linkRes.error || !Array.isArray(linkRes.data)) return false;
+    if (linkRes.error || !Array.isArray(linkRes.data)) return { ok: false };
     const hasCustomerLink = linkRes.data.length > 0;
-    if (supplierFounderMayManage({ userId, member, role, org, hasCustomerLink })) return true;
+    if (supplierFounderMayManage({ userId, member, role, org, hasCustomerLink })) {
+      return { ok: true, principal: true };
+    }
 
     const claimRes = await query(client, 'directory_listing_invites')
       .select('consumed_by, organization_id, consumed_at')
       .eq('organization_id', organizationId)
       .eq('consumed_by', userId)
       .limit(1);
-    if (claimRes.error || !Array.isArray(claimRes.data) || claimRes.data.length === 0) return false;
+    if (claimRes.error || !Array.isArray(claimRes.data)) return { ok: false };
+    if (claimRes.data.length === 0) return { ok: true, principal: false };
     const claim = claimRes.data[0];
-    if (!claim || typeof claim !== 'object') return false;
-    return supplierClaimantMayManage({
-      userId,
-      member,
-      role,
-      orgType: org.type,
-      consumedBy: (claim as { consumed_by?: string | null }).consumed_by,
-      consumedAt: (claim as { consumed_at?: string | null }).consumed_at,
-    });
+    if (!claim || typeof claim !== 'object') return { ok: true, principal: false };
+    return {
+      ok: true,
+      principal: supplierClaimantMayManage({
+        userId,
+        member,
+        role,
+        orgType: org.type,
+        consumedBy: (claim as { consumed_by?: string | null }).consumed_by,
+        consumedAt: (claim as { consumed_at?: string | null }).consumed_at,
+      }),
+    };
   } catch {
-    return false;
+    return { ok: false };
   }
+}
+
+export async function lookupSupplierPrincipal(
+  client: SupplierPrincipalClient,
+  userId: string,
+  organizationId: unknown,
+  member: boolean
+): Promise<boolean> {
+  const result = await lookupSupplierPrincipalResult(client, userId, organizationId, member);
+  return result.ok && result.principal;
 }

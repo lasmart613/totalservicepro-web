@@ -18,28 +18,57 @@ const here = dirname(fileURLToPath(import.meta.url));
 const ORG_ID = 42;
 
 type MembershipRow = { user_id: string; organization_id: number; role?: string | null };
+type FakeRow = Record<string, unknown>;
 
-function membershipClient(opts: { rows?: MembershipRow[]; error?: boolean }) {
+function membershipClient(opts: {
+  rows?: MembershipRow[];
+  error?: boolean;
+  orgs?: FakeRow[];
+  customerLinks?: FakeRow[];
+  claims?: FakeRow[];
+  principalError?: boolean;
+}) {
+  const tables: Record<string, FakeRow[]> = {
+    organization_memberships: (opts.rows || []) as FakeRow[],
+    organizations: opts.orgs || [],
+    organization_customers: opts.customerLinks || [],
+    directory_listing_invites: opts.claims || [],
+  };
   return {
     from(table: string) {
-      const filters: Record<string, unknown> = {};
+      const filters: Array<[string, unknown]> = [];
+      const matched = () =>
+        (tables[table] || []).filter((row) =>
+          filters.every(([column, value]) => String(row[column]) === String(value))
+        );
+      const failPrincipal = () =>
+        opts.principalError &&
+        (table === 'organizations' || table === 'organization_customers' || table === 'directory_listing_invites');
       const api = {
         select() {
           return api;
         },
         eq(col: string, val: unknown) {
-          filters[col] = val;
+          filters.push([col, val]);
           return api;
         },
+        async limit(count: number) {
+          if (opts.error && table === 'organization_memberships') {
+            return { data: null, error: { message: 'db down' } };
+          }
+          if (failPrincipal()) return { data: null, error: { message: 'db down' } };
+          return { data: matched().slice(0, count), error: null };
+        },
         maybeSingle: async () => {
-          if (opts.error) return { data: null, error: { message: 'db down' } };
-          if (table !== 'organization_memberships') return { data: null, error: null };
-          const found = (opts.rows || []).find(
-            (row) =>
-              String(row.user_id) === String(filters.user_id) &&
-              String(row.organization_id) === String(filters.organization_id)
-          );
-          return { data: found || null, error: null };
+          if (opts.error && table === 'organization_memberships') {
+            return { data: null, error: { message: 'db down' } };
+          }
+          if (failPrincipal()) return { data: null, error: { message: 'db down' } };
+          if (table !== 'organization_memberships' && table !== 'organizations') {
+            return { data: null, error: null };
+          }
+          const found = matched();
+          return { data: found[0] || null, error: null };
         },
       };
       return api;
@@ -47,12 +76,19 @@ function membershipClient(opts: { rows?: MembershipRow[]; error?: boolean }) {
   };
 }
 
-test('upgrade admin roles are owner, admin, and supplier founders', () => {
+const founderOrg = {
+  id: ORG_ID,
+  type: 'parts_supplier',
+  created_by: 'user-1',
+  creator_shop_org_id: null,
+};
+
+test('upgrade admin roles are owner, admin, and company_admin', () => {
   assert.equal(isOrgUpgradeAdminRole('owner'), true);
   assert.equal(isOrgUpgradeAdminRole('admin'), true);
   assert.equal(isOrgUpgradeAdminRole('company_admin'), true);
-  assert.equal(isOrgUpgradeAdminRole('parts_supplier'), true);
-  assert.equal(isOrgUpgradeAdminRole('supplier'), true);
+  assert.equal(isOrgUpgradeAdminRole('parts_supplier'), false);
+  assert.equal(isOrgUpgradeAdminRole('supplier'), false);
   assert.equal(isOrgUpgradeAdminRole('fse'), false);
   assert.equal(isOrgUpgradeAdminRole('technician'), false);
   assert.equal(isOrgUpgradeAdminRole('member'), false);
@@ -83,13 +119,64 @@ test('a current member who is not owner or admin cannot upgrade', async () => {
   }
 });
 
-test('owner, company_admin, and supplier founder memberships may upgrade', async () => {
-  for (const role of ['owner', 'company_admin', 'admin', 'parts_supplier', 'supplier']) {
+test('owner, company_admin, and admin memberships may upgrade', async () => {
+  for (const role of ['owner', 'company_admin', 'admin']) {
     const db = membershipClient({
       rows: [{ user_id: 'user-1', organization_id: ORG_ID, role }],
     });
     const result = await requireCurrentOrgUpgradeAdmin(db, 'user-1', ORG_ID);
     assert.equal(result.ok, true, role);
+  }
+});
+
+test('a bare parts_supplier member who is not a principal cannot upgrade', async () => {
+  for (const role of ['parts_supplier', 'supplier']) {
+    const db = membershipClient({
+      rows: [{ user_id: 'user-1', organization_id: ORG_ID, role }],
+      orgs: [{ id: ORG_ID, type: 'parts_supplier', created_by: 'someone-else', creator_shop_org_id: null }],
+      customerLinks: [],
+      claims: [],
+    });
+    const result = await requireCurrentOrgUpgradeAdmin(db, 'user-1', ORG_ID);
+    assert.equal(result.ok, false, role);
+    if (!result.ok) {
+      assert.equal(result.status, 403, role);
+      assert.equal(result.error, ORG_UPGRADE_FORBIDDEN, role);
+    }
+  }
+});
+
+test('a supplier founder or claimant principal may upgrade', async () => {
+  const founder = membershipClient({
+    rows: [{ user_id: 'user-1', organization_id: ORG_ID, role: 'parts_supplier' }],
+    orgs: [founderOrg],
+    customerLinks: [],
+    claims: [],
+  });
+  const founderResult = await requireCurrentOrgUpgradeAdmin(founder, 'user-1', ORG_ID);
+  assert.equal(founderResult.ok, true);
+
+  const claimant = membershipClient({
+    rows: [{ user_id: 'user-1', organization_id: ORG_ID, role: 'supplier' }],
+    orgs: [{ id: ORG_ID, type: 'parts_supplier', created_by: 'someone-else', creator_shop_org_id: null }],
+    customerLinks: [],
+    claims: [{ organization_id: ORG_ID, consumed_by: 'user-1', consumed_at: '2026-12-28T00:00:00Z' }],
+  });
+  const claimantResult = await requireCurrentOrgUpgradeAdmin(claimant, 'user-1', ORG_ID);
+  assert.equal(claimantResult.ok, true);
+});
+
+test('supplier principal lookup errors fail closed', async () => {
+  const db = membershipClient({
+    rows: [{ user_id: 'user-1', organization_id: ORG_ID, role: 'parts_supplier' }],
+    orgs: [founderOrg],
+    principalError: true,
+  });
+  const result = await requireCurrentOrgUpgradeAdmin(db, 'user-1', ORG_ID);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.status, 503);
+    assert.equal(result.error, MEMBERSHIP_LOOKUP_ERROR);
   }
 });
 
@@ -118,6 +205,8 @@ test('upgrade routes require current owner or admin membership after org id', ()
   const checkout = readFileSync(join(here, '../../app/api/billing/upgrade/checkout/route.ts'), 'utf8');
   assert.match(checkout, /if \(!org\)/);
   assert.match(checkout, /Could not load the organization plan/);
+  const helper = readFileSync(join(here, 'upgrade-membership.ts'), 'utf8');
+  assert.match(helper, /lookupSupplierPrincipal/);
 });
 
 const ENV_KEYS = [
@@ -159,6 +248,10 @@ function installUpgradeFetch(opts: {
   memberships: MembershipRow[];
   org?: Record<string, unknown> | null;
   membershipError?: boolean;
+  customerLinks?: Record<string, unknown>[];
+  claims?: Record<string, unknown>[];
+  principalError?: boolean;
+  allowStripe?: boolean;
 }) {
   const previous = globalThis.fetch;
   const stripeCalls: string[] = [];
@@ -168,6 +261,9 @@ function installUpgradeFetch(opts: {
     const method = String(init?.method || 'GET').toUpperCase();
     if (url.hostname === 'api.stripe.com') {
       stripeCalls.push(`${method} ${url.pathname}`);
+      if (opts.allowStripe) {
+        return jsonResponse({ error: { message: 'stripe mock' } }, 402);
+      }
       throw new Error(`stripe should not run: ${url.pathname}`);
     }
     if (url.hostname === 'supabase.test' && url.pathname === '/auth/v1/user') {
@@ -196,9 +292,35 @@ function installUpgradeFetch(opts: {
         return jsonResponse(hit);
       }
       if (table === 'organizations') {
-        const row = opts.org === undefined ? { id: opts.profileOrg, is_premium: false, plan: 'free' } : opts.org;
+        if (opts.principalError) return jsonResponse({ message: 'db down' }, 500);
+        const row =
+          opts.org === undefined
+            ? {
+                id: opts.profileOrg,
+                is_premium: false,
+                plan: 'free',
+                type: 'parts_supplier',
+                created_by: 'user-1',
+                creator_shop_org_id: null,
+              }
+            : opts.org;
         if (wantsObject) return jsonResponse(row);
         return jsonResponse(row ? [row] : []);
+      }
+      if (table === 'organization_customers') {
+        if (opts.principalError) return jsonResponse({ message: 'db down' }, 500);
+        return jsonResponse(opts.customerLinks || []);
+      }
+      if (table === 'directory_listing_invites') {
+        if (opts.principalError) return jsonResponse({ message: 'db down' }, 500);
+        const orgEq = url.searchParams.get('organization_id');
+        const consumedEq = url.searchParams.get('consumed_by');
+        const hit = (opts.claims || []).filter((row) => {
+          if (orgEq && orgEq.startsWith('eq.') && String(row.organization_id) !== orgEq.slice(3)) return false;
+          if (consumedEq && consumedEq.startsWith('eq.') && String(row.consumed_by) !== consumedEq.slice(3)) return false;
+          return true;
+        });
+        return jsonResponse(hit);
       }
       if (table === 'stripe_customers') {
         return jsonResponse(wantsObject ? null : []);
@@ -270,6 +392,121 @@ test('upgrade routes refuse a non-admin member before Stripe', async () => {
       const req = call === checkoutPost ? checkoutRequest() : call === confirmPost ? confirmRequest() : syncRequest();
       const res = await call(req);
       assert.equal(res.status, 403);
+    }
+    assert.deepEqual(net.stripeCalls, []);
+  } finally {
+    net.restore();
+    restoreEnv();
+  }
+});
+
+test('upgrade routes refuse a bare parts_supplier member before Stripe', async () => {
+  const restoreEnv = useEnv();
+  const net = installUpgradeFetch({
+    profileOrg: ORG_ID,
+    memberships: [{ user_id: 'user-1', organization_id: ORG_ID, role: 'parts_supplier' }],
+    org: {
+      id: ORG_ID,
+      is_premium: false,
+      plan: 'free',
+      type: 'parts_supplier',
+      created_by: 'someone-else',
+      creator_shop_org_id: null,
+    },
+    customerLinks: [],
+    claims: [],
+  });
+  try {
+    for (const call of [checkoutPost, confirmPost, syncPost]) {
+      const req = call === checkoutPost ? checkoutRequest() : call === confirmPost ? confirmRequest() : syncRequest();
+      const res = await call(req);
+      const body = (await res.json()) as { error?: string };
+      assert.equal(res.status, 403, JSON.stringify(body));
+      assert.equal(body.error, ORG_UPGRADE_FORBIDDEN);
+    }
+    assert.deepEqual(net.stripeCalls, []);
+  } finally {
+    net.restore();
+    restoreEnv();
+  }
+});
+
+test('upgrade routes allow a supplier founder principal past membership', async () => {
+  const restoreEnv = useEnv();
+  const net = installUpgradeFetch({
+    profileOrg: ORG_ID,
+    memberships: [{ user_id: 'user-1', organization_id: ORG_ID, role: 'parts_supplier' }],
+    org: {
+      id: ORG_ID,
+      is_premium: false,
+      plan: 'free',
+      type: 'parts_supplier',
+      created_by: 'user-1',
+      creator_shop_org_id: null,
+    },
+    customerLinks: [],
+    claims: [],
+    allowStripe: true,
+  });
+  try {
+    for (const call of [checkoutPost, confirmPost, syncPost]) {
+      const req = call === checkoutPost ? checkoutRequest() : call === confirmPost ? confirmRequest() : syncRequest();
+      const res = await call(req);
+      assert.notEqual(res.status, 403);
+      assert.notEqual(res.status, 503);
+    }
+    assert.ok(net.stripeCalls.length > 0);
+  } finally {
+    net.restore();
+    restoreEnv();
+  }
+});
+
+test('upgrade routes allow a supplier claimant principal past membership', async () => {
+  const restoreEnv = useEnv();
+  const net = installUpgradeFetch({
+    profileOrg: ORG_ID,
+    memberships: [{ user_id: 'user-1', organization_id: ORG_ID, role: 'parts_supplier' }],
+    org: {
+      id: ORG_ID,
+      is_premium: false,
+      plan: 'free',
+      type: 'parts_supplier',
+      created_by: 'someone-else',
+      creator_shop_org_id: null,
+    },
+    customerLinks: [],
+    claims: [{ organization_id: ORG_ID, consumed_by: 'user-1', consumed_at: '2026-12-28T00:00:00Z' }],
+    allowStripe: true,
+  });
+  try {
+    for (const call of [checkoutPost, confirmPost, syncPost]) {
+      const req = call === checkoutPost ? checkoutRequest() : call === confirmPost ? confirmRequest() : syncRequest();
+      const res = await call(req);
+      assert.notEqual(res.status, 403);
+      assert.notEqual(res.status, 503);
+    }
+    assert.ok(net.stripeCalls.length > 0);
+  } finally {
+    net.restore();
+    restoreEnv();
+  }
+});
+
+test('upgrade routes fail closed when supplier principal lookup errors', async () => {
+  const restoreEnv = useEnv();
+  const net = installUpgradeFetch({
+    profileOrg: ORG_ID,
+    memberships: [{ user_id: 'user-1', organization_id: ORG_ID, role: 'parts_supplier' }],
+    principalError: true,
+  });
+  try {
+    for (const call of [checkoutPost, confirmPost, syncPost]) {
+      const req = call === checkoutPost ? checkoutRequest() : call === confirmPost ? confirmRequest() : syncRequest();
+      const res = await call(req);
+      const body = (await res.json()) as { error?: string };
+      assert.equal(res.status, 503, JSON.stringify(body));
+      assert.equal(body.error, MEMBERSHIP_LOOKUP_ERROR);
     }
     assert.deepEqual(net.stripeCalls, []);
   } finally {
