@@ -131,6 +131,14 @@ test('active Stripe subscription with org metadata is paid', () => {
     metadata: { sku: 'premium_monthly', organization_id: '42' },
   });
   assert.equal(canceled.ok, false);
+
+  const missingOrg = parsePaidSubscriptionRecord({
+    id: 'sub_1',
+    status: 'active',
+    metadata: { kind: 'org_plan', user_id: 'user-1', sku: 'premium_monthly' },
+  });
+  assert.equal(missingOrg.ok, false);
+  if (!missingOrg.ok) assert.equal(missingOrg.reason, 'org_mismatch');
 });
 
 test('complete $9.99 subscription session is Premium even without plan metadata', () => {
@@ -166,6 +174,42 @@ test('evaluate may accept a complete session when user_id is missing if allowed'
   assert.equal(evaluateUpgradeSession(session, owner).ok, false);
   const allowed = evaluateUpgradeSession(session, owner, { allowMissingUser: true });
   assert.equal(allowed.ok, true);
+});
+
+test('evaluate refuses a session with no org, another org, or a different kind', () => {
+  const base = {
+    mode: 'subscription' as const,
+    status: 'complete',
+    payment_status: 'paid',
+    metadata: { kind: 'org_plan', organization_id: '42', user_id: 'user-1', sku: 'premium_monthly' },
+  };
+  const missingOrg = evaluateUpgradeSession(
+    { ...base, metadata: { kind: 'org_plan', user_id: 'user-1', sku: 'premium_monthly' } },
+    owner
+  );
+  assert.equal(missingOrg.ok, false);
+  if (!missingOrg.ok) assert.equal(missingOrg.reason, 'org_mismatch');
+
+  const otherOrg = evaluateUpgradeSession(
+    { ...base, metadata: { ...base.metadata, organization_id: '99' } },
+    owner
+  );
+  assert.equal(otherOrg.ok, false);
+  if (!otherOrg.ok) assert.equal(otherOrg.reason, 'org_mismatch');
+
+  const wrongKind = evaluateUpgradeSession(
+    { ...base, metadata: { ...base.metadata, kind: 'invoice' } },
+    owner
+  );
+  assert.equal(wrongKind.ok, false);
+  if (!wrongKind.ok) assert.equal(wrongKind.reason, 'wrong_kind');
+
+  const missingKind = evaluateUpgradeSession(
+    { ...base, metadata: { organization_id: '42', user_id: 'user-1', sku: 'premium_monthly' } },
+    owner
+  );
+  assert.equal(missingKind.ok, false);
+  if (!missingKind.ok) assert.equal(missingKind.reason, 'wrong_kind');
 });
 
 test('org upgrade writes paid flags for the selected plan', () => {

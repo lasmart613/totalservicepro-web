@@ -166,13 +166,44 @@ export function parsePaidUpgradeSession(
   }
   if (!plan) return { ok: false, reason: 'unknown_sku' };
 
+  const bound = checkoutSessionOrgId(session);
+  if (!bound.ok) return bound;
+
   return {
     ok: true,
     sku,
     plan,
-    organizationId: normalizeOrgId(meta.organization_id) || normalizeOrgId(session.client_reference_id),
+    organizationId: bound.organizationId,
     userId: String(meta.user_id || '').trim() || null,
   };
+}
+
+/**
+ * Org on a Checkout session is metadata.organization_id, or client_reference_id
+ * when metadata has none. Both present and different is a mismatch.
+ */
+export function checkoutSessionOrgId(
+  session: StripeCheckoutLike | null | undefined
+): { ok: true; organizationId: string | null } | { ok: false; reason: string } {
+  const metaOrg = normalizeOrgId(session?.metadata?.organization_id);
+  const refOrg = normalizeOrgId(session?.client_reference_id);
+  if (metaOrg && refOrg && metaOrg !== refOrg) return { ok: false, reason: 'org_mismatch' };
+  return { ok: true, organizationId: metaOrg || refOrg };
+}
+
+/** Apply only an org_plan session whose org id is present. */
+export function checkoutSessionApplyGate(
+  session: StripeCheckoutLike | null | undefined,
+  expectedOrg?: string | null
+): { ok: true; organizationId: string } | { ok: false; reason: string } {
+  const kind = String(session?.metadata?.kind || '').trim();
+  if (kind !== UPGRADE_KIND) return { ok: false, reason: 'wrong_kind' };
+  const bound = checkoutSessionOrgId(session);
+  if (!bound.ok) return bound;
+  if (!bound.organizationId) return { ok: false, reason: 'org_mismatch' };
+  const expected = normalizeOrgId(expectedOrg);
+  if (expected && bound.organizationId !== expected) return { ok: false, reason: 'org_mismatch' };
+  return { ok: true, organizationId: bound.organizationId };
 }
 
 export type StripeSubscriptionLike = {
@@ -198,22 +229,30 @@ export function parsePaidSubscriptionRecord(
     return { ok: false, reason: 'not_active' };
   }
   const meta = sub.metadata || {};
-  if (meta.kind && meta.kind !== UPGRADE_KIND) return { ok: false, reason: 'wrong_kind' };
+  if (String(meta.kind || '').trim() !== UPGRADE_KIND) return { ok: false, reason: 'wrong_kind' };
   const { sku, plan } = planFromMetadata(meta);
   if (!plan) return { ok: false, reason: 'unknown_sku' };
+  const organizationId = normalizeOrgId(meta.organization_id);
+  if (!organizationId) return { ok: false, reason: 'org_mismatch' };
   return {
     ok: true,
     sku,
     plan,
-    organizationId: normalizeOrgId(meta.organization_id),
+    organizationId,
     userId: String(meta.user_id || '').trim() || null,
   };
+}
+
+export function subscriptionClaimKey(subscriptionId: string | null | undefined): string | null {
+  const id = String(subscriptionId || '').trim();
+  if (!id.startsWith('sub_')) return null;
+  return `sub:${id}`;
 }
 
 export function evaluateUpgradeSession(
   session: StripeCheckoutLike | null | undefined,
   expected: UpgradeSessionOwner,
-  opts?: { allowMissingUser?: boolean; allowMissingOrg?: boolean }
+  opts?: { allowMissingUser?: boolean }
 ): { ok: true; sku: PlanSku | null; plan: string } | { ok: false; reason: string } {
   const parsed = parsePaidUpgradeSession(session);
   if (!parsed.ok) return parsed;
@@ -221,11 +260,8 @@ export function evaluateUpgradeSession(
   const expectedOrg = normalizeOrgId(expected.organizationId);
   const expectedUser = String(expected.userId || '').trim();
   if (!expectedOrg || !expectedUser) return { ok: false, reason: 'missing_expected_owner' };
-  if (parsed.organizationId) {
-    if (parsed.organizationId !== expectedOrg) return { ok: false, reason: 'org_mismatch' };
-  } else if (!opts?.allowMissingOrg) {
-    return { ok: false, reason: 'org_mismatch' };
-  }
+  const gate = checkoutSessionApplyGate(session, expectedOrg);
+  if (!gate.ok) return gate;
   if (parsed.userId) {
     if (parsed.userId !== expectedUser) return { ok: false, reason: 'user_mismatch' };
   } else if (!opts?.allowMissingUser) {

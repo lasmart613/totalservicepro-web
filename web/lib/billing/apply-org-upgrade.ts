@@ -5,12 +5,15 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getPlanOffer } from './plan-catalog.ts';
+import { claimOrgUpgradeCheckoutSession } from './claim-org-upgrade-session.ts';
 import { persistPaidOrgUpgrade } from './persist-org-upgrade.ts';
 import {
   buildUpgradeReceipt,
+  checkoutSessionApplyGate,
   evaluateUpgradeSession,
   parsePaidSubscriptionRecord,
   parsePaidUpgradeSession,
+  subscriptionClaimKey,
   subscriptionGrantsPremium,
   type StripeCheckoutLike,
   type StripeSubscriptionLike,
@@ -34,6 +37,28 @@ export type AppliedOrgUpgrade = {
 
 export function isCheckoutStatusRefusal(reason: string | null | undefined): boolean {
   return reason === 'missing_subscription_status' || reason === 'subscription_not_live';
+}
+
+export function isUpgradeClaimRetryable(reason: string | null | undefined): boolean {
+  return reason === 'upgrade_claim_unavailable' || reason === 'upgrade_claim_failed';
+}
+
+async function claimUpgradeKeys(input: {
+  writer: SupabaseClient;
+  keys: string[];
+  organizationId: string;
+  userId?: string | null;
+}): Promise<{ ok: true } | { ok: false; reason: string }> {
+  for (const key of input.keys) {
+    const claim = await claimOrgUpgradeCheckoutSession({
+      writer: input.writer,
+      sessionId: key,
+      organizationId: input.organizationId,
+      userId: input.userId,
+    });
+    if (!claim.ok) return claim;
+  }
+  return { ok: true };
 }
 
 export function checkoutStatusRefusalMessage(reason: string): string {
@@ -71,22 +96,20 @@ export async function applyPaidCheckoutSession(input: {
   writer: SupabaseClient;
   session: StripeCheckoutLike & StripeObject;
   expectedOwner?: UpgradeSessionOwner | null;
-  allowMissingUser?: boolean;
-  allowMissingOrg?: boolean;
   userEmail?: string | null;
 }): Promise<{ ok: true; applied: AppliedOrgUpgrade } | { ok: false; reason: string }> {
   const parsed = input.expectedOwner
-    ? evaluateUpgradeSession(input.session, input.expectedOwner, {
-        allowMissingUser: input.allowMissingUser,
-        allowMissingOrg: input.allowMissingOrg,
-      })
+    ? evaluateUpgradeSession(input.session, input.expectedOwner)
     : parsePaidUpgradeSession(input.session);
   if (!parsed.ok) return parsed;
 
-  const organizationId =
-    ('organizationId' in parsed && parsed.organizationId) ||
-    input.expectedOwner?.organizationId ||
-    null;
+  const gate = checkoutSessionApplyGate(
+    input.session,
+    input.expectedOwner?.organizationId || null
+  );
+  if (!gate.ok) return gate;
+
+  const organizationId = gate.organizationId;
   const userId =
     ('userId' in parsed && parsed.userId) || input.expectedOwner?.userId || null;
   if (!organizationId) return { ok: false, reason: 'missing_org' };
@@ -95,8 +118,21 @@ export async function applyPaidCheckoutSession(input: {
   const refused = checkoutStatusRefusal(stripeStatus);
   if (!stripeStatus || refused) return refused ?? { ok: false, reason: 'missing_subscription_status' };
 
+  const sessionId = String(input.session.id || '').trim();
   const customerId = stripeCustomerIdFromSession(input.session);
   const subscriptionId = stripeSubscriptionIdFromSession(input.session);
+  const claimKeys = [sessionId];
+  const subKey = subscriptionClaimKey(subscriptionId);
+  if (subKey) claimKeys.push(subKey);
+  const claim = await claimUpgradeKeys({
+    writer: input.writer,
+    keys: claimKeys,
+    organizationId,
+    userId,
+  });
+  if (!claim.ok) return claim;
+  // A same-org claim still persists. The first apply may have recorded the
+  // session and then failed before the plan write, so a retry must finish it.
   const { org, priorSubscriptionId } = await persistPaidOrgUpgrade({
     writer: input.writer,
     organizationId,
@@ -142,19 +178,17 @@ export async function applyPaidSubscriptionRecord(input: {
 }): Promise<{ ok: true; applied: AppliedOrgUpgrade } | { ok: false; reason: string }> {
   const parsed = parsePaidSubscriptionRecord(input.subscription);
   if (!parsed.ok) return parsed;
+  const organizationId = parsed.organizationId;
+  if (!organizationId) return { ok: false, reason: 'org_mismatch' };
   if (input.expectedOwner) {
     const expectedOrg = String(input.expectedOwner.organizationId || '').trim();
     const expectedUser = String(input.expectedOwner.userId || '').trim();
-    if (parsed.organizationId && parsed.organizationId !== expectedOrg) {
-      return { ok: false, reason: 'org_mismatch' };
-    }
-    if (parsed.userId && parsed.userId !== expectedUser) {
+    if (organizationId !== expectedOrg) return { ok: false, reason: 'org_mismatch' };
+    if (!parsed.userId || parsed.userId !== expectedUser) {
       return { ok: false, reason: 'user_mismatch' };
     }
   }
-  const organizationId = parsed.organizationId || input.expectedOwner?.organizationId || null;
   const userId = parsed.userId || input.expectedOwner?.userId || null;
-  if (!organizationId) return { ok: false, reason: 'missing_org' };
 
   const customer = input.subscription.customer;
   const customerId =
@@ -167,6 +201,15 @@ export async function applyPaidSubscriptionRecord(input: {
     typeof input.subscription.id === 'string' && input.subscription.id.startsWith('sub_')
       ? input.subscription.id
       : null;
+  const claimKey = subscriptionClaimKey(subscriptionId);
+  if (!claimKey) return { ok: false, reason: 'missing_subscription_id' };
+  const claim = await claimUpgradeKeys({
+    writer: input.writer,
+    keys: [claimKey],
+    organizationId,
+    userId,
+  });
+  if (!claim.ok) return claim;
 
   const { org, priorSubscriptionId } = await persistPaidOrgUpgrade({
     writer: input.writer,

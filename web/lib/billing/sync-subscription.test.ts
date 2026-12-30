@@ -45,7 +45,7 @@ test('picks the newest complete paid session for this org only', () => {
   assert.equal(picked?.id, 'cs_new');
 });
 
-test('complete $9.99 session on this customer is Premium even without org metadata', () => {
+test('complete $9.99 session without org metadata is not picked', () => {
   const picked = pickLatestPaidUpgradeSession(
     [
       {
@@ -60,7 +60,7 @@ test('complete $9.99 session on this customer is Premium even without org metada
     ],
     owner
   );
-  assert.equal(picked?.id, 'cs_larry');
+  assert.equal(picked, null);
 });
 
 test('does not invent a match when no complete session belongs to this org', () => {
@@ -96,6 +96,26 @@ test('active subscription for this org is a fallback when sessions are missing',
   assert.equal(picked?.id, 'sub_1');
   assert.equal(
     pickLatestPaidSubscription([{ id: 'sub_x', status: 'incomplete', metadata: { plan: 'premium' } }], owner),
+    null
+  );
+  assert.equal(
+    pickLatestPaidSubscription(
+      [{ id: 'sub_no_org', status: 'active', metadata: { kind: 'org_plan', user_id: 'user-1', plan: 'premium' } }],
+      owner
+    ),
+    null
+  );
+  assert.equal(
+    pickLatestPaidSubscription(
+      [
+        {
+          id: 'sub_other',
+          status: 'active',
+          metadata: { kind: 'org_plan', organization_id: '99', user_id: 'user-1', plan: 'premium' },
+        },
+      ],
+      owner
+    ),
     null
   );
 });

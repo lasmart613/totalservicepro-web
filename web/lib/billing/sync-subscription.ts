@@ -17,10 +17,7 @@ export function pickLatestPaidUpgradeSession(
 ): StripeCheckoutLike | null {
   const matches: { session: StripeCheckoutLike; created: number }[] = [];
   for (const session of sessions) {
-    const verdict = evaluateUpgradeSession(session, owner, {
-      allowMissingUser: true,
-      allowMissingOrg: true,
-    });
+    const verdict = evaluateUpgradeSession(session, owner);
     if (!verdict.ok) continue;
     matches.push({
       session,
@@ -41,9 +38,8 @@ export function pickLatestPaidSubscription(
   for (const sub of subscriptions) {
     const parsed = parsePaidSubscriptionRecord(sub);
     if (!parsed.ok) continue;
-    if (parsed.organizationId && parsed.organizationId !== expectedOrg) continue;
-    if (parsed.userId && parsed.userId !== expectedUser) continue;
-    if (!parsed.organizationId && !parsed.userId) continue;
+    if (parsed.organizationId !== expectedOrg) continue;
+    if (!parsed.userId || parsed.userId !== expectedUser) continue;
     matches.push(sub);
   }
   return matches[0] || null;

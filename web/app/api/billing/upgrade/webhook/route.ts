@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { applyBillingSubscriptionEvent } from '@/lib/billing/apply-org-downgrade';
-import { applyPaidCheckoutSession, isCheckoutStatusRefusal } from '@/lib/billing/apply-org-upgrade';
+import {
+  applyPaidCheckoutSession,
+  isCheckoutStatusRefusal,
+  isUpgradeClaimRetryable,
+} from '@/lib/billing/apply-org-upgrade';
 import {
   isCheckoutPaymentEvent,
   isCheckoutSessionAsyncPaymentSucceeded,
@@ -159,9 +163,15 @@ export async function runUpgradeWebhook(req: NextRequest, deps: UpgradeWebhookDe
       const result = await applyPaidCheckoutSession({
         writer,
         session,
-        allowMissingUser: true,
       });
       if (!result.ok) {
+        if (isUpgradeClaimRetryable(result.reason)) {
+          console.error('[billing/upgrade/webhook] upgrade claim failed; Stripe should retry', {
+            sessionId,
+            reason: result.reason,
+          });
+          return NextResponse.json({ error: result.reason }, { status: 503 });
+        }
         if (isCheckoutStatusRefusal(result.reason)) {
           console.warn(
             '[billing/upgrade/webhook] checkout.session.completed ignored; subscription is not active or trialing',
