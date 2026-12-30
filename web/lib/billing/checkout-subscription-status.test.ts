@@ -26,6 +26,7 @@ type Db = {
   stripe_customers: Record<string, unknown>[];
   subscriptions: Record<string, unknown>[];
   organization_memberships: Record<string, unknown>[];
+  org_upgrade_checkout_sessions: Record<string, unknown>[];
 };
 
 type StatusCase = 'canceled' | 'active' | 'trialing' | 'missing';
@@ -82,6 +83,7 @@ function emptyDb(paid = false): Db {
         ]
       : [],
     organization_memberships: [{ user_id: 'user-1', organization_id: ORG_ID, role: 'owner' }],
+    org_upgrade_checkout_sessions: [],
   };
 }
 
@@ -208,6 +210,16 @@ function installFetch(db: Db, status: StatusCase | 'paused', expanded: boolean, 
       }
       if (method === 'POST') {
         const incoming = Array.isArray(payload) ? payload : [payload];
+        if (table === 'org_upgrade_checkout_sessions') {
+          for (const row of incoming) {
+            if (rows.some((existing) => String(existing.session_id) === String(row.session_id))) {
+              return jsonResponse(
+                { code: '23505', message: 'duplicate key value violates unique constraint' },
+                409
+              );
+            }
+          }
+        }
         const stored = incoming.map((row, index) => {
           const copy = { ...row };
           if (copy.id == null) copy.id = `${table}-${rows.length + index + 1}`;

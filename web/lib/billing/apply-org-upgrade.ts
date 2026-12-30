@@ -5,9 +5,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getPlanOffer } from './plan-catalog.ts';
+import { claimOrgUpgradeCheckoutSession } from './claim-org-upgrade-session.ts';
 import { persistPaidOrgUpgrade } from './persist-org-upgrade.ts';
 import {
   buildUpgradeReceipt,
+  checkoutSessionApplyGate,
   evaluateUpgradeSession,
   parsePaidSubscriptionRecord,
   parsePaidUpgradeSession,
@@ -72,21 +74,22 @@ export async function applyPaidCheckoutSession(input: {
   session: StripeCheckoutLike & StripeObject;
   expectedOwner?: UpgradeSessionOwner | null;
   allowMissingUser?: boolean;
-  allowMissingOrg?: boolean;
   userEmail?: string | null;
 }): Promise<{ ok: true; applied: AppliedOrgUpgrade } | { ok: false; reason: string }> {
   const parsed = input.expectedOwner
     ? evaluateUpgradeSession(input.session, input.expectedOwner, {
         allowMissingUser: input.allowMissingUser,
-        allowMissingOrg: input.allowMissingOrg,
       })
     : parsePaidUpgradeSession(input.session);
   if (!parsed.ok) return parsed;
 
-  const organizationId =
-    ('organizationId' in parsed && parsed.organizationId) ||
-    input.expectedOwner?.organizationId ||
-    null;
+  const gate = checkoutSessionApplyGate(
+    input.session,
+    input.expectedOwner?.organizationId || null
+  );
+  if (!gate.ok) return gate;
+
+  const organizationId = gate.organizationId;
   const userId =
     ('userId' in parsed && parsed.userId) || input.expectedOwner?.userId || null;
   if (!organizationId) return { ok: false, reason: 'missing_org' };
@@ -95,8 +98,39 @@ export async function applyPaidCheckoutSession(input: {
   const refused = checkoutStatusRefusal(stripeStatus);
   if (!stripeStatus || refused) return refused ?? { ok: false, reason: 'missing_subscription_status' };
 
+  const sessionId = String(input.session.id || '').trim();
+  const claim = await claimOrgUpgradeCheckoutSession({
+    writer: input.writer,
+    sessionId,
+    organizationId,
+    userId,
+  });
+  if (!claim.ok) return claim;
+
   const customerId = stripeCustomerIdFromSession(input.session);
   const subscriptionId = stripeSubscriptionIdFromSession(input.session);
+  if (claim.alreadyApplied) {
+    const offer = parsed.sku ? getPlanOffer(parsed.sku) : null;
+    const fallbackAmountLabel = offer
+      ? `${offer.displayAmount} ${offer.displayPeriod}`.replace(/\s+/g, ' ').trim()
+      : null;
+    return {
+      ok: true,
+      applied: {
+        organizationId,
+        plan: parsed.plan,
+        sku: parsed.sku,
+        org: { id: organizationId },
+        receipt: buildUpgradeReceipt({
+          plan: parsed.plan,
+          sku: parsed.sku || parsed.plan,
+          session: input.session,
+          fallbackAmountLabel,
+        }),
+      },
+    };
+  }
+
   const { org, priorSubscriptionId } = await persistPaidOrgUpgrade({
     writer: input.writer,
     organizationId,

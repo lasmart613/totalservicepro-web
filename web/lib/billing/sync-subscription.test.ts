@@ -45,7 +45,7 @@ test('picks the newest complete paid session for this org only', () => {
   assert.equal(picked?.id, 'cs_new');
 });
 
-test('complete $9.99 session on this customer is Premium even without org metadata', () => {
+test('complete $9.99 session without org metadata is not picked', () => {
   const picked = pickLatestPaidUpgradeSession(
     [
       {
@@ -60,7 +60,7 @@ test('complete $9.99 session on this customer is Premium even without org metada
     ],
     owner
   );
-  assert.equal(picked?.id, 'cs_larry');
+  assert.equal(picked, null);
 });
 
 test('does not invent a match when no complete session belongs to this org', () => {

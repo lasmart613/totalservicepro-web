@@ -19,7 +19,6 @@ export function pickLatestPaidUpgradeSession(
   for (const session of sessions) {
     const verdict = evaluateUpgradeSession(session, owner, {
       allowMissingUser: true,
-      allowMissingOrg: true,
     });
     if (!verdict.ok) continue;
     matches.push({
