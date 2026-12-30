@@ -109,28 +109,8 @@ export async function applyPaidCheckoutSession(input: {
 
   const customerId = stripeCustomerIdFromSession(input.session);
   const subscriptionId = stripeSubscriptionIdFromSession(input.session);
-  if (claim.alreadyApplied) {
-    const offer = parsed.sku ? getPlanOffer(parsed.sku) : null;
-    const fallbackAmountLabel = offer
-      ? `${offer.displayAmount} ${offer.displayPeriod}`.replace(/\s+/g, ' ').trim()
-      : null;
-    return {
-      ok: true,
-      applied: {
-        organizationId,
-        plan: parsed.plan,
-        sku: parsed.sku,
-        org: { id: organizationId },
-        receipt: buildUpgradeReceipt({
-          plan: parsed.plan,
-          sku: parsed.sku || parsed.plan,
-          session: input.session,
-          fallbackAmountLabel,
-        }),
-      },
-    };
-  }
-
+  // A same-org claim still persists. The first apply may have recorded the
+  // session and then failed before the plan write, so a retry must finish it.
   const { org, priorSubscriptionId } = await persistPaidOrgUpgrade({
     writer: input.writer,
     organizationId,

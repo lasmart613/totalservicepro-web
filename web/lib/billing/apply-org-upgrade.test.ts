@@ -51,7 +51,7 @@ function paidSession(overrides: Partial<StripeObject> = {}): StripeObject {
   };
 }
 
-function memoryWriter(opts?: { missingClaimTable?: boolean }) {
+function memoryWriter(opts?: { missingClaimTable?: boolean; failOrgUpdateOnce?: boolean }) {
   const tables: Tables = {
     organizations: [orgRow(ORG_ID), orgRow(OTHER_ORG)],
     stripe_customers: [],
@@ -59,6 +59,7 @@ function memoryWriter(opts?: { missingClaimTable?: boolean }) {
     org_upgrade_checkout_sessions: [],
   };
   let orgWrites = 0;
+  let failOrgUpdate = Boolean(opts?.failOrgUpdateOnce);
 
   const writer = {
     from(table: string) {
@@ -87,6 +88,10 @@ function memoryWriter(opts?: { missingClaimTable?: boolean }) {
         if (!rows) return { data: [], error: null };
         const hit = rows.filter(matches);
         if (op === 'update' && payload) {
+          if (table === 'organizations' && failOrgUpdate) {
+            failOrgUpdate = false;
+            return { data: null, error: { message: 'transient organization write failed' } };
+          }
           for (const row of hit) Object.assign(row, payload);
           if (table === 'organizations') orgWrites += hit.length;
           return { data: hit.map((row) => ({ ...row })), error: null };
@@ -229,7 +234,37 @@ test('a matching org_plan Checkout session is applied', async () => {
   assert.equal(db.tables.org_upgrade_checkout_sessions[0].session_id, 'cs_paid_1');
 });
 
-test('a Checkout session id already applied is not applied again', async () => {
+test('persist failure after the claim is finished by a same-org retry', async () => {
+  const db = memoryWriter({ failOrgUpdateOnce: true });
+  await assert.rejects(
+    () =>
+      applyPaidCheckoutSession({
+        writer: db.writer as never,
+        session: paidSession(),
+        expectedOwner: owner,
+        userEmail: 'tech@example.com',
+      }),
+    /organization plan|transient organization write failed/
+  );
+  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 1);
+  assert.equal(db.tables.organizations[0].plan, 'free');
+  assert.equal(db.tables.organizations[0].is_premium, false);
+
+  const retry = await applyPaidCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession(),
+    expectedOwner: owner,
+    userEmail: 'tech@example.com',
+  });
+  assert.equal(retry.ok, true);
+  if (retry.ok) assert.equal(retry.applied.plan, 'premium');
+  assert.equal(db.tables.organizations[0].is_premium, true);
+  assert.equal(db.tables.organizations[0].plan, 'premium');
+  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 1);
+  assert.equal(db.tables.subscriptions.length, 1);
+});
+
+test('a same-org retry after a successful apply is a harmless no-op success', async () => {
   const db = memoryWriter();
   const first = await applyPaidCheckoutSession({
     writer: db.writer as never,
@@ -238,12 +273,9 @@ test('a Checkout session id already applied is not applied again', async () => {
     userEmail: 'tech@example.com',
   });
   assert.equal(first.ok, true);
-  const writes = db.orgWrites();
   assert.equal(db.tables.organizations[0].plan, 'premium');
-
-  db.tables.organizations[0].is_premium = false;
-  db.tables.organizations[0].plan = 'free';
-  db.tables.organizations[0].subscription_tier = 'free';
+  assert.equal(db.tables.subscriptions.length, 1);
+  assert.equal(db.tables.stripe_customers.length, 1);
 
   const replay = await applyPaidCheckoutSession({
     writer: db.writer as never,
@@ -252,9 +284,26 @@ test('a Checkout session id already applied is not applied again', async () => {
     userEmail: 'tech@example.com',
   });
   assert.equal(replay.ok, true);
-  assert.equal(db.orgWrites(), writes);
-  assert.equal(db.tables.organizations[0].plan, 'free');
+  if (replay.ok) {
+    assert.equal(replay.applied.organizationId, ORG_ID);
+    assert.equal(replay.applied.plan, 'premium');
+  }
+  assert.equal(db.tables.organizations[0].is_premium, true);
+  assert.equal(db.tables.organizations[0].plan, 'premium');
   assert.equal(db.tables.org_upgrade_checkout_sessions.length, 1);
+  assert.equal(db.tables.subscriptions.length, 1);
+  assert.equal(db.tables.stripe_customers.length, 1);
+});
+
+test('a Checkout session claimed by a different org is refused', async () => {
+  const db = memoryWriter();
+  const first = await applyPaidCheckoutSession({
+    writer: db.writer as never,
+    session: paidSession(),
+    expectedOwner: owner,
+    userEmail: 'tech@example.com',
+  });
+  assert.equal(first.ok, true);
 
   const other = await applyPaidCheckoutSession({
     writer: db.writer as never,
@@ -274,6 +323,7 @@ test('a Checkout session id already applied is not applied again', async () => {
   if (!other.ok) assert.equal(other.reason, 'session_already_applied');
   assert.equal(db.tables.organizations[1].is_premium, false);
   assert.equal(db.tables.organizations[1].plan, 'free');
+  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 1);
 });
 
 test('a missing upgrade session table fails closed', async () => {

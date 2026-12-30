@@ -1,6 +1,9 @@
 /**
- * Record each applied org-upgrade Checkout session once.
+ * Record each org-upgrade Checkout session against one organization.
  * The insert is the claim. A missing table fails closed.
+ * A claim already held by the same org is not a finished upgrade: the
+ * caller still persists the plan, which is idempotent for that org.
+ * A claim held by a different org is refused.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
