@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyPaidCheckoutSession } from './apply-org-upgrade.ts';
+import { applyPaidCheckoutSession, applyPaidSubscriptionRecord } from './apply-org-upgrade.ts';
 import type { StripeObject } from './stripe-subscription.ts';
 
 const ORG_ID = '42';
@@ -163,7 +163,6 @@ test('an org-less Checkout session is refused', async () => {
       metadata: { kind: 'org_plan', user_id: 'user-1', sku: 'premium_monthly', plan: 'premium' },
     }),
     expectedOwner: owner,
-    allowMissingUser: true,
   });
   assert.equal(result.ok, false);
   if (!result.ok) assert.equal(result.reason, 'org_mismatch');
@@ -230,8 +229,11 @@ test('a matching org_plan Checkout session is applied', async () => {
   }
   assert.equal(db.tables.organizations[0].is_premium, true);
   assert.equal(db.tables.organizations[0].plan, 'premium');
-  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 1);
-  assert.equal(db.tables.org_upgrade_checkout_sessions[0].session_id, 'cs_paid_1');
+  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 2);
+  assert.deepEqual(
+    db.tables.org_upgrade_checkout_sessions.map((row) => row.session_id).sort(),
+    ['cs_paid_1', 'sub:sub_paid']
+  );
 });
 
 test('persist failure after the claim is finished by a same-org retry', async () => {
@@ -246,7 +248,7 @@ test('persist failure after the claim is finished by a same-org retry', async ()
       }),
     /organization plan|transient organization write failed/
   );
-  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 1);
+  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 2);
   assert.equal(db.tables.organizations[0].plan, 'free');
   assert.equal(db.tables.organizations[0].is_premium, false);
 
@@ -260,7 +262,7 @@ test('persist failure after the claim is finished by a same-org retry', async ()
   if (retry.ok) assert.equal(retry.applied.plan, 'premium');
   assert.equal(db.tables.organizations[0].is_premium, true);
   assert.equal(db.tables.organizations[0].plan, 'premium');
-  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 1);
+  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 2);
   assert.equal(db.tables.subscriptions.length, 1);
 });
 
@@ -290,7 +292,7 @@ test('a same-org retry after a successful apply is a harmless no-op success', as
   }
   assert.equal(db.tables.organizations[0].is_premium, true);
   assert.equal(db.tables.organizations[0].plan, 'premium');
-  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 1);
+  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 2);
   assert.equal(db.tables.subscriptions.length, 1);
   assert.equal(db.tables.stripe_customers.length, 1);
 });
@@ -323,7 +325,107 @@ test('a Checkout session claimed by a different org is refused', async () => {
   if (!other.ok) assert.equal(other.reason, 'session_already_applied');
   assert.equal(db.tables.organizations[1].is_premium, false);
   assert.equal(db.tables.organizations[1].plan, 'free');
-  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 1);
+  assert.equal(db.tables.org_upgrade_checkout_sessions.length, 2);
+});
+
+function paidSubscription(overrides: Partial<StripeObject> = {}): StripeObject {
+  return {
+    id: 'sub_paid',
+    status: 'active',
+    customer: 'cus_paid',
+    metadata: {
+      kind: 'org_plan',
+      organization_id: ORG_ID,
+      user_id: 'user-1',
+      sku: 'premium_monthly',
+      plan: 'premium',
+    },
+    items: {
+      data: [{ price: { id: 'price_premium', recurring: { interval: 'month' } } }],
+    },
+    ...overrides,
+  };
+}
+
+test('a subscription fallback with no org is refused', async () => {
+  const db = memoryWriter();
+  const result = await applyPaidSubscriptionRecord({
+    writer: db.writer as never,
+    subscription: paidSubscription({
+      metadata: { kind: 'org_plan', user_id: 'user-1', sku: 'premium_monthly', plan: 'premium' },
+    }),
+    expectedOwner: owner,
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'org_mismatch');
+  assert.equal(db.tables.organizations[0].is_premium, false);
+  assert.equal(db.orgWrites(), 0);
+});
+
+test('a subscription fallback for another org is refused', async () => {
+  const db = memoryWriter();
+  const result = await applyPaidSubscriptionRecord({
+    writer: db.writer as never,
+    subscription: paidSubscription({
+      metadata: {
+        kind: 'org_plan',
+        organization_id: OTHER_ORG,
+        user_id: 'user-1',
+        sku: 'premium_monthly',
+        plan: 'premium',
+      },
+    }),
+    expectedOwner: owner,
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'org_mismatch');
+  assert.equal(db.tables.organizations[0].is_premium, false);
+  assert.equal(db.tables.organizations[1].is_premium, false);
+  assert.equal(db.orgWrites(), 0);
+});
+
+test('a subscription fallback replayed into a second org is refused', async () => {
+  const db = memoryWriter();
+  const first = await applyPaidSubscriptionRecord({
+    writer: db.writer as never,
+    subscription: paidSubscription(),
+    expectedOwner: owner,
+    userEmail: 'tech@example.com',
+  });
+  assert.equal(first.ok, true);
+  assert.equal(db.tables.organizations[0].plan, 'premium');
+  assert.equal(db.tables.org_upgrade_checkout_sessions[0]?.session_id, 'sub:sub_paid');
+
+  const replay = await applyPaidSubscriptionRecord({
+    writer: db.writer as never,
+    subscription: paidSubscription({
+      metadata: {
+        kind: 'org_plan',
+        organization_id: OTHER_ORG,
+        user_id: 'user-1',
+        sku: 'premium_monthly',
+        plan: 'premium',
+      },
+    }),
+    expectedOwner: { userId: 'user-1', organizationId: OTHER_ORG },
+  });
+  assert.equal(replay.ok, false);
+  if (!replay.ok) assert.equal(replay.reason, 'session_already_applied');
+  assert.equal(db.tables.organizations[1].is_premium, false);
+  assert.equal(db.tables.organizations[1].plan, 'free');
+});
+
+test('a subscription fallback fails closed when the claim table is missing', async () => {
+  const db = memoryWriter({ missingClaimTable: true });
+  const result = await applyPaidSubscriptionRecord({
+    writer: db.writer as never,
+    subscription: paidSubscription(),
+    expectedOwner: owner,
+  });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, 'upgrade_claim_unavailable');
+  assert.equal(db.tables.organizations[0].is_premium, false);
+  assert.equal(db.orgWrites(), 0);
 });
 
 test('a missing upgrade session table fails closed', async () => {

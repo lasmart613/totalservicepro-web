@@ -229,16 +229,24 @@ export function parsePaidSubscriptionRecord(
     return { ok: false, reason: 'not_active' };
   }
   const meta = sub.metadata || {};
-  if (meta.kind && meta.kind !== UPGRADE_KIND) return { ok: false, reason: 'wrong_kind' };
+  if (String(meta.kind || '').trim() !== UPGRADE_KIND) return { ok: false, reason: 'wrong_kind' };
   const { sku, plan } = planFromMetadata(meta);
   if (!plan) return { ok: false, reason: 'unknown_sku' };
+  const organizationId = normalizeOrgId(meta.organization_id);
+  if (!organizationId) return { ok: false, reason: 'org_mismatch' };
   return {
     ok: true,
     sku,
     plan,
-    organizationId: normalizeOrgId(meta.organization_id),
+    organizationId,
     userId: String(meta.user_id || '').trim() || null,
   };
+}
+
+export function subscriptionClaimKey(subscriptionId: string | null | undefined): string | null {
+  const id = String(subscriptionId || '').trim();
+  if (!id.startsWith('sub_')) return null;
+  return `sub:${id}`;
 }
 
 export function evaluateUpgradeSession(

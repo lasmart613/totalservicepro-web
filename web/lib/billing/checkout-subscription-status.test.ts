@@ -149,7 +149,14 @@ function matches(row: Record<string, unknown>, url: URL): boolean {
   return true;
 }
 
-function installFetch(db: Db, status: StatusCase | 'paused', expanded: boolean, activeList: StripeObject[] = []) {
+function installFetch(
+  db: Db,
+  status: StatusCase | 'paused',
+  expanded: boolean,
+  activeList: StripeObject[] = [],
+  claimMode: 'ok' | 'missing' | 'fail' = 'ok',
+  sessionMeta?: Record<string, string>
+) {
   const urls: string[] = [];
   const subscription = subscriptionFixture(status);
   const previous = globalThis.fetch;
@@ -162,10 +169,14 @@ function installFetch(db: Db, status: StatusCase | 'paused', expanded: boolean, 
 
     if (url.hostname === 'api.stripe.com') {
       if (url.pathname === `/v1/checkout/sessions/${SESSION_ID}`) {
-        return jsonResponse(retrievedSession(status, expanded));
+        const session = retrievedSession(status, expanded);
+        if (sessionMeta) session.metadata = sessionMeta;
+        return jsonResponse(session);
       }
       if (url.pathname === '/v1/checkout/sessions' || url.pathname === '/v1/checkout/sessions/search') {
-        return jsonResponse({ object: 'list', data: [listedSession()] });
+        const session = listedSession();
+        if (sessionMeta) session.metadata = sessionMeta;
+        return jsonResponse({ object: 'list', data: [session] });
       }
       if (url.pathname === '/v1/customers') {
         return jsonResponse({ object: 'list', data: [{ id: 'cus_paid', email: 'tech@example.com' }] });
@@ -194,6 +205,18 @@ function installFetch(db: Db, status: StatusCase | 'paused', expanded: boolean, 
       const table = url.pathname.split('/')[3] as keyof Db;
       const rows = db[table];
       if (!rows) throw new Error(`unexpected table ${table}`);
+      if (table === 'org_upgrade_checkout_sessions' && claimMode === 'missing') {
+        return jsonResponse(
+          {
+            code: 'PGRST205',
+            message: "Could not find the table 'public.org_upgrade_checkout_sessions' in the schema cache",
+          },
+          404
+        );
+      }
+      if (table === 'org_upgrade_checkout_sessions' && claimMode === 'fail' && method !== 'GET') {
+        return jsonResponse({ code: 'XX000', message: 'claim insert failed' }, 500);
+      }
       const hit = rows.filter((row) => matches(row, url));
       if (method === 'GET') {
         const headers = new Headers(init?.headers);
@@ -710,7 +733,6 @@ describe('checkout upgrade requires a live subscription', { concurrency: 1 }, ()
     const replay = await applyPaidCheckoutSession({
       writer: writer as never,
       session: sessionWithStatus('canceled'),
-      allowMissingUser: true,
     });
     assert.equal(replay.ok, false);
     if (!replay.ok) assert.equal(replay.reason, 'subscription_not_live');
@@ -718,5 +740,59 @@ describe('checkout upgrade requires a live subscription', { concurrency: 1 }, ()
     assert.equal(state.orgs[0].plan, 'free');
     assert.equal(state.orgs[0].subscription_tier, 'free');
     assert.equal(state.orgWrites.length, writes);
+  });
+
+  test('webhook returns 503 when the upgrade claim table is missing', async () => {
+    const restoreEnv = useEnv();
+    const db = emptyDb(false);
+    const net = installFetch(db, 'active', true, [], 'missing');
+    try {
+      const res = await webhookPost(webhookRequest(completedPayload()));
+      const body = (await res.json()) as { error?: string; ignored?: string; ok?: boolean };
+      assert.equal(res.status, 503, JSON.stringify(body));
+      assert.equal(body.error, 'upgrade_claim_unavailable');
+      assert.equal(db.organizations[0].is_premium, false);
+    } finally {
+      net.restore();
+      restoreEnv();
+    }
+  });
+
+  test('webhook returns 503 when the upgrade claim write fails', async () => {
+    const restoreEnv = useEnv();
+    const db = emptyDb(false);
+    const net = installFetch(db, 'active', true, [], 'fail');
+    try {
+      const res = await webhookPost(webhookRequest(completedPayload()));
+      const body = (await res.json()) as { error?: string };
+      assert.equal(res.status, 503, JSON.stringify(body));
+      assert.equal(body.error, 'upgrade_claim_failed');
+      assert.equal(db.organizations[0].is_premium, false);
+    } finally {
+      net.restore();
+      restoreEnv();
+    }
+  });
+
+  test('webhook returns 200 ignored for a permanent org or kind refusal', async () => {
+    for (const metadata of [
+      { kind: 'invoice', organization_id: '42', user_id: 'user-1', sku: 'premium_monthly', plan: 'premium' },
+      { kind: 'org_plan', organization_id: '99', user_id: 'user-1', sku: 'premium_monthly', plan: 'premium' },
+    ]) {
+      const restoreEnv = useEnv();
+      const db = emptyDb(false);
+      const net = installFetch(db, 'active', true, [], 'ok', metadata);
+      try {
+        const res = await webhookPost(webhookRequest(completedPayload()));
+        const body = (await res.json()) as { ok?: boolean; ignored?: string };
+        assert.equal(res.status, 200, JSON.stringify(body));
+        assert.equal(body.ok, true);
+        assert.ok(body.ignored);
+        assert.equal(db.organizations[0].is_premium, false);
+      } finally {
+        net.restore();
+        restoreEnv();
+      }
+    }
   });
 });

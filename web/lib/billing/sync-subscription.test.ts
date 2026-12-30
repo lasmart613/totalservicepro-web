@@ -98,6 +98,26 @@ test('active subscription for this org is a fallback when sessions are missing',
     pickLatestPaidSubscription([{ id: 'sub_x', status: 'incomplete', metadata: { plan: 'premium' } }], owner),
     null
   );
+  assert.equal(
+    pickLatestPaidSubscription(
+      [{ id: 'sub_no_org', status: 'active', metadata: { kind: 'org_plan', user_id: 'user-1', plan: 'premium' } }],
+      owner
+    ),
+    null
+  );
+  assert.equal(
+    pickLatestPaidSubscription(
+      [
+        {
+          id: 'sub_other',
+          status: 'active',
+          metadata: { kind: 'org_plan', organization_id: '99', user_id: 'user-1', plan: 'premium' },
+        },
+      ],
+      owner
+    ),
+    null
+  );
 });
 
 test('uniqueStripeObjects drops duplicate ids', () => {

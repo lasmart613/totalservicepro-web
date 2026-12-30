@@ -131,6 +131,14 @@ test('active Stripe subscription with org metadata is paid', () => {
     metadata: { sku: 'premium_monthly', organization_id: '42' },
   });
   assert.equal(canceled.ok, false);
+
+  const missingOrg = parsePaidSubscriptionRecord({
+    id: 'sub_1',
+    status: 'active',
+    metadata: { kind: 'org_plan', user_id: 'user-1', sku: 'premium_monthly' },
+  });
+  assert.equal(missingOrg.ok, false);
+  if (!missingOrg.ok) assert.equal(missingOrg.reason, 'org_mismatch');
 });
 
 test('complete $9.99 subscription session is Premium even without plan metadata', () => {

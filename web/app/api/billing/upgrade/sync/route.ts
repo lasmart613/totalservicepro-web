@@ -130,7 +130,6 @@ export async function POST(req: NextRequest) {
         writer,
         session,
         expectedOwner: owner,
-        allowMissingUser: true,
         userEmail: user.email || null,
       });
       if (!result.ok && isCheckoutStatusRefusal(result.reason)) {

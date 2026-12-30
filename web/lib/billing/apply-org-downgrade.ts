@@ -788,7 +788,12 @@ export async function applyBillingSubscriptionEvent(input: {
       writer: input.writer,
       subscription,
     });
-    if (!result.ok) return { httpStatus: 200, body: { ok: true, ignored: result.reason } };
+    if (!result.ok) {
+      if (result.reason === 'upgrade_claim_unavailable' || result.reason === 'upgrade_claim_failed') {
+        return { httpStatus: 503, body: { error: result.reason } };
+      }
+      return { httpStatus: 200, body: { ok: true, ignored: result.reason } };
+    }
     return {
       httpStatus: 200,
       body: {
