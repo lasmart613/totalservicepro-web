@@ -1,4 +1,4 @@
--- Local proof for 20261230_001017_estimate_customer_view_membership.sql.
+-- Local proof for 20261230_001018_estimate_customer_view_membership.sql.
 -- Empty Postgres scratch database only. Never production.
 -- Synthetic orgs 88701-88702. Does not use live customer orgs.
 --
@@ -67,7 +67,7 @@ ALTER TABLE public.service_estimates FORCE ROW LEVEL SECURITY;
 GRANT SELECT ON public.user_profiles TO authenticated;
 GRANT SELECT ON public.service_estimates TO authenticated, service_role;
 
--- Prior policy from 20260823, before 001017.
+-- Prior policy from 20260823, before 001018.
 CREATE POLICY "Customers can view their estimates"
   ON public.service_estimates
   FOR SELECT TO authenticated
@@ -123,13 +123,13 @@ EXCEPTION WHEN insufficient_privilege THEN
   RETURN 'denied';
 END $$;
 
--- Before 001017 the stale profile can still read the estimate.
+-- Before 001018 the stale profile can still read the estimate.
 INSERT INTO proof (label, ok) VALUES
   ('prior stale profile can read', pg_temp.seen('aaaaaaaa-0000-4000-8000-000000000001') = 1),
   ('prior member can read', pg_temp.seen('aaaaaaaa-0000-4000-8000-000000000002') = 1);
 
-\ir ../migrations/20261230_001017_estimate_customer_view_membership.sql
-\ir ../migrations/20261230_001017_estimate_customer_view_membership.sql
+\ir ../migrations/20261230_001018_estimate_customer_view_membership.sql
+\ir ../migrations/20261230_001018_estimate_customer_view_membership.sql
 
 INSERT INTO proof (label, ok) VALUES
   ('stale profile cannot read', pg_temp.seen('aaaaaaaa-0000-4000-8000-000000000001') = 0),
@@ -153,13 +153,13 @@ BEGIN
     ('policy requires is_active_org_member', qual ILIKE '%is_active_org_member(customer_organization_id)%');
 END $$;
 
-\ir ../migrations/20261230_001017_estimate_customer_view_membership_rollback.sql
+\ir ../migrations/20261230_001018_estimate_customer_view_membership_rollback.sql
 
 INSERT INTO proof (label, ok) VALUES
   ('rollback lets stale profile read again', pg_temp.seen('aaaaaaaa-0000-4000-8000-000000000001') = 1),
   ('rollback keeps member read', pg_temp.seen('aaaaaaaa-0000-4000-8000-000000000002') = 1);
 
-\ir ../migrations/20261230_001017_estimate_customer_view_membership.sql
+\ir ../migrations/20261230_001018_estimate_customer_view_membership.sql
 
 INSERT INTO proof (label, ok) VALUES
   ('reapply hides estimate from stale profile', pg_temp.seen('aaaaaaaa-0000-4000-8000-000000000001') = 0),

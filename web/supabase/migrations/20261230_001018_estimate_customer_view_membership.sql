@@ -1,6 +1,6 @@
 SET LOCAL lock_timeout = '5s';
 
--- 001017: customer estimate reads require a current membership.
+-- 001018: customer estimate reads require a current membership.
 -- NOT APPLIED by the PR that adds this file. Do not run it against
 -- production from that change.
 --
@@ -12,15 +12,15 @@ SET LOCAL lock_timeout = '5s';
 -- customer_action_token stays selectable by authenticated. Signed-in shop
 -- pages and user-scoped billing routes still read that column.
 --
--- Rollback: 20261230_001017_estimate_customer_view_membership_rollback.sql
+-- Rollback: 20261230_001018_estimate_customer_view_membership_rollback.sql
 
 DO $$
 BEGIN
   IF to_regclass('public.service_estimates') IS NULL THEN
-    RAISE EXCEPTION '001017 drift: public.service_estimates is missing';
+    RAISE EXCEPTION '001018 drift: public.service_estimates is missing';
   END IF;
   IF to_regprocedure('public.is_active_org_member(bigint)') IS NULL THEN
-    RAISE EXCEPTION '001017 drift: public.is_active_org_member(bigint) is missing';
+    RAISE EXCEPTION '001018 drift: public.is_active_org_member(bigint) is missing';
   END IF;
   IF NOT EXISTS (
     SELECT 1
@@ -30,7 +30,7 @@ BEGIN
       AND attnum > 0
       AND NOT attisdropped
   ) THEN
-    RAISE EXCEPTION '001017 drift: service_estimates.customer_organization_id is missing';
+    RAISE EXCEPTION '001018 drift: service_estimates.customer_organization_id is missing';
   END IF;
 END $$;
 
@@ -45,4 +45,4 @@ CREATE POLICY "Customers can view their estimates"
     AND public.is_active_org_member(customer_organization_id)
   );
 
-SELECT '001017 ok' AS status;
+SELECT '001018 ok' AS status;

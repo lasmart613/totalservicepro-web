@@ -1,6 +1,6 @@
 SET LOCAL lock_timeout = '5s';
 
--- Rollback for 20261230_001017_estimate_customer_view_membership.sql.
+-- Rollback for 20261230_001018_estimate_customer_view_membership.sql.
 -- Restores "Customers can view their estimates" to the 20260823 expression:
 -- user_profiles.organization_id only. Does not change grants or other policies.
 
@@ -14,4 +14,4 @@ CREATE POLICY "Customers can view their estimates"
     )
   );
 
-SELECT '001017 rollback ok' AS status;
+SELECT '001018 rollback ok' AS status;

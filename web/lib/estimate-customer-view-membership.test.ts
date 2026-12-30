@@ -1,5 +1,5 @@
 /**
- * Shape pins for 20261230_001017_estimate_customer_view_membership.sql.
+ * Shape pins for 20261230_001018_estimate_customer_view_membership.sql.
  * Behavior is proven on local Postgres by
  * web/supabase/tests/20261230_estimate_customer_view_membership.sql.
  */
@@ -11,10 +11,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const mig = path.join(here, '../supabase/migrations/20261230_001017_estimate_customer_view_membership.sql');
+const mig = path.join(here, '../supabase/migrations/20261230_001018_estimate_customer_view_membership.sql');
 const rollback = path.join(
   here,
-  '../supabase/migrations/20261230_001017_estimate_customer_view_membership_rollback.sql'
+  '../supabase/migrations/20261230_001018_estimate_customer_view_membership_rollback.sql'
 );
 const proof = path.join(here, '../supabase/tests/20261230_estimate_customer_view_membership.sql');
 const prior = path.join(here, '../supabase/migrations/20260823_000001_estimate_approve_unscheduled_ticket.sql');
@@ -25,7 +25,7 @@ const down = readFileSync(rollback, 'utf8');
 const before = readFileSync(prior, 'utf8');
 const m906 = readFileSync(membership, 'utf8');
 
-test('001017 rewrites the customer estimate policy and keeps the profile-org match', () => {
+test('001018 rewrites the customer estimate policy and keeps the profile-org match', () => {
   assert.match(up.trim(), /^SET LOCAL lock_timeout = '5s';/);
   assert.match(down.trim(), /^SET LOCAL lock_timeout = '5s';/);
   assert.match(before, /CREATE POLICY "Customers can view their estimates"/);
