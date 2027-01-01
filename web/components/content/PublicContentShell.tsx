@@ -7,6 +7,7 @@ const NAV = [
   { href: '/service-manuals', label: 'Manuals' },
   { href: '/troubleshooting', label: 'Troubleshooting' },
   { href: '/blog', label: 'Notes' },
+  { href: '/tutorials', label: 'Tutorials' },
   { href: '/calculators', label: 'Calculators' },
   { href: '/directory', label: 'Directory' },
 ];
@@ -54,6 +55,7 @@ export function PublicContentShell({ children }: { children: ReactNode }) {
           <Link href="/service-manuals">Service manuals</Link>
           <Link href="/troubleshooting">Troubleshooting</Link>
           <Link href="/blog">Field notes</Link>
+          <Link href="/tutorials">Tutorials</Link>
           <Link href="/calculators">Calculators</Link>
           <Link href="/plans">Free plan</Link>
           <Link href="/signup">Sign up</Link>
