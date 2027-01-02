@@ -6,12 +6,12 @@
  *
  * Emails (member login emails and every invite) only go to invite managers,
  * the same people the engineer_invitations SELECT policy lets read invites:
- *   membership role company_admin / owner / service_manager for that org, or
- *   platform admin (user_profiles.role = 'admin', the is_admin() check).
+ *   membership role admin / company_admin / owner / service_manager for that org, or
+ *   platform admin (user_profiles.role = 'admin') who is a member of that org.
  * Everyone else (techs, dispatchers, ...) gets names and roles only.
  */
 
-const MEMBERSHIP_MANAGER_ROLES = ['company_admin', 'owner', 'service_manager'];
+const MEMBERSHIP_MANAGER_ROLES = ['admin', 'company_admin', 'owner', 'service_manager'];
 
 function lower(v: unknown): string {
   return String(v ?? '').toLowerCase();
@@ -22,8 +22,8 @@ export function isTeamInviteManager(input: {
   membershipRole?: string | null;
   isPlatformAdmin?: boolean;
 }): boolean {
-  if (input.isPlatformAdmin) return true;
   if (!input.member) return false;
+  if (input.isPlatformAdmin) return true;
   return MEMBERSHIP_MANAGER_ROLES.includes(lower(input.membershipRole));
 }
 

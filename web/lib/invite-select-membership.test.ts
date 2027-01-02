@@ -29,10 +29,14 @@ test('001020 rewrites invite SELECT to membership role plus platform admin', () 
   assert.match(before, /CREATE POLICY engineer_invitations_select/);
   assert.match(up, /DROP POLICY IF EXISTS engineer_invitations_select ON public\.engineer_invitations/);
   assert.match(up, /FROM public\.organization_memberships m/);
-  assert.match(up, /lower\(m\.role\) = ANY \(ARRAY\['company_admin'::text, 'owner'::text, 'service_manager'::text\]\)/);
+  assert.match(up, /lower\(m\.role\) = ANY \(ARRAY\['admin'::text, 'company_admin'::text, 'owner'::text, 'service_manager'::text\]\)/);
   assert.match(up, /lower\(btrim\(COALESCE\(p\.role, ''::text\)\)\) = 'admin'::text/);
-  assert.doesNotMatch(up, /p\.organization_id = engineer_invitations\.organization_id/);
-  assert.doesNotMatch(up, /is_active_org_member/);
+  assert.match(up, /p\.organization_id = engineer_invitations\.organization_id/);
+  assert.match(up, /is_active_org_member\(engineer_invitations\.organization_id\)/);
+  assert.doesNotMatch(
+    up,
+    /lower\(COALESCE\(p\.role, ''::text\)\) = ANY \(ARRAY\['admin'::text, 'company_admin'::text, 'owner'::text, 'service_manager'::text\]\)/
+  );
   assert.match(up, /FOR SELECT/);
   assert.match(up, /TO authenticated/);
   assert.match(down, /CREATE POLICY engineer_invitations_select/);

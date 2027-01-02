@@ -104,7 +104,9 @@ INSERT INTO public.user_profiles (id, organization_id, role) VALUES
   ('bbbbbbbb-0000-4000-8000-000000000003', 88801, 'company_admin'),
   ('bbbbbbbb-0000-4000-8000-000000000004', 88801, 'admin'),
   ('bbbbbbbb-0000-4000-8000-000000000005', 88801, 'fse'),
-  ('bbbbbbbb-0000-4000-8000-000000000006', 88802, 'owner');
+  ('bbbbbbbb-0000-4000-8000-000000000006', 88802, 'owner'),
+  ('bbbbbbbb-0000-4000-8000-000000000007', 88801, 'fse'),
+  ('bbbbbbbb-0000-4000-8000-000000000008', 88802, 'admin');
 
 INSERT INTO public.organization_memberships (user_id, organization_id, role) VALUES
   ('bbbbbbbb-0000-4000-8000-000000000001', 88801, 'fse'),
@@ -112,7 +114,9 @@ INSERT INTO public.organization_memberships (user_id, organization_id, role) VAL
   ('bbbbbbbb-0000-4000-8000-000000000003', 88801, 'company_admin'),
   ('bbbbbbbb-0000-4000-8000-000000000004', 88801, 'fse'),
   ('bbbbbbbb-0000-4000-8000-000000000005', 88801, 'fse'),
-  ('bbbbbbbb-0000-4000-8000-000000000006', 88802, 'owner');
+  ('bbbbbbbb-0000-4000-8000-000000000006', 88802, 'owner'),
+  ('bbbbbbbb-0000-4000-8000-000000000007', 88801, 'admin'),
+  ('bbbbbbbb-0000-4000-8000-000000000008', 88802, 'fse');
 
 INSERT INTO public.engineer_invitations (id, organization_id, email, role, accepted) VALUES
   (9201, 88801, 'hire@qa-shop.test', 'fse', false);
@@ -141,12 +145,16 @@ INSERT INTO proof (label, ok) VALUES
     pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000002') = 1),
   ('membership company_admin can read',
     pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000003') = 1),
-  ('platform admin can read',
+  ('platform admin in that org can read',
     pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000004') = 1),
   ('fse member cannot read',
     pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000005') = 0),
   ('other org owner cannot read',
-    pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000006') = 0);
+    pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000006') = 0),
+  ('membership admin can read',
+    pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000007') = 1),
+  ('platform admin of another org cannot read',
+    pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000008') = 0);
 
 DO $$
 DECLARE
@@ -161,8 +169,9 @@ BEGIN
     AND pol.polname = 'engineer_invitations_select';
   INSERT INTO proof (label, ok) VALUES
     ('policy uses membership role', qual ILIKE '%organization_memberships%' AND qual ILIKE '%company_admin%'),
+    ('policy includes membership admin', qual ILIKE '%organization_memberships%' AND qual ILIKE '%''admin''%'),
     ('policy uses platform admin check', qual ILIKE '%user_profiles%' AND qual ILIKE '%admin%'),
-    ('policy does not use profile org match', qual NOT ILIKE '%p.organization_id%');
+    ('policy scopes platform admin to profile org', qual ILIKE '%organization_id%');
 END $$;
 
 \ir ../migrations/20270102_001020_invite_select_membership_rollback.sql
@@ -181,7 +190,11 @@ INSERT INTO proof (label, ok) VALUES
   ('reapply keeps membership owner read',
     pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000002') = 1),
   ('reapply keeps platform admin read',
-    pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000004') = 1);
+    pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000004') = 1),
+  ('reapply keeps membership admin read',
+    pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000007') = 1),
+  ('reapply keeps other-org platform admin hidden',
+    pg_temp.seen('bbbbbbbb-0000-4000-8000-000000000008') = 0);
 
 SELECT n, ok, label FROM proof ORDER BY n;
 

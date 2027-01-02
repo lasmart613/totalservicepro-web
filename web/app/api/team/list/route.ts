@@ -14,7 +14,8 @@ import { isTeamInviteManager, rosterForCaller } from '@/lib/team-list-access';
  *
  * The caller needs a membership in that org. Member emails and invites (with
  * their emails) go only to invite managers (engineer_invitations RLS:
- * membership company_admin / owner / service_manager, or platform admin).
+ * membership admin / company_admin / owner / service_manager, or platform
+ * admin in that org).
  * Others get names and roles.
  */
 type TeamListDeps = {
