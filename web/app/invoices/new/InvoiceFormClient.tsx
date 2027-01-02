@@ -889,6 +889,7 @@ export default function InvoiceFormClient() {
       }
       payloadSignatureRef.current = signature;
       formTouchedRef.current = false;
+      const previousReceived = loadedReceivedRef.current;
       loadedReceivedRef.current = received;
       savedCustomerRef.current = { ...customerRef.current };
 
@@ -909,6 +910,28 @@ export default function InvoiceFormClient() {
       if (result.id || existingId) {
         const eqRes = await customerEquipment.saveToOrgIfChecked(name);
         if (eqRes.message) (eqRes.ok ? toast.success : toast.warning)(eqRes.message);
+      }
+
+      const savedInvoiceId = result.id || existingId;
+      const recordedPaid =
+        nextStatus === 'paid' ? Math.round(Number(total) * 100) / 100 : Math.round(received * 100) / 100;
+      if (savedInvoiceId && recordedPaid > previousReceived + 0.004) {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const access = sessionData.session?.access_token;
+          if (access) {
+            await fetch('/api/billing/invoices/settle-checkout', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${access}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ invoice_id: savedInvoiceId }),
+            });
+          }
+        } catch (e) {
+          console.warn('could not close checkout after offline payment', e);
+        }
       }
 
       if (sourceEstimateId) {

@@ -12,6 +12,8 @@ import { runInvoicePayStatus, type InvoicePayStatusDeps } from '../../app/api/bi
 
 const row = {
   status: 'sent',
+  total: 120,
+  amount_paid: 0,
   invoice_data: {
     payment_url: 'https://checkout.stripe.com/c/pay/cs_test_new',
     stripe_checkout_session_id: 'cs_test_new',
@@ -63,7 +65,12 @@ function request(query: string) {
 }
 
 function deps(
-  invoice: { status?: string | null; invoice_data?: unknown } | null,
+  invoice: {
+    status?: string | null;
+    invoice_data?: unknown;
+    amount_paid?: number | string | null;
+    total?: number | string | null;
+  } | null,
   error: { message?: string } | null = null
 ): InvoicePayStatusDeps {
   return {
@@ -79,6 +86,8 @@ test('a matching session returns only an allowed Checkout URL', async () => {
     request('?id=9&session=' + SESSION),
     deps({
       status: 'sent',
+      total: 80,
+      amount_paid: 0,
       invoice_data: {
         payment_url: '  https://checkout.stripe.com/c/pay/cs_live_1  ',
         stripe_checkout_session_id: SESSION,
@@ -92,7 +101,7 @@ test('a matching session returns only an allowed Checkout URL', async () => {
 test('a bad payment_url is the same unavailable response as a missing link', async () => {
   const missing = await runInvoicePayStatus(
     request('?id=9&session=' + SESSION),
-    deps({ status: 'sent', invoice_data: { stripe_checkout_session_id: SESSION } })
+    deps({ status: 'sent', total: 80, amount_paid: 0, invoice_data: { stripe_checkout_session_id: SESSION } })
   );
   const missingBody = await missing.json();
   const refused = [
@@ -108,6 +117,8 @@ test('a bad payment_url is the same unavailable response as a missing link', asy
       request('?id=9&session=' + SESSION),
       deps({
         status: 'sent',
+        total: 80,
+        amount_paid: 0,
         invoice_data: { stripe_checkout_session_id: SESSION, payment_url },
       })
     );
@@ -123,6 +134,8 @@ test('an unresolved review hides a previously stored pay link', async () => {
     loadInvoice: async () => ({
       data: {
         status: 'sent',
+        total: 80,
+        amount_paid: 0,
         invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
       },
       error: null,
@@ -142,6 +155,8 @@ test('a pay link stays hidden while Checkout cleanup is still pending', async ()
     loadInvoice: async () => ({
       data: {
         status: 'sent',
+        total: 80,
+        amount_paid: 0,
         invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
       },
       error: null,
@@ -160,6 +175,8 @@ test('a pay link stays hidden when the review ledger cannot be checked', async (
     loadInvoice: async () => ({
       data: {
         status: 'sent',
+        total: 80,
+        amount_paid: 0,
         invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
       },
       error: null,
@@ -179,7 +196,7 @@ test('string invoice_data still pays only an allowed Checkout URL', async () => 
   assert.equal(parseInvoiceData(stored).payment_url, CHECKOUT);
   const ok = await runInvoicePayStatus(
     request('?id=9&session=' + SESSION),
-    deps({ status: 'sent', invoice_data: stored })
+    deps({ status: 'sent', total: 80, amount_paid: 0, invoice_data: stored })
   );
   assert.equal(ok.status, 200);
   assert.deepEqual(await ok.json(), { voided: false, payable: true, paymentUrl: CHECKOUT });
@@ -190,11 +207,141 @@ test('string invoice_data still pays only an allowed Checkout URL', async () => 
   });
   const blocked = await runInvoicePayStatus(
     request('?id=9&session=' + SESSION),
-    deps({ status: 'sent', invoice_data: planted })
+    deps({ status: 'sent', total: 80, amount_paid: 0, invoice_data: planted })
   );
   assert.equal(blocked.status, 200);
   const body = await blocked.json();
   assert.equal(body.payable, false);
   assert.equal(body.paymentUrl, undefined);
   assert.equal(JSON.stringify(body).includes('evil.example'), false);
+});
+
+test('a fully offline-paid invoice is not payable even with a stale payment_url', async () => {
+  const paid = invoicePayStatusDecision(
+    {
+      status: 'paid',
+      total: 80,
+      amount_paid: 80,
+      invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+    },
+    SESSION
+  );
+  assert.equal(paid.httpStatus, 200);
+  assert.equal(paid.body.payable, false);
+  assert.equal('paymentUrl' in paid.body, false);
+
+  const res = await runInvoicePayStatus(
+    request('?id=9&session=' + SESSION),
+    deps({
+      status: 'paid',
+      total: 80,
+      amount_paid: 80,
+      invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+    })
+  );
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.payable, false);
+  assert.equal(body.paymentUrl, undefined);
+  assert.equal(JSON.stringify(body).includes('checkout.stripe.com'), false);
+});
+
+test('a partial offline payment stays payable for the remainder', async () => {
+  const staleFull = invoicePayStatusDecision(
+    {
+      status: 'partially_paid',
+      total: 80,
+      amount_paid: 30,
+      invoice_data: {
+        stripe_checkout_session_id: SESSION,
+        payment_url: CHECKOUT,
+        payment_amount: 80,
+      },
+    },
+    SESSION
+  );
+  assert.equal(staleFull.httpStatus, 200);
+  assert.equal(staleFull.body.payable, false);
+  assert.equal('paymentUrl' in staleFull.body, false);
+
+  const remainderUrl = 'https://checkout.stripe.com/c/pay/cs_live_remain';
+  const remainder = invoicePayStatusDecision(
+    {
+      status: 'partially_paid',
+      total: 80,
+      amount_paid: 30,
+      invoice_data: {
+        stripe_checkout_session_id: 'cs_live_remain',
+        payment_url: remainderUrl,
+        payment_amount: 50,
+      },
+    },
+    'cs_live_remain'
+  );
+  assert.equal(remainder.httpStatus, 200);
+  assert.equal(remainder.body.payable, true);
+  assert.equal(remainder.body.paymentUrl, remainderUrl);
+
+  const res = await runInvoicePayStatus(
+    request('?id=9&session=' + SESSION),
+    deps({
+      status: 'partially_paid',
+      total: 80,
+      amount_paid: 30,
+      invoice_data: {
+        stripe_checkout_session_id: SESSION,
+        payment_url: CHECKOUT,
+        payment_amount: 80,
+      },
+    })
+  );
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.payable, false);
+  assert.equal(body.paymentUrl, undefined);
+});
+
+test('a legacy link with no payment_amount is not returned after a partial payment', () => {
+  const legacy = invoicePayStatusDecision(
+    {
+      status: 'partially_paid',
+      total: 80,
+      amount_paid: 30,
+      invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+    },
+    SESSION
+  );
+  assert.equal(legacy.httpStatus, 200);
+  assert.equal(legacy.body.payable, false);
+  assert.equal('paymentUrl' in legacy.body, false);
+});
+
+test('a legacy paid invoice is not payable from status or a stored deposit', () => {
+  const byStatus = invoicePayStatusDecision(
+    {
+      status: 'paid',
+      total: 80,
+      amount_paid: 0,
+      invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+    },
+    SESSION
+  );
+  assert.equal(byStatus.body.payable, false);
+  assert.equal('paymentUrl' in byStatus.body, false);
+
+  const byDeposit = invoicePayStatusDecision(
+    {
+      status: 'sent',
+      total: 80,
+      amount_paid: 0,
+      invoice_data: {
+        stripe_checkout_session_id: SESSION,
+        payment_url: CHECKOUT,
+        deposit: 80,
+      },
+    },
+    SESSION
+  );
+  assert.equal(byDeposit.body.payable, false);
+  assert.equal('paymentUrl' in byDeposit.body, false);
 });

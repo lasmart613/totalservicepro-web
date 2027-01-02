@@ -143,6 +143,17 @@ test('webhook-style payment patch keeps deferred fields and stays partially_paid
   assert.equal(after.stripeAmount, 0);
 });
 
+test('an offline deposit amount is not treated as a parts deposit on resend', () => {
+  const split = resolveInvoiceCollectable({
+    total: 1000,
+    amountPaid: 400,
+    invoice_data: { deposit: 400, depositMethod: 'Check', last_payment_method: 'Check' },
+  });
+  assert.equal(split.hasDeferredSplit, false);
+  assert.equal(split.remainingOwed, 600);
+  assert.equal(split.stripeAmount, 600);
+});
+
 test('charge-full convert option disables the split', () => {
   const split = splitFromEstimate({
     total: 1555,
