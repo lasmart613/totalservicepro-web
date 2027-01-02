@@ -66,6 +66,9 @@ function client(opts: {
             in() {
               return chain;
             },
+            or() {
+              return chain;
+            },
             select: async () => ({ data: [{ id: 5 }], error: null }),
           };
           return chain;

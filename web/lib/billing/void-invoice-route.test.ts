@@ -31,9 +31,25 @@ function request() {
 
 function matches(row: Row, filters: Array<{ op: string; col: string; val: unknown }>) {
   return filters.every((filter) => {
-    if (filter.op === 'eq') return String(row[filter.col]) === String(filter.val);
+    if (filter.op === 'eq') {
+      if (filter.col === 'amount_paid') {
+        return row.amount_paid != null && Number(row.amount_paid) === Number(filter.val);
+      }
+      return String(row[filter.col]) === String(filter.val);
+    }
     if (filter.op === 'in') {
       return Array.isArray(filter.val) && filter.val.map(String).includes(String(row[filter.col]));
+    }
+    if (filter.op === 'or') {
+      const clauses = String(filter.val || '')
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean);
+      return clauses.some((clause) => {
+        if (clause === 'amount_paid.is.null') return row.amount_paid == null;
+        if (clause === 'amount_paid.eq.0') return row.amount_paid != null && Number(row.amount_paid) === 0;
+        return false;
+      });
     }
     return false;
   });
@@ -62,6 +78,10 @@ function client(opts: {
         },
         in(col: string, val: unknown) {
           filters.push({ op: 'in', col, val });
+          return api;
+        },
+        or(val: string) {
+          filters.push({ op: 'or', col: '', val });
           return api;
         },
         maybeSingle: async () => {
@@ -181,6 +201,28 @@ test('an invoice found paid on the re-read after expire is aborted', async () =>
   assert.equal(updates.length, 0);
 });
 
+test('a legacy draft or sent invoice with null amount_paid voids successfully', async () => {
+  for (const status of ['draft', 'sent'] as const) {
+    const invoice: Row = {
+      id: 5,
+      organization_id: 7,
+      status,
+      amount_paid: null,
+      invoice_data: {},
+    };
+    const updates: Row[] = [];
+    const response = await runVoidInvoice(request(), {
+      userClient: client({ invoice, updates }) as never,
+      adminClient: null,
+    });
+    const body = (await response.json()) as { ok?: boolean; status?: string };
+    assert.equal(response.status, 200, `${status}: ${JSON.stringify(body)}`);
+    assert.equal(body.ok, true);
+    assert.equal(invoice.status, 'void');
+    assert.equal(updates.length, 1);
+  }
+});
+
 test('already-void invoices are refused', async () => {
   const invoice: Row = { ...unpaidSent, status: 'void', invoice_data: {} };
   const updates: Row[] = [];
@@ -189,7 +231,7 @@ test('already-void invoices are refused', async () => {
     adminClient: null,
   });
   const body = (await response.json()) as { error?: string };
-  assert.equal(response.status, 403);
+  assert.equal(response.status, 409);
   assert.equal(body.error, 'Only a draft or sent invoice with no payment can be voided.');
   assert.equal(invoice.status, 'void');
   assert.equal(updates.length, 0);

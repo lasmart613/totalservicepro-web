@@ -11,6 +11,7 @@ import {
   buildVoidInvoicePatch,
   canVoidInvoice,
   checkoutSessionIds,
+  isVoidInvoiceStatus,
 } from '@/lib/billing/void-invoice';
 import { getOrgRole, ORG_ROLE_LOOKUP_ERROR, voidInvoiceRole } from '@/lib/org-role';
 import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
@@ -21,6 +22,8 @@ export const dynamic = 'force-dynamic';
 const INVOICE_NOT_FOUND = 'Invoice not found.';
 const VOID_CONFLICT = 'This invoice can no longer be voided.';
 const VOIDABLE_STATUSES = ['draft', 'sent'] as const;
+/** Legacy rows may store unpaid as NULL. Treat that the same as 0. */
+const UNPAID_AMOUNT_FILTER = 'amount_paid.is.null,amount_paid.eq.0';
 
 type VoidInvoiceDeps = {
   userClient?: SupabaseClient;
@@ -28,16 +31,26 @@ type VoidInvoiceDeps = {
   expireCheckoutSession?: (sessionId: string) => Promise<CheckoutExpireResult>;
 };
 
+function unpaidAmountPaid(value: unknown): number | string | null {
+  return value == null ? 0 : (value as number | string);
+}
+
 function invoiceVoidDecision(
   inv: Record<string, unknown>,
   role: ReturnType<typeof voidInvoiceRole>
 ) {
   return canVoidInvoice({
     status: inv.status == null ? null : String(inv.status),
-    amount_paid: inv.amount_paid as number | string | null,
+    amount_paid: unpaidAmountPaid(inv.amount_paid),
     invoice_data: inv.invoice_data,
     role,
   });
+}
+
+function voidRefusalStatus(inv: Record<string, unknown>, reason: string): 403 | 409 {
+  if (reason === 'Only an organization admin can void an invoice.') return 403;
+  if (isVoidInvoiceStatus(inv.status)) return 409;
+  return 403;
 }
 
 /**
@@ -127,7 +140,12 @@ export async function runVoidInvoice(req: NextRequest, deps: VoidInvoiceDeps = {
     const inv = loaded.row;
 
     const decision = invoiceVoidDecision(inv, callerRole);
-    if (!decision.ok) return NextResponse.json({ error: decision.reason }, { status: 403 });
+    if (!decision.ok) {
+      return NextResponse.json(
+        { error: decision.reason },
+        { status: voidRefusalStatus(inv, decision.reason) }
+      );
+    }
 
     const expireSession = deps.expireCheckoutSession ?? expireCheckoutSession;
     const sessions = checkoutSessionIds(inv.invoice_data);
@@ -184,7 +202,7 @@ export async function runVoidInvoice(req: NextRequest, deps: VoidInvoiceDeps = {
         .update(payload)
         .eq('id', invoiceId)
         .in('status', [...VOIDABLE_STATUSES])
-        .eq('amount_paid', 0)
+        .or(UNPAID_AMOUNT_FILTER)
         .select('id');
       if (!error) {
         lastError = null;
