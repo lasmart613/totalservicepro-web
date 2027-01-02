@@ -37,11 +37,13 @@ function fixture() {
       { id: 'mgr', first_name: 'Ma', last_name: 'Nager', email: 'mgr@shop.test', role: 'service_manager', organization_id: 10 },
       { id: 'tech', first_name: 'Te', last_name: 'Ch', email: 'tech@shop.test', role: 'fse', organization_id: 10, job_title: 'FSE' },
       { id: 'gone', first_name: 'Go', last_name: 'Ne', email: 'gone@shop.test', role: 'fse', organization_id: 10 },
+      { id: 'moon', first_name: 'Mo', last_name: 'On', email: 'moon@shop.test', role: 'fse', organization_id: 99 },
     ],
     organization_memberships: [
       { user_id: 'boss', organization_id: 10, role: 'company_admin', is_home: true },
       { user_id: 'mgr', organization_id: 10, role: 'service_manager', is_home: true },
       { user_id: 'tech', organization_id: 10, role: 'fse', is_home: true },
+      { user_id: 'moon', organization_id: 10, role: 'fse', is_home: false },
       // 'gone' was removed: profile still points at 10, no membership row.
     ],
     organizations: [{ id: 10, created_by: 'boss' }],
@@ -92,6 +94,19 @@ test('admin and service_manager get member emails and invites', async () => {
   }
 });
 
+test('roster is current memberships: former profile-only users are omitted', async () => {
+  const { status, body } = await list('boss');
+  assert.equal(status, 200);
+  const ids = body.members.map((m: any) => m.id).sort();
+  assert.deepEqual(ids, ['boss', 'mgr', 'moon', 'tech']);
+  assert.equal(body.members.find((m: any) => m.id === 'gone'), undefined);
+  assert.equal(body.members.find((m: any) => m.id === 'boss').is_founder, true);
+  assert.equal(body.members.find((m: any) => m.id === 'tech').email, 'tech@shop.test');
+  assert.equal(body.members.find((m: any) => m.id === 'moon').email, 'moon@shop.test');
+  assert.doesNotMatch(JSON.stringify(body), /gone@shop\.test/);
+  assert.deepEqual(body.pendingInvites.map((i: any) => i.email), ['new.hire@example.com']);
+});
+
 test('a tech gets names and roles only: no member emails, no invites', async () => {
   const { status, body, reads } = await list('tech');
   assert.equal(status, 200);
@@ -102,6 +117,8 @@ test('a tech gets names and roles only: no member emails, no invites', async () 
   assert.ok(!reads.includes('engineer_invitations'), 'invites are not even read for a tech');
   const others = body.members.filter((m: any) => m.id !== 'tech');
   assert.ok(others.length >= 2);
+  assert.equal(body.members.find((m: any) => m.id === 'gone'), undefined);
+  assert.doesNotMatch(JSON.stringify(body), /gone@shop\.test/);
   for (const m of others) {
     assert.equal(m.email, undefined);
     assert.equal(m.auth_email, undefined);

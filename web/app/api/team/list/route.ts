@@ -9,12 +9,13 @@ import { isTeamInviteManager, rosterForCaller } from '@/lib/team-list-access';
 
 /**
  * GET /api/team/list
- * Returns all user_profiles for the caller's organization (service role).
- * Client RLS often only allows reading your own profile row — this is the reliable roster.
+ * Returns the caller's organization roster from organization_memberships
+ * (service role). Client RLS often only allows reading your own profile row.
  *
- * The caller needs a membership in that org. Member emails and invites (with
- * their emails) go only to invite managers (engineer_invitations RLS:
- * company_admin / owner / service_manager). Others get names and roles.
+ * The caller needs a membership in that org. Profile or auth rows are loaded
+ * only for those members. Member emails and invites (with their emails) go
+ * only to invite managers (engineer_invitations RLS: company_admin / owner /
+ * service_manager). Others get names and roles.
  */
 type TeamListDeps = {
   hasServiceRole?: () => boolean;
@@ -97,46 +98,26 @@ export async function runTeamList(req: NextRequest, deps: TeamListDeps = {}) {
 
     const memberIds = await listMemberUserIdsForOrg(admin, orgId);
 
-    let { data: members, error } = await admin
-      .from('user_profiles')
-      .select(teamSelectFull)
-      .eq('organization_id', orgId)
-      .order('first_name', { ascending: true, nullsFirst: false });
-
-    // Older DBs may not have additional_roles yet
-    if (error && /additional_roles|column/i.test(error.message || '')) {
-      ({ data: members, error } = await admin
-        .from('user_profiles')
-        .select(teamSelectSafe)
-        .eq('organization_id', orgId)
-        .order('first_name', { ascending: true, nullsFirst: false }));
-    }
-
+    let members: any[] = [];
+    let error: { message?: string } | null = null;
     if (memberIds.length) {
-      let extras: any[] | null = null;
-      let extraErr = error;
-      ({ data: extras, error: extraErr } = await admin
+      let loaded = await admin
         .from('user_profiles')
-        .select(error ? teamSelectSafe : teamSelectFull)
+        .select(teamSelectFull)
         .in('id', memberIds)
-        .order('first_name', { ascending: true, nullsFirst: false }));
-      if (extraErr && /additional_roles|column/i.test(extraErr.message || '')) {
-        ({ data: extras } = await admin
+        .order('first_name', { ascending: true, nullsFirst: false });
+      members = loaded.data || [];
+      error = loaded.error;
+
+      // Older DBs may not have additional_roles yet
+      if (error && /additional_roles|column/i.test(error.message || '')) {
+        loaded = await admin
           .from('user_profiles')
           .select(teamSelectSafe)
           .in('id', memberIds)
-          .order('first_name', { ascending: true, nullsFirst: false }));
-        extraErr = null as any;
-      }
-      if (!extraErr && extras) {
-        const seen = new Set((members || []).map((m: any) => m.id));
-        members = [...(members || [])];
-        for (const row of extras) {
-          if (!seen.has(row.id)) {
-            seen.add(row.id);
-            members.push(row);
-          }
-        }
+          .order('first_name', { ascending: true, nullsFirst: false });
+        members = loaded.data || [];
+        error = loaded.error;
       }
     }
 
