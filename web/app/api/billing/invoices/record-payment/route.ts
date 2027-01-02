@@ -7,26 +7,35 @@ import {
   documentOwnedByOrganization,
   loadOwnedDocument,
 } from '@/lib/billing/owned-doc-mail';
-import { recordOfflineInvoicePayment } from '@/lib/billing/record-offline-invoice-payment';
+import {
+  parseOfflinePaymentAmount,
+  recordOfflineInvoicePayment,
+} from '@/lib/billing/record-offline-invoice-payment';
+import {
+  invoicePaymentReviewMessage,
+  invoicePaymentReviewState,
+} from '@/lib/billing/invoice-payment-review';
+import { canVoidInvoiceRole, type CheckoutExpireClass } from '@/lib/billing/void-invoice';
 import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
-import { ORG_ROLE_LOOKUP_ERROR } from '@/lib/org-role';
-import type { CheckoutExpireClass } from '@/lib/billing/void-invoice';
+import { getOrgRole, ORG_ROLE_LOOKUP_ERROR, voidInvoiceRole } from '@/lib/org-role';
 
 export const dynamic = 'force-dynamic';
 
 const INVOICE_NOT_FOUND = 'Invoice not found.';
+const RECORD_FORBIDDEN = 'Only an organization admin can record an invoice payment.';
 
 export type RecordPaymentDeps = {
   userClient?: SupabaseClient;
   adminClient?: SupabaseClient | null;
   expireCheckout?: (sessionId: string) => Promise<CheckoutExpireClass>;
+  checkReview?: (invoiceId: string) => Promise<'clear' | 'needs_review' | 'unchecked'>;
 };
 
 /**
  * POST /api/billing/invoices/record-payment
  * Body: { invoice_id, amount, method }
- * Records a cash, check, or other offline payment. A full payment expires
- * any open Checkout session and clears payment_url.
+ * Records a cash, check, or other offline payment. Any payment that reduces
+ * the remaining balance expires the open Checkout session and clears payment_url.
  */
 export async function POST(req: NextRequest) {
   return runRecordOfflinePayment(req);
@@ -77,6 +86,14 @@ export async function runRecordOfflinePayment(req: NextRequest, deps: RecordPaym
       return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
     }
 
+    const orgRole = await getOrgRole(supabase, user.id, callerOrgId);
+    if (!orgRole.ok) {
+      return NextResponse.json({ error: orgRole.error }, { status: orgRole.status });
+    }
+    if (!canVoidInvoiceRole(voidInvoiceRole(orgRole))) {
+      return NextResponse.json({ error: RECORD_FORBIDDEN }, { status: 403 });
+    }
+
     const body = (await req.json().catch(() => ({}))) as {
       invoice_id?: unknown;
       amount?: unknown;
@@ -86,9 +103,15 @@ export async function runRecordOfflinePayment(req: NextRequest, deps: RecordPaym
     if (invoiceId == null || String(invoiceId).trim() === '') {
       return NextResponse.json({ error: 'Invoice id is required.' }, { status: 400 });
     }
+    if (parseOfflinePaymentAmount(body.amount) == null) {
+      return NextResponse.json({ error: 'Enter an amount received.' }, { status: 400 });
+    }
 
     const admin =
       deps.adminClient !== undefined ? deps.adminClient : hasServiceRole() ? getSupabaseAdmin() : null;
+    if (!admin) {
+      return NextResponse.json({ error: 'Payment recording is unavailable.' }, { status: 503 });
+    }
 
     const loaded = await loadOwnedDocument({
       userClient: supabase,
@@ -104,25 +127,29 @@ export async function runRecordOfflinePayment(req: NextRequest, deps: RecordPaym
       return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
     }
 
-    const writer = admin ?? supabase;
+    const review = deps.checkReview
+      ? await deps.checkReview(String(invoiceId))
+      : await invoicePaymentReviewState(admin, invoiceId as string | number);
+    const reviewMessage = invoicePaymentReviewMessage(review);
+    if (reviewMessage) return NextResponse.json({ error: reviewMessage }, { status: 409 });
+
     const expire =
       deps.expireCheckout ??
       (async (sessionId: string) => (await expireCheckoutSession(sessionId)).classification);
     const result = await recordOfflineInvoicePayment({
       invoice: loaded.row as never,
-      addAmount: Number(body.amount) || 0,
+      addAmount: body.amount,
       method: String(body.method || ''),
-      writer: writer as never,
+      writer: admin as never,
       expireCheckout: expire,
     });
-    if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 });
+    if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
     return NextResponse.json({
       ok: true,
       status: result.status,
       amount_paid: result.amount_paid,
     });
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : 'Could not record payment';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: 'Could not record payment.' }, { status: 500 });
   }
 }

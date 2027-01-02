@@ -7,27 +7,33 @@ import {
   documentOwnedByOrganization,
   loadOwnedDocument,
 } from '@/lib/billing/owned-doc-mail';
-import { closeSettledInvoiceCheckout } from '@/lib/billing/record-offline-invoice-payment';
-import { invoiceSettledByAmounts } from '@/lib/billing/invoice-pay-status';
+import { closeInvoiceCheckoutAfterOfflinePayment } from '@/lib/billing/record-offline-invoice-payment';
+import {
+  invoicePaymentReviewMessage,
+  invoicePaymentReviewState,
+} from '@/lib/billing/invoice-payment-review';
+import { canVoidInvoiceRole, type CheckoutExpireClass } from '@/lib/billing/void-invoice';
 import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
-import { ORG_ROLE_LOOKUP_ERROR } from '@/lib/org-role';
-import type { CheckoutExpireClass } from '@/lib/billing/void-invoice';
+import { getOrgRole, ORG_ROLE_LOOKUP_ERROR, voidInvoiceRole } from '@/lib/org-role';
 
 export const dynamic = 'force-dynamic';
 
 const INVOICE_NOT_FOUND = 'Invoice not found.';
+const SETTLE_FORBIDDEN = 'Only an organization admin can close an invoice payment link.';
 
 export type SettleCheckoutDeps = {
   userClient?: SupabaseClient;
   adminClient?: SupabaseClient | null;
   expireCheckout?: (sessionId: string) => Promise<CheckoutExpireClass>;
+  checkReview?: (invoiceId: string) => Promise<'clear' | 'needs_review' | 'unchecked'>;
 };
 
 /**
  * POST /api/billing/invoices/settle-checkout
  * Body: { invoice_id }
- * After an offline payment already stored on the invoice, expire any open
- * Checkout session and clear payment_url when the remaining balance is gone.
+ * After an offline payment already stored on the invoice, expire an open
+ * Checkout session whose amount is above the remaining balance and clear
+ * payment_url.
  */
 export async function POST(req: NextRequest) {
   return runSettleInvoiceCheckout(req);
@@ -78,6 +84,14 @@ export async function runSettleInvoiceCheckout(req: NextRequest, deps: SettleChe
       return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
     }
 
+    const orgRole = await getOrgRole(supabase, user.id, callerOrgId);
+    if (!orgRole.ok) {
+      return NextResponse.json({ error: orgRole.error }, { status: orgRole.status });
+    }
+    if (!canVoidInvoiceRole(voidInvoiceRole(orgRole))) {
+      return NextResponse.json({ error: SETTLE_FORBIDDEN }, { status: 403 });
+    }
+
     const body = (await req.json().catch(() => ({}))) as { invoice_id?: unknown };
     const invoiceId = body.invoice_id;
     if (invoiceId == null || String(invoiceId).trim() === '') {
@@ -86,6 +100,9 @@ export async function runSettleInvoiceCheckout(req: NextRequest, deps: SettleChe
 
     const admin =
       deps.adminClient !== undefined ? deps.adminClient : hasServiceRole() ? getSupabaseAdmin() : null;
+    if (!admin) {
+      return NextResponse.json({ error: 'Payment recording is unavailable.' }, { status: 503 });
+    }
 
     const loaded = await loadOwnedDocument({
       userClient: supabase,
@@ -101,22 +118,23 @@ export async function runSettleInvoiceCheckout(req: NextRequest, deps: SettleChe
       return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
     }
 
-    if (!invoiceSettledByAmounts(loaded.row as { amount_paid?: unknown; total?: unknown })) {
-      return NextResponse.json({ ok: true, settled: false });
-    }
+    const review = deps.checkReview
+      ? await deps.checkReview(String(invoiceId))
+      : await invoicePaymentReviewState(admin, invoiceId as string | number);
+    const reviewMessage = invoicePaymentReviewMessage(review);
+    if (reviewMessage) return NextResponse.json({ error: reviewMessage }, { status: 409 });
 
-    const writer = admin ?? supabase;
     const expire =
       deps.expireCheckout ??
       (async (sessionId: string) => (await expireCheckoutSession(sessionId)).classification);
-    const closed = await closeSettledInvoiceCheckout({
+    const closed = await closeInvoiceCheckoutAfterOfflinePayment({
       invoice: loaded.row as never,
-      writer: writer as never,
+      writer: admin as never,
       expireCheckout: expire,
     });
-    return NextResponse.json({ ok: true, settled: true, checkoutClosed: closed.closed });
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : 'Could not close the payment link.';
-    return NextResponse.json({ error: message }, { status: 500 });
+    if (!closed.ok) return NextResponse.json({ error: closed.error }, { status: closed.status });
+    return NextResponse.json({ ok: true, settled: closed.closed, checkoutClosed: closed.closed });
+  } catch {
+    return NextResponse.json({ error: 'Could not close the payment link.' }, { status: 500 });
   }
 }

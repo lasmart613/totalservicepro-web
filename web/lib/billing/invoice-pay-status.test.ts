@@ -247,18 +247,40 @@ test('a fully offline-paid invoice is not payable even with a stale payment_url'
 });
 
 test('a partial offline payment stays payable for the remainder', async () => {
-  const partial = invoicePayStatusDecision(
+  const staleFull = invoicePayStatusDecision(
     {
       status: 'partially_paid',
       total: 80,
       amount_paid: 30,
-      invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+      invoice_data: {
+        stripe_checkout_session_id: SESSION,
+        payment_url: CHECKOUT,
+        payment_amount: 80,
+      },
     },
     SESSION
   );
-  assert.equal(partial.httpStatus, 200);
-  assert.equal(partial.body.payable, true);
-  assert.equal(partial.body.paymentUrl, CHECKOUT);
+  assert.equal(staleFull.httpStatus, 200);
+  assert.equal(staleFull.body.payable, false);
+  assert.equal('paymentUrl' in staleFull.body, false);
+
+  const remainderUrl = 'https://checkout.stripe.com/c/pay/cs_live_remain';
+  const remainder = invoicePayStatusDecision(
+    {
+      status: 'partially_paid',
+      total: 80,
+      amount_paid: 30,
+      invoice_data: {
+        stripe_checkout_session_id: 'cs_live_remain',
+        payment_url: remainderUrl,
+        payment_amount: 50,
+      },
+    },
+    'cs_live_remain'
+  );
+  assert.equal(remainder.httpStatus, 200);
+  assert.equal(remainder.body.payable, true);
+  assert.equal(remainder.body.paymentUrl, remainderUrl);
 
   const res = await runInvoicePayStatus(
     request('?id=9&session=' + SESSION),
@@ -266,9 +288,45 @@ test('a partial offline payment stays payable for the remainder', async () => {
       status: 'partially_paid',
       total: 80,
       amount_paid: 30,
-      invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+      invoice_data: {
+        stripe_checkout_session_id: SESSION,
+        payment_url: CHECKOUT,
+        payment_amount: 80,
+      },
     })
   );
+  const body = await res.json();
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { voided: false, payable: true, paymentUrl: CHECKOUT });
+  assert.equal(body.payable, false);
+  assert.equal(body.paymentUrl, undefined);
+});
+
+test('a legacy paid invoice is not payable from status or a stored deposit', () => {
+  const byStatus = invoicePayStatusDecision(
+    {
+      status: 'paid',
+      total: 80,
+      amount_paid: 0,
+      invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+    },
+    SESSION
+  );
+  assert.equal(byStatus.body.payable, false);
+  assert.equal('paymentUrl' in byStatus.body, false);
+
+  const byDeposit = invoicePayStatusDecision(
+    {
+      status: 'sent',
+      total: 80,
+      amount_paid: 0,
+      invoice_data: {
+        stripe_checkout_session_id: SESSION,
+        payment_url: CHECKOUT,
+        deposit: 80,
+      },
+    },
+    SESSION
+  );
+  assert.equal(byDeposit.body.payable, false);
+  assert.equal('paymentUrl' in byDeposit.body, false);
 });
