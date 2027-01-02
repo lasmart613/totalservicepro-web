@@ -8,6 +8,7 @@ import { getSupabaseClient } from '@/lib/supabase/client';
 import { isOwnerish, isSupplier } from '@/lib/roles';
 import { canAccessFinancialReporting } from '@/lib/financial-reporting-access';
 import { canAccessJobCosting } from '@/lib/job-costing-access';
+import { canAccessTeamDashboard } from '@/lib/team-dashboard-access';
 import { getOrgRole, reportingOrganizationId } from '@/lib/org-role';
 import {
   businessManagementNavVisible,
@@ -107,6 +108,13 @@ export default function TechHub() {
         ]
       : [
           { href: '/service-schedule', icon: '📅', label: 'Service Schedule', desc: 'Tickets, assignments & scheduling' },
+          ...(canAccessTeamDashboard({
+            membershipRole: orgPowerRole,
+            isPlatformAdmin: orgNav.platformAdmin,
+            orgType,
+          }) && orgNav.lookup === 'ready'
+            ? [{ href: '/team/dashboard', icon: '👀', label: 'Team Dashboard', desc: 'Bird’s-eye view of the whole team' }]
+            : []),
           { href: '/service-requests', icon: '🛠️', label: 'Repair Requests', desc: 'Open laser repair jobs from clinics' },
           { href: '/bids', icon: '📝', label: 'My Bids', desc: 'View, edit, or withdraw your submitted bids' },
           { href: '/accepted-bids', icon: '✓', label: 'Accepted Bids', desc: 'Jobs you won + customer contacts' },
@@ -149,6 +157,20 @@ export default function TechHub() {
             icon: '🧮',
             label: 'Job Costing',
             desc: 'Labor, parts, and margin per repair order',
+          },
+        ]
+      : []),
+    ...(canAccessTeamDashboard({
+      membershipRole: orgPowerRole,
+      isPlatformAdmin: orgNav.platformAdmin,
+      orgType,
+    }) && orgNav.lookup === 'ready'
+      ? [
+          {
+            href: '/team/dashboard',
+            icon: '👀',
+            label: 'Team Dashboard',
+            desc: 'Bird’s-eye view of assignments, workload, and open work',
           },
         ]
       : []),
