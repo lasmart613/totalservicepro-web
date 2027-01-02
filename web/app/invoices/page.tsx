@@ -14,7 +14,7 @@ import {
   isValidOrgId,
   parseJsonField,
 } from '@/lib/billing/save-helpers';
-import { buildInvoicePaymentPatch, existingPaidAmount } from '@/lib/billing/apply-invoice-payment';
+import { existingPaidAmount } from '@/lib/billing/apply-invoice-payment';
 import { sealClientInvoicePaymentKeys } from '@/lib/billing/invoice-payment-fields';
 import { canVoidInvoice, isVoidInvoiceStatus } from '@/lib/billing/void-invoice';
 import { getOrgRole, voidInvoiceRole } from '@/lib/org-role';
@@ -306,30 +306,20 @@ export default function InvoicesListPage() {
   async function applyManualPayment(inv: InvoiceRow, addAmount: number, method: string) {
     setPaying(true);
     try {
-      const patch = buildInvoicePaymentPatch({
-        invoice: inv,
-        addAmount,
-        method,
+      const { data: sessionData } = await supabase.auth.getSession();
+      const access = sessionData.session?.access_token;
+      if (!access) throw new Error('Sign in required');
+      const res = await fetch('/api/billing/invoices/record-payment', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${access}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ invoice_id: inv.id, amount: addAmount, method }),
       });
-      patch.invoice_data = sealClientInvoicePaymentKeys(inv.invoice_data, patch.invoice_data);
-      const payload: Record<string, unknown> = { ...patch };
-      let lastErr: { message?: string } | null = null;
-      for (let i = 0; i < 8; i++) {
-        const { error } = await supabase.from('service_invoices').update(payload).eq('id', inv.id);
-        if (!error) {
-          lastErr = null;
-          break;
-        }
-        lastErr = error;
-        const col = error.message?.match(/Could not find the '([^']+)' column/i)?.[1];
-        if (col && col in payload) {
-          delete payload[col];
-          continue;
-        }
-        break;
-      }
-      if (lastErr) throw new Error(lastErr.message);
-      toast.success(patch.status === 'paid' ? 'Invoice marked paid.' : 'Partial payment recorded.');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(json.error || 'Could not record payment');
+      toast.success(json.status === 'paid' ? 'Invoice marked paid.' : 'Partial payment recorded.');
       setPayRow(null);
       await init();
     } catch (e: unknown) {

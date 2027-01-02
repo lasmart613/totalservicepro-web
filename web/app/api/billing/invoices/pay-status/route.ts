@@ -13,6 +13,8 @@ type InvoicePayRow = {
   id?: string | number;
   status?: string | null;
   invoice_data?: unknown;
+  amount_paid?: number | string | null;
+  total?: number | string | null;
 };
 
 export type InvoicePayStatusDeps = {
@@ -73,7 +75,7 @@ export async function runInvoicePayStatus(req: NextRequest, deps: InvoicePayStat
 async function loadInvoicePayRow(id: string) {
   const { data, error } = await getSupabaseAdmin()
     .from('service_invoices')
-    .select('id, status, invoice_data')
+    .select('id, status, invoice_data, amount_paid, total')
     .eq('id', id)
     .maybeSingle();
   return { data, error };

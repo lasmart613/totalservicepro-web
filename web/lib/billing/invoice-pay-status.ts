@@ -3,12 +3,36 @@
  * 404 body. A session this send replaced gets a replacement message and no URL.
  */
 
-import { parseInvoiceData } from './apply-invoice-payment.ts';
+import { money2, parseInvoiceData } from './apply-invoice-payment.ts';
 import { allowedInvoicePaymentUrl, INVOICE_PAYMENT_LINK_UNAVAILABLE } from './invoice-payment-url.ts';
 import { isVoidInvoiceStatus, sessionMatchesInvoice, VOIDED_INVOICE_MESSAGE } from './void-invoice.ts';
 
 export const INVOICE_PAY_STATUS_NOT_FOUND = { error: 'Invoice not found.' };
 export const INVOICE_PAY_LINK_REPLACED = 'This link was replaced. Use the latest email.';
+
+export type InvoicePayStatusRow = {
+  status?: string | null;
+  invoice_data?: unknown;
+  amount_paid?: number | string | null;
+  total?: number | string | null;
+};
+
+/** Remaining balance from the invoice total and amount_paid columns. */
+export function invoiceRemainingBalance(row: {
+  amount_paid?: number | string | null;
+  total?: number | string | null;
+}): number {
+  const total = money2(Number(row.total) || 0);
+  const paid = money2(Number(row.amount_paid) || 0);
+  return money2(total - paid);
+}
+
+export function invoiceSettledByAmounts(row: {
+  amount_paid?: number | string | null;
+  total?: number | string | null;
+}): boolean {
+  return invoiceRemainingBalance(row) <= 0;
+}
 
 export function replacedCheckoutSessionIds(invoiceData: unknown): string[] {
   const data = parseInvoiceData(invoiceData);
@@ -23,7 +47,7 @@ export function replacedCheckoutSessionIds(invoiceData: unknown): string[] {
 }
 
 export function invoicePayStatusDecision(
-  row: { status?: string | null; invoice_data?: unknown } | null,
+  row: InvoicePayStatusRow | null,
   session: string
 ): { httpStatus: number; body: Record<string, unknown> } {
   if (!row) return { httpStatus: 404, body: { ...INVOICE_PAY_STATUS_NOT_FOUND } };
@@ -45,6 +69,9 @@ export function invoicePayStatusDecision(
   }
   if (!asked || !sessionMatchesInvoice(row.invoice_data, asked)) {
     return { httpStatus: 404, body: { ...INVOICE_PAY_STATUS_NOT_FOUND } };
+  }
+  if (invoiceSettledByAmounts(row)) {
+    return { httpStatus: 200, body: { voided: false, payable: false, message: INVOICE_PAYMENT_LINK_UNAVAILABLE } };
   }
   const paymentUrl = allowedInvoicePaymentUrl(dataRecord.payment_url);
   if (!paymentUrl) {
