@@ -2,7 +2,8 @@
  * GET /api/team/list returned every member's login email and all invite
  * emails to any signed-in user whose profile pointed at an org (CEO review,
  * MED). It now requires a membership and gives emails/invites only to invite
- * managers (engineer_invitations RLS: company_admin, owner, service_manager).
+ * managers (engineer_invitations RLS: membership company_admin, owner,
+ * service_manager, or platform admin).
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -36,12 +37,16 @@ function fixture() {
       { id: 'boss', first_name: 'Bo', last_name: 'Ss', email: 'boss@shop.test', role: 'company_admin', organization_id: 10, created_at: 'x' },
       { id: 'mgr', first_name: 'Ma', last_name: 'Nager', email: 'mgr@shop.test', role: 'service_manager', organization_id: 10 },
       { id: 'tech', first_name: 'Te', last_name: 'Ch', email: 'tech@shop.test', role: 'fse', organization_id: 10, job_title: 'FSE' },
+      { id: 'stale', first_name: 'St', last_name: 'Ale', email: 'stale@shop.test', role: 'company_admin', organization_id: 10 },
+      { id: 'plat', first_name: 'Pl', last_name: 'At', email: 'plat@shop.test', role: 'admin', organization_id: 10 },
       { id: 'gone', first_name: 'Go', last_name: 'Ne', email: 'gone@shop.test', role: 'fse', organization_id: 10 },
     ],
     organization_memberships: [
       { user_id: 'boss', organization_id: 10, role: 'company_admin', is_home: true },
       { user_id: 'mgr', organization_id: 10, role: 'service_manager', is_home: true },
       { user_id: 'tech', organization_id: 10, role: 'fse', is_home: true },
+      { user_id: 'stale', organization_id: 10, role: 'fse', is_home: true },
+      { user_id: 'plat', organization_id: 10, role: 'fse', is_home: true },
       // 'gone' was removed: profile still points at 10, no membership row.
     ],
     organizations: [{ id: 10, created_by: 'boss' }],
@@ -116,6 +121,28 @@ test('a tech gets names and roles only: no member emails, no invites', async () 
   assert.equal(body.members.find((m: any) => m.id === 'tech').email, 'tech@shop.test');
 });
 
+test('an elevated profile role with a non-manager membership gets names and roles only', async () => {
+  const { status, body, reads } = await list('stale');
+  assert.equal(status, 200);
+  assert.equal(body.canSeeEmails, false);
+  assert.deepEqual(body.pendingInvites, []);
+  assert.deepEqual(body.invites, []);
+  assert.ok(!reads.includes('engineer_invitations'), 'invites are not read for a non-manager membership');
+  const others = body.members.filter((m: any) => m.id !== 'stale');
+  for (const m of others) {
+    assert.equal(m.email, undefined);
+    assert.doesNotMatch(JSON.stringify(m), EMAIL);
+  }
+});
+
+test('a platform admin member gets member emails and invites', async () => {
+  const { status, body } = await list('plat');
+  assert.equal(status, 200);
+  assert.equal(body.canSeeEmails, true);
+  assert.deepEqual(body.pendingInvites.map((i: any) => i.email), ['new.hire@example.com']);
+  assert.equal(body.invites.length, 2);
+});
+
 test('a profile pointing at the org without a membership gets 403 and nothing else', async () => {
   const { status, body, reads } = await list('gone');
   assert.equal(status, 403);
@@ -134,10 +161,12 @@ test('invite manager rule mirrors the engineer_invitations SELECT policy', () =>
     assert.equal(isTeamInviteManager({ member: true, membershipRole: r }), true, r);
   }
   for (const r of ['fse', 'engineer', 'technician', 'dispatcher', 'scheduler', 'billing_manager', 'crm', '', null]) {
-    assert.equal(isTeamInviteManager({ member: true, membershipRole: r, profileRole: r }), false, String(r));
+    assert.equal(isTeamInviteManager({ member: true, membershipRole: r }), false, String(r));
   }
-  assert.equal(isTeamInviteManager({ member: true, membershipRole: 'fse', profileRole: 'admin' }), true);
-  assert.equal(isTeamInviteManager({ member: false, membershipRole: 'company_admin', profileRole: 'admin' }), false);
+  assert.equal(isTeamInviteManager({ member: true, membershipRole: 'fse', isPlatformAdmin: true }), true);
+  assert.equal(isTeamInviteManager({ member: true, membershipRole: 'fse', isPlatformAdmin: false }), false);
+  assert.equal(isTeamInviteManager({ member: false, membershipRole: 'company_admin' }), false);
+  assert.equal(isTeamInviteManager({ member: false, isPlatformAdmin: true }), true);
 });
 
 test('rosterForCaller keeps only name/role fields for non-managers', () => {
