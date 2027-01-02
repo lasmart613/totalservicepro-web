@@ -102,7 +102,7 @@ async function loadProfiles(
   if (!userIds.length) return [];
   const { data, error } = await client
     .from('user_profiles')
-    .select('id, first_name, last_name, email')
+    .select('id, first_name, last_name')
     .in('id', userIds);
   if (error || !Array.isArray(data)) return [];
   return data as TeamDashboardProfileInput[];

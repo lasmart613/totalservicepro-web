@@ -5,6 +5,7 @@
 
 import { isEstimateAwaitingCustomerAction } from './billing/save-helpers.ts';
 import { invoiceListStatus } from './billing/invoice-list.ts';
+import { roleLabelEnglish } from './labels.ts';
 import { ticketAssigneeId } from './ticket-assignees.ts';
 import { isClosedTicketStatus, ticketDateYmd } from './tickets.ts';
 
@@ -19,7 +20,6 @@ export type TeamDashboardProfileInput = {
   id?: unknown;
   first_name?: string | null;
   last_name?: string | null;
-  email?: string | null;
 };
 
 export type TeamDashboardTicketInput = {
@@ -178,12 +178,12 @@ export function ymdInRange(ymd: string, start: string, end: string): boolean {
   return ymd >= start && ymd <= end;
 }
 
-function memberName(profile: TeamDashboardProfileInput | undefined, userId: string): string {
+function memberName(profile: TeamDashboardProfileInput | undefined, role: string): string {
   const name = [profile?.first_name, profile?.last_name].filter(Boolean).join(' ').trim();
   if (name) return name;
-  const email = text(profile?.email);
-  if (email) return email;
-  return `Member ${userId.slice(0, 8)}`;
+  const label = roleLabelEnglish(role);
+  if (label && label !== 'Member') return label;
+  return 'Team member';
 }
 
 function toJob(
@@ -260,10 +260,11 @@ export function membersFromMemberships(
     const userId = text(row.user_id);
     if (!userId || seen.has(userId)) continue;
     seen.add(userId);
+    const role = text(row.role) || 'fse';
     members.push({
       userId,
-      role: text(row.role) || 'fse',
-      name: memberName(profileById.get(userId), userId),
+      role,
+      name: memberName(profileById.get(userId), role),
     });
   }
   members.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));

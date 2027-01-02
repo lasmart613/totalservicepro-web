@@ -205,7 +205,7 @@ export default function TeamDashboardPage() {
         <div className="max-w-lg mx-auto w-full px-4 py-16 text-center">
           <h1 className="text-2xl font-extrabold mb-2">{t('Access required')}</h1>
           <p className="text-sm text-[var(--text3)] mb-6">
-            {t('Team Dashboard is limited to owners, admins, and dispatchers in this organization.')}{' '}
+            {t('Team Dashboard is limited to owners, admins, managers, and dispatchers in this organization.')}{' '}
             {t(message)}
           </p>
           <div className="flex gap-3 justify-center flex-wrap">

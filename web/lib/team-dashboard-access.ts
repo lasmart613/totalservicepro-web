@@ -11,8 +11,8 @@ import { normalizeRole, type RoleLike } from './roles.ts';
 export const TEAM_DASHBOARD_PATH = '/team/dashboard';
 export const TEAM_DASHBOARD_API = '/api/team/dashboard';
 
-/** Owner, admin, company_admin, dispatcher. Membership admin maps to company_admin. */
-export const TEAM_DASHBOARD_ROLES = ['owner', 'admin', 'company_admin', 'dispatcher'] as const;
+/** Owner, admin, company_admin, service_manager, dispatcher. Membership admin maps to company_admin. */
+export const TEAM_DASHBOARD_ROLES = ['owner', 'admin', 'company_admin', 'service_manager', 'dispatcher'] as const;
 
 export type TeamDashboardAccess =
   | { ok: true; organizationId: string | number }

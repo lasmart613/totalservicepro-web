@@ -30,12 +30,12 @@ test('APP_VERSION stays 0.5.0-beta', () => {
 });
 
 test('allowed membership roles open the team dashboard; other roles do not', () => {
-  for (const role of ['owner', 'admin', 'company_admin', 'dispatcher']) {
+  for (const role of ['owner', 'admin', 'company_admin', 'service_manager', 'dispatcher']) {
     assert.equal(isTeamDashboardRole(role), true, role);
     assert.equal(canAccessTeamDashboard({ membershipRole: role, orgType: 'service_company' }), true, role);
     assert.equal(teamDashboardNavLink({ membershipRole: role, orgType: 'service_company' })?.href, '/team/dashboard');
   }
-  for (const role of ['fse', 'engineer', 'technician', 'service_manager', 'scheduler', 'billing_manager', 'customer']) {
+  for (const role of ['fse', 'engineer', 'technician', 'scheduler', 'billing_manager', 'customer']) {
     assert.equal(isTeamDashboardRole(role), false, role);
     assert.equal(canAccessTeamDashboard({ membershipRole: role, orgType: 'service_company' }), false, role);
     assert.equal(teamDashboardNavLink({ membershipRole: role, orgType: 'service_company' }), null);
@@ -108,7 +108,7 @@ test('access fails closed: 401, 404 for non-members, 403 for other roles', () =>
   assert.equal(clinic.ok, false);
   if (!clinic.ok) assert.equal(clinic.status, 404);
 
-  for (const role of ['fse', 'service_manager', 'billing_manager', 'scheduler']) {
+  for (const role of ['fse', 'billing_manager', 'scheduler', 'engineer', 'technician']) {
     const denied = decideTeamDashboardAccess({
       signedIn: true,
       membershipOk: true,
@@ -133,7 +133,7 @@ test('access fails closed: 401, 404 for non-members, 403 for other roles', () =>
   assert.equal(profileWouldLie.ok, false);
   if (!profileWouldLie.ok) assert.equal(profileWouldLie.status, 403);
 
-  for (const role of ['owner', 'admin', 'company_admin', 'dispatcher']) {
+  for (const role of ['owner', 'admin', 'company_admin', 'service_manager', 'dispatcher']) {
     const allowed = decideTeamDashboardAccess({
       signedIn: true,
       membershipOk: true,
@@ -344,6 +344,24 @@ test('member filter hides other members and the unassigned list', () => {
   assert.equal(view.summary.unassigned, 1);
 });
 
+test('blank names never put an email on the dashboard payload', () => {
+  const leaked = 'hidden.dispatcher@shop.test';
+  const view = assembleTeamDashboard({
+    organizationId: 7,
+    today: '2026-04-02',
+    memberships: [{ user_id: DISP_1, role: 'dispatcher' }],
+    profiles: [{ id: DISP_1, first_name: '', last_name: '  ', email: leaked } as { id: string; first_name: string; last_name: string }],
+    tickets: [],
+  });
+  assert.equal(view.members[0]?.name, 'Dispatcher');
+  const payload = JSON.stringify({
+    ...view,
+    roster: view.members.map((row) => ({ userId: row.userId, name: row.name, role: row.role })),
+  });
+  assert.equal(payload.includes(leaked), false);
+  assert.equal(payload.includes('@'), false);
+});
+
 test('server route uses lookupCurrentOrgMembership and never user_profiles.role for org access', () => {
   const server = read('lib/team-dashboard-server.ts');
   const route = read('app/api/team/dashboard/route.ts');
@@ -357,6 +375,9 @@ test('server route uses lookupCurrentOrgMembership and never user_profiles.role 
   assert.match(server, /organization_memberships/);
   assert.match(server, /\.eq\('organization_id', organizationId\)/);
   assert.doesNotMatch(server, /user_profiles\.role/);
+  assert.match(server, /\.select\('id, first_name, last_name'\)/);
+  assert.doesNotMatch(server, /first_name, last_name, email/);
+  assert.doesNotMatch(read('lib/team-dashboard.ts'), /profile\?\.email/);
   assert.match(server, /isPlatformAdmin: orgRole\.isPlatformAdmin/);
   assert.match(route, /status: result\.status/);
   assert.match(access, /status: 404/);
