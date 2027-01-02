@@ -25,10 +25,16 @@ type Store = {
   profiles: Profile[];
   failProfileSelect?: boolean;
   failProfileUpdate?: boolean;
+  failMembershipSelect?: boolean;
+  failMembershipDelete?: boolean;
+  profileUpdates?: Array<Record<string, unknown>>;
 };
 
 const USER = 'user-1';
 const PROFILE_DB_ERROR = 'permission denied for table user_profiles';
+const MEMBERSHIP_DB_ERROR = 'permission denied for table organization_memberships';
+const RPC_DB_ERROR = 'leave_organization failed: role check exploded';
+const CATCH_ERROR = 'auth lookup exploded';
 
 function request(organizationId: number) {
   return new NextRequest('http://127.0.0.1/api/org/leave', {
@@ -84,6 +90,12 @@ function fakeAdmin(store: Store) {
           onRejected?: (reason: unknown) => unknown
         ) {
           if (pendingDelete) {
+            if (table === 'organization_memberships' && store.failMembershipDelete) {
+              return Promise.resolve({ data: null, error: { message: MEMBERSHIP_DB_ERROR } }).then(
+                onFulfilled,
+                onRejected
+              );
+            }
             const kept = rows().filter((row) => !matches(row, filters));
             if (table === 'organization_memberships') store.memberships = kept as Membership[];
             return Promise.resolve({ data: null, error: null }).then(onFulfilled, onRejected);
@@ -95,10 +107,20 @@ function fakeAdmin(store: Store) {
                 onRejected
               );
             }
+            if (table === 'user_profiles') {
+              store.profileUpdates = store.profileUpdates || [];
+              store.profileUpdates.push({ ...pendingUpdate });
+            }
             for (const row of rows()) {
               if (matches(row, filters)) Object.assign(row, pendingUpdate);
             }
             return Promise.resolve({ data: null, error: null }).then(onFulfilled, onRejected);
+          }
+          if (table === 'organization_memberships' && store.failMembershipSelect) {
+            return Promise.resolve({ data: null, error: { message: MEMBERSHIP_DB_ERROR } }).then(
+              onFulfilled,
+              onRejected
+            );
           }
           const data = rows().filter((row) => matches(row, filters));
           return Promise.resolve({ data, error: null }).then(onFulfilled, onRejected);
@@ -109,7 +131,15 @@ function fakeAdmin(store: Store) {
   };
 }
 
-async function leave(store: Store, organizationId: number) {
+async function leave(
+  store: Store,
+  organizationId: number,
+  options: {
+    hasServiceRole?: boolean;
+    rpcError?: string;
+    throwOnAuth?: boolean;
+  } = {}
+) {
   const previous = {
     url: process.env.NEXT_PUBLIC_SUPABASE_URL,
     anon: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
@@ -118,13 +148,19 @@ async function leave(store: Store, organizationId: number) {
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-value';
   try {
     const response = await runOrgLeave(request(organizationId), {
-      hasServiceRole: () => true,
+      hasServiceRole: () => options.hasServiceRole !== false,
       getAdmin: () => fakeAdmin(store),
       createUserClient: () => ({
         auth: {
-          getUser: async () => ({ data: { user: { id: USER } } }),
+          getUser: async () => {
+            if (options.throwOnAuth) throw new Error(CATCH_ERROR);
+            return { data: { user: { id: USER } } };
+          },
         },
-        rpc: async () => ({ data: null, error: { message: 'rpc should not run' } }),
+        rpc: async () =>
+          options.rpcError
+            ? { data: null, error: { message: options.rpcError } }
+            : { data: null, error: { message: 'rpc should not run' } },
       }),
     });
     const body = (await response.json()) as {
@@ -264,4 +300,61 @@ test('a profile update error returns 5xx and keeps the membership', async () => 
   assert.equal(store.memberships.length, 1);
   assert.equal(profile.role, 'company_admin');
   assert.equal(profile.organization_id, 4);
+});
+
+test('restore keeps a null active_organization_id instead of copying organization_id', async () => {
+  const store: Store = {
+    memberships: [{ user_id: USER, organization_id: 4, role: 'company_admin', is_home: true }],
+    profiles: [
+      {
+        id: USER,
+        organization_id: 4,
+        active_organization_id: null,
+        role: 'company_admin',
+      },
+    ],
+    failMembershipDelete: true,
+  };
+  const { response, body, profile } = await leave(store, 4);
+  assert.equal(response.status, 500);
+  assert.equal(body.error, 'Leave failed');
+  assert.equal(JSON.stringify(body).includes(MEMBERSHIP_DB_ERROR), false);
+  assert.equal(store.memberships.length, 1);
+  const restore = store.profileUpdates?.at(-1);
+  assert.ok(restore);
+  assert.equal(restore?.organization_id, 4);
+  assert.equal(restore?.active_organization_id, null);
+  assert.equal(profile.organization_id, 4);
+  assert.equal(profile.active_organization_id, null);
+  assert.equal(profile.role, 'company_admin');
+});
+
+test('a membership lookup error returns 5xx instead of not a member', async () => {
+  const store = lastOrgStore('company_admin', { failMembershipSelect: true });
+  const { response, body, profile } = await leave(store, 4);
+  assert.equal(response.status, 500);
+  assert.equal(body.ok, undefined);
+  assert.equal(body.error, 'Leave failed');
+  assert.notEqual(body.error, 'You are not a member of that organization');
+  assert.equal(JSON.stringify(body).includes(MEMBERSHIP_DB_ERROR), false);
+  assert.equal(store.memberships.length, 1);
+  assert.equal(profile.role, 'company_admin');
+  assert.equal(profile.organization_id, 4);
+});
+
+test('leave_organization rpc errors return a generic Leave failed', async () => {
+  const store = lastOrgStore('company_admin');
+  const { response, body } = await leave(store, 4, { hasServiceRole: false, rpcError: RPC_DB_ERROR });
+  assert.equal(response.status, 500);
+  assert.equal(body.error, 'Leave failed');
+  assert.equal(JSON.stringify(body).includes(RPC_DB_ERROR), false);
+  assert.equal(store.memberships.length, 1);
+});
+
+test('unexpected leave errors return a generic Leave failed', async () => {
+  const store = lastOrgStore('company_admin');
+  const { response, body } = await leave(store, 4, { throwOnAuth: true });
+  assert.equal(response.status, 500);
+  assert.equal(body.error, 'Leave failed');
+  assert.equal(JSON.stringify(body).includes(CATCH_ERROR), false);
 });

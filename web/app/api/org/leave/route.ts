@@ -91,7 +91,13 @@ export async function runOrgLeave(
         return NextResponse.json({ error: LEAVE_FAILED }, { status: 500 });
       }
 
-      const memberships = await (deps.listMemberships ?? listMembershipsForUser)(admin as never, user.id);
+      let memberships;
+      try {
+        memberships = await (deps.listMemberships ?? listMembershipsForUser)(admin as never, user.id);
+      } catch (membershipError) {
+        console.error('org leave memberships', membershipError);
+        return NextResponse.json({ error: LEAVE_FAILED }, { status: 500 });
+      }
       const leaving = memberships.find((m) => String(m.organizationId) === String(body.organizationId));
       if (!leaving) {
         return NextResponse.json({ error: 'You are not a member of that organization' }, { status: 400 });
@@ -111,7 +117,7 @@ export async function runOrgLeave(
       });
       const previous = {
         organization_id: profile.organization_id ?? null,
-        active_organization_id: profile.active_organization_id ?? profile.organization_id ?? null,
+        active_organization_id: profile.active_organization_id ?? null,
         role: profile.role ?? null,
       };
 
@@ -171,11 +177,12 @@ export async function runOrgLeave(
       p_organization_id: Number(body.organizationId),
     });
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 400 });
+      console.error('org leave rpc', error);
+      return NextResponse.json({ error: LEAVE_FAILED }, { status: 500 });
     }
     return NextResponse.json({ ok: true, accountKept: true, ...(data || {}) });
   } catch (e: any) {
     console.error('org leave error', e);
-    return NextResponse.json({ error: e?.message || 'Leave failed' }, { status: 500 });
+    return NextResponse.json({ error: LEAVE_FAILED }, { status: 500 });
   }
 }

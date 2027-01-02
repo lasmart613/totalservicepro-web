@@ -36,9 +36,8 @@ export async function listMembershipsForUser(
     .select('organization_id, role, is_home')
     .eq('user_id', userId);
   if (error) {
-    // Table may not exist until the migration is applied — fall back to profile pointer.
-    console.warn('listMembershipsForUser', error.message);
-    return [];
+    console.error('listMembershipsForUser', error.message);
+    throw new Error('Could not load organization memberships.');
   }
   return (data || []).map((row) => ({
     organizationId: row.organization_id,
