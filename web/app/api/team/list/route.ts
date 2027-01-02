@@ -14,7 +14,9 @@ import { isTeamInviteManager, rosterForCaller } from '@/lib/team-list-access';
  *
  * The caller needs a membership in that org. Member emails and invites (with
  * their emails) go only to invite managers (engineer_invitations RLS:
- * company_admin / owner / service_manager). Others get names and roles.
+ * membership admin / company_admin / owner / service_manager, or platform
+ * admin in that org).
+ * Others get names and roles.
  */
 type TeamListDeps = {
   hasServiceRole?: () => boolean;
@@ -87,7 +89,7 @@ export async function runTeamList(req: NextRequest, deps: TeamListDeps = {}) {
     const manager = isTeamInviteManager({
       member: true,
       membershipRole: myRow.role,
-      profileRole: profile.role,
+      isPlatformAdmin: String(profile.role ?? '').toLowerCase() === 'admin',
     });
 
     const teamSelectFull =
