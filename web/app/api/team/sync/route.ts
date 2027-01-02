@@ -19,6 +19,7 @@ type TeamSyncDeps = {
     auth: { getUser: () => Promise<{ data: { user: { id?: string } | null }; error: unknown }> };
     from: (table: string) => any;
   };
+  admin?: any;
 };
 
 export async function POST(req: NextRequest) {
@@ -79,7 +80,7 @@ export async function runTeamSync(req: NextRequest, deps: TeamSyncDeps = {}) {
     }
 
     const orgId = profile.organization_id;
-    const admin = getSupabaseAdmin();
+    const admin = deps.admin ?? getSupabaseAdmin();
 
     const { data: invites, error: invErr } = await admin
       .from('engineer_invitations')
@@ -91,37 +92,29 @@ export async function runTeamSync(req: NextRequest, deps: TeamSyncDeps = {}) {
     }
 
     const rosterIds = await listMemberUserIdsForOrg(admin, orgId);
-    let members: any[] | null = null;
-    let memErr: { message?: string } | null = null;
-    {
+    if (!rosterIds) {
+      return NextResponse.json({ error: 'Could not load team members.' }, { status: 503 });
+    }
+    let members: any[] = [];
+    if (rosterIds.length) {
       const first = await admin
         .from('user_profiles')
         .select('id, first_name, last_name, email, role, job_title, additional_roles, created_at, onboarding_completed')
-        .eq('organization_id', orgId)
+        .in('id', rosterIds)
         .order('role', { ascending: true });
-      members = first.data;
-      memErr = first.error;
-    }
-    if (memErr && /additional_roles|column/i.test(memErr.message || '')) {
-      const second = await admin
-        .from('user_profiles')
-        .select('id, first_name, last_name, email, role, job_title, created_at, onboarding_completed')
-        .eq('organization_id', orgId)
-        .order('role', { ascending: true });
-      members = second.data;
-    }
-    if (rosterIds.length) {
-      const { data: extras } = await admin
-        .from('user_profiles')
-        .select('id, first_name, last_name, email, role, job_title, created_at, onboarding_completed')
-        .in('id', rosterIds);
-      const seen = new Set((members || []).map((m: { id: string }) => m.id));
-      members = [...(members || [])];
-      for (const row of extras || []) {
-        if (!seen.has(row.id)) {
-          seen.add(row.id);
-          members.push(row);
+      members = first.data || [];
+      if (first.error && /additional_roles|column/i.test(first.error.message || '')) {
+        const second = await admin
+          .from('user_profiles')
+          .select('id, first_name, last_name, email, role, job_title, created_at, onboarding_completed')
+          .in('id', rosterIds)
+          .order('role', { ascending: true });
+        if (second.error) {
+          return NextResponse.json({ error: 'Could not load team members.' }, { status: 503 });
         }
+        members = second.data || [];
+      } else if (first.error) {
+        return NextResponse.json({ error: 'Could not load team members.' }, { status: 503 });
       }
     }
 

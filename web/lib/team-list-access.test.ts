@@ -6,9 +6,14 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { NextRequest } from 'next/server';
 import { runTeamList } from '../app/api/team/list/route.ts';
 import { isTeamInviteManager, rosterForCaller } from './team-list-access.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 // These tests exercise the opt-in auth-schema REST path (see authSchemaRestEnabled).
 process.env.SUPABASE_AUTH_SCHEMA_EXPOSED = 'true';
@@ -30,18 +35,20 @@ function fakeQuery(rows: Array<Record<string, unknown>>, log: string[], table: s
   return q;
 }
 
-function fixture() {
+function fixture(opts: { failRoster?: boolean; rosterError?: string } = {}) {
   const rows: Rows = {
     user_profiles: [
       { id: 'boss', first_name: 'Bo', last_name: 'Ss', email: 'boss@shop.test', role: 'company_admin', organization_id: 10, created_at: 'x' },
       { id: 'mgr', first_name: 'Ma', last_name: 'Nager', email: 'mgr@shop.test', role: 'service_manager', organization_id: 10 },
       { id: 'tech', first_name: 'Te', last_name: 'Ch', email: 'tech@shop.test', role: 'fse', organization_id: 10, job_title: 'FSE' },
       { id: 'gone', first_name: 'Go', last_name: 'Ne', email: 'gone@shop.test', role: 'fse', organization_id: 10 },
+      { id: 'moon', first_name: 'Mo', last_name: 'On', email: 'moon@shop.test', role: 'fse', organization_id: 99 },
     ],
     organization_memberships: [
       { user_id: 'boss', organization_id: 10, role: 'company_admin', is_home: true },
       { user_id: 'mgr', organization_id: 10, role: 'service_manager', is_home: true },
       { user_id: 'tech', organization_id: 10, role: 'fse', is_home: true },
+      { user_id: 'moon', organization_id: 10, role: 'fse', is_home: false },
       // 'gone' was removed: profile still points at 10, no membership row.
     ],
     organizations: [{ id: 10, created_by: 'boss' }],
@@ -53,7 +60,17 @@ function fixture() {
   const authEmails = new Map(rows.user_profiles.map((p) => [String(p.id), String(p.email)]));
   const reads: string[] = [];
   const admin = {
-    from: (t: string) => fakeQuery(rows[t] || [], reads, t),
+    from: (t: string) => {
+      const q = fakeQuery(rows[t] || [], reads, t);
+      if (opts.failRoster && t === 'organization_memberships') {
+        const fail = { data: null, error: { message: opts.rosterError || 'membership lookup failed' } };
+        q.then = (ok: (v: unknown) => void, bad: (e: unknown) => void) => {
+          reads.push(t);
+          return Promise.resolve(fail).then(ok, bad);
+        };
+      }
+      return q;
+    },
     schema: () => ({
       from: () => ({
         select: () => ({
@@ -92,6 +109,19 @@ test('admin and service_manager get member emails and invites', async () => {
   }
 });
 
+test('roster is current memberships: former profile-only users are omitted', async () => {
+  const { status, body } = await list('boss');
+  assert.equal(status, 200);
+  const ids = body.members.map((m: any) => m.id).sort();
+  assert.deepEqual(ids, ['boss', 'mgr', 'moon', 'tech']);
+  assert.equal(body.members.find((m: any) => m.id === 'gone'), undefined);
+  assert.equal(body.members.find((m: any) => m.id === 'boss').is_founder, true);
+  assert.equal(body.members.find((m: any) => m.id === 'tech').email, 'tech@shop.test');
+  assert.equal(body.members.find((m: any) => m.id === 'moon').email, 'moon@shop.test');
+  assert.doesNotMatch(JSON.stringify(body), /gone@shop\.test/);
+  assert.deepEqual(body.pendingInvites.map((i: any) => i.email), ['new.hire@example.com']);
+});
+
 test('a tech gets names and roles only: no member emails, no invites', async () => {
   const { status, body, reads } = await list('tech');
   assert.equal(status, 200);
@@ -102,6 +132,8 @@ test('a tech gets names and roles only: no member emails, no invites', async () 
   assert.ok(!reads.includes('engineer_invitations'), 'invites are not even read for a tech');
   const others = body.members.filter((m: any) => m.id !== 'tech');
   assert.ok(others.length >= 2);
+  assert.equal(body.members.find((m: any) => m.id === 'gone'), undefined);
+  assert.doesNotMatch(JSON.stringify(body), /gone@shop\.test/);
   for (const m of others) {
     assert.equal(m.email, undefined);
     assert.equal(m.auth_email, undefined);
@@ -129,6 +161,28 @@ test('signed out is 401', async () => {
   assert.equal(status, 401);
 });
 
+test('a failed roster membership query is 503 with a generic error', async () => {
+  const f = fixture({ failRoster: true, rosterError: 'relation organization_memberships exploded' });
+  const req = new NextRequest('http://localhost/api/team/list', { headers: { authorization: 'Bearer t' } });
+  const res = await runTeamList(req, { hasServiceRole: () => true, userClient: f.userClientFor('boss'), admin: f.admin });
+  const body = await res.json();
+  assert.equal(res.status, 503);
+  assert.equal(body.error, 'Could not load team members.');
+  assert.deepEqual(body.members, []);
+  assert.doesNotMatch(JSON.stringify(body), /exploded|relation organization_memberships/i);
+});
+
+test('team pages apply list members only when the list response is ok', () => {
+  for (const rel of ['../app/admin/team/page.tsx', '../app/company/page.tsx']) {
+    const src = readFileSync(join(here, rel), 'utf8');
+    const okAt = src.indexOf('if (listRes.ok)');
+    assert.ok(okAt > 0, rel);
+    const membersAt = src.indexOf('json.members', okAt);
+    assert.ok(membersAt > okAt, `${rel} reads members only after listRes.ok`);
+    assert.match(src.slice(okAt, membersAt + 80), /if \(listRes\.ok\)/);
+  }
+});
+
 test('invite manager rule mirrors the engineer_invitations SELECT policy', () => {
   for (const r of ['company_admin', 'owner', 'service_manager', 'Owner']) {
     assert.equal(isTeamInviteManager({ member: true, membershipRole: r }), true, r);
@@ -137,6 +191,7 @@ test('invite manager rule mirrors the engineer_invitations SELECT policy', () =>
     assert.equal(isTeamInviteManager({ member: true, membershipRole: r, profileRole: r }), false, String(r));
   }
   assert.equal(isTeamInviteManager({ member: true, membershipRole: 'fse', profileRole: 'admin' }), true);
+  assert.equal(isTeamInviteManager({ member: true, membershipRole: 'admin' }), true);
   assert.equal(isTeamInviteManager({ member: false, membershipRole: 'company_admin', profileRole: 'admin' }), false);
 });
 

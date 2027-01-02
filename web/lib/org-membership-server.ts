@@ -334,14 +334,14 @@ export async function deleteMembership(
 export async function listMemberUserIdsForOrg(
   admin: SupabaseClient,
   orgId: number | string
-): Promise<string[]> {
+): Promise<string[] | null> {
   const { data, error } = await admin
     .from('organization_memberships')
     .select('user_id')
     .eq('organization_id', orgId);
   if (error) {
     console.warn('listMemberUserIdsForOrg', error.message);
-    return [];
+    return null;
   }
   return (data || []).map((row) => row.user_id).filter(Boolean);
 }

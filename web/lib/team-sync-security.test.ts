@@ -248,6 +248,162 @@ test('team sync and list mark on-team from auth.users, not user_profiles.email',
   assert.doesNotMatch(companyOnTeam.slice(0, 400), /m\.email/);
 });
 
+function fakeQuery(rows: Array<Record<string, unknown>>) {
+  const filters: Array<(r: Record<string, unknown>) => boolean> = [];
+  const result = () => ({ data: rows.filter((r) => filters.every((f) => f(r))), error: null });
+  const q: any = {
+    select() { return q; },
+    eq(c: string, v: unknown) { filters.push((r) => String(r[c]) === String(v)); return q; },
+    in(c: string, vs: unknown[]) { filters.push((r) => vs.map(String).includes(String(r[c]))); return q; },
+    order() { return q; },
+    limit() { return Promise.resolve(result()); },
+    maybeSingle() { return Promise.resolve({ data: result().data[0] ?? null, error: null }); },
+    then(ok: (v: unknown) => void, bad: (e: unknown) => void) { return Promise.resolve(result()).then(ok, bad); },
+  };
+  return q;
+}
+
+test('sync roster is memberships only and does not restore a former member', async () => {
+  process.env.SUPABASE_AUTH_SCHEMA_EXPOSED = 'true';
+  const rows: Record<string, Array<Record<string, unknown>>> = {
+    user_profiles: [
+      { id: 'boss', first_name: 'Bo', last_name: 'Ss', email: 'boss@shop.test', role: 'company_admin', organization_id: 10 },
+      { id: 'tech', first_name: 'Te', last_name: 'Ch', email: 'tech@shop.test', role: 'fse', organization_id: 10 },
+      { id: 'gone', first_name: 'Go', last_name: 'Ne', email: 'gone@shop.test', role: 'fse', organization_id: 10 },
+    ],
+    organization_memberships: [
+      { user_id: 'boss', organization_id: 10, role: 'company_admin', is_home: true },
+      { user_id: 'tech', organization_id: 10, role: 'fse', is_home: true },
+    ],
+    organizations: [{ id: 10, created_by: 'boss' }],
+    engineer_invitations: [
+      { id: 1, organization_id: 10, email: 'gone@shop.test', role: 'fse', accepted: true, created_at: '2026-09-01T00:00:00Z' },
+      { id: 2, organization_id: 10, email: 'new.hire@example.com', role: 'fse', accepted: false, expires_at: '2999-01-01T00:00:00Z', created_at: '2026-10-10T00:00:00Z' },
+    ],
+  };
+  const authEmails = new Map(rows.user_profiles.map((p) => [String(p.id), String(p.email)]));
+  const writes: string[] = [];
+  const admin = {
+    from: (t: string) => {
+      const q = fakeQuery(rows[t] || []);
+      q.insert = () => { writes.push(`insert:${t}`); return q; };
+      q.update = () => { writes.push(`update:${t}`); return q; };
+      q.upsert = () => { writes.push(`upsert:${t}`); return q; };
+      q.delete = () => { writes.push(`delete:${t}`); return q; };
+      return q;
+    },
+    schema: () => ({
+      from: () => ({
+        select: () => ({
+          in: async (_c: string, ids: string[]) => ({
+            data: ids.map((id) => ({ id, email: authEmails.get(id) })),
+            error: null,
+          }),
+        }),
+      }),
+    }),
+  };
+  const userClient = {
+    auth: { getUser: async () => ({ data: { user: { id: 'boss' } }, error: null }) },
+    from: (t: string) => fakeQuery(rows[t] || []),
+  };
+
+  const response = await runTeamSync(
+    new NextRequest('https://repairplanet.net/api/team/sync', {
+      method: 'POST',
+      headers: { authorization: 'Bearer session-token' },
+    }),
+    { hasServiceRole: () => true, userClient, admin }
+  );
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    members?: Array<{ id?: string; email?: string | null }>;
+    invites?: Array<{ email?: string; status?: string }>;
+    linked?: number;
+    created?: number;
+  };
+  const ids = (body.members || []).map((m) => m.id).sort();
+  assert.deepEqual(ids, ['boss', 'tech']);
+  assert.equal((body.members || []).find((m) => m.id === 'gone'), undefined);
+  assert.doesNotMatch(JSON.stringify(body.members), /gone@shop\.test/);
+  assert.equal(body.invites?.find((inv) => inv.email === 'gone@shop.test')?.status, 'accepted');
+  assert.equal(body.invites?.find((inv) => inv.email === 'new.hire@example.com')?.status, 'pending');
+  assert.equal(body.linked, 0);
+  assert.equal(body.created, 0);
+  assert.deepEqual(writes, []);
+});
+
+function syncFixture(opts: { failRoster?: boolean; failProfiles?: boolean; dbError?: string } = {}) {
+  process.env.SUPABASE_AUTH_SCHEMA_EXPOSED = 'true';
+  const rows: Record<string, Array<Record<string, unknown>>> = {
+    user_profiles: [
+      { id: 'boss', first_name: 'Bo', last_name: 'Ss', email: 'boss@shop.test', role: 'company_admin', organization_id: 10 },
+      { id: 'tech', first_name: 'Te', last_name: 'Ch', email: 'tech@shop.test', role: 'fse', organization_id: 10 },
+    ],
+    organization_memberships: [
+      { user_id: 'boss', organization_id: 10, role: 'company_admin', is_home: true },
+      { user_id: 'tech', organization_id: 10, role: 'fse', is_home: true },
+    ],
+    organizations: [{ id: 10, created_by: 'boss' }],
+    engineer_invitations: [],
+  };
+  const authEmails = new Map(rows.user_profiles.map((p) => [String(p.id), String(p.email)]));
+  const dbError = opts.dbError || 'sync lookup exploded';
+  const admin = {
+    from: (t: string) => {
+      const q = fakeQuery(rows[t] || []);
+      if ((opts.failRoster && t === 'organization_memberships') || (opts.failProfiles && t === 'user_profiles')) {
+        const fail = { data: null, error: { message: dbError } };
+        q.then = (ok: (v: unknown) => void, bad: (e: unknown) => void) => Promise.resolve(fail).then(ok, bad);
+      }
+      return q;
+    },
+    schema: () => ({
+      from: () => ({
+        select: () => ({
+          in: async (_c: string, ids: string[]) => ({
+            data: ids.map((id) => ({ id, email: authEmails.get(id) })),
+            error: null,
+          }),
+        }),
+      }),
+    }),
+  };
+  const userClient = {
+    auth: { getUser: async () => ({ data: { user: { id: 'boss' } }, error: null }) },
+    from: (t: string) => fakeQuery(rows[t] || []),
+  };
+  return { admin, userClient };
+}
+
+async function syncWith(opts: { failRoster?: boolean; failProfiles?: boolean; dbError?: string } = {}) {
+  const f = syncFixture(opts);
+  const response = await runTeamSync(
+    new NextRequest('https://repairplanet.net/api/team/sync', {
+      method: 'POST',
+      headers: { authorization: 'Bearer session-token' },
+    }),
+    { hasServiceRole: () => true, userClient: f.userClient, admin: f.admin }
+  );
+  return { status: response.status, body: await response.json() };
+}
+
+test('sync returns 503 with a generic error when the membership query fails', async () => {
+  const { status, body } = await syncWith({ failRoster: true, dbError: 'relation organization_memberships exploded' });
+  assert.equal(status, 503);
+  assert.equal(body.error, 'Could not load team members.');
+  assert.equal(body.members, undefined);
+  assert.doesNotMatch(JSON.stringify(body), /exploded|relation organization_memberships/i);
+});
+
+test('sync returns 503 with a generic error when the profile load fails', async () => {
+  const { status, body } = await syncWith({ failProfiles: true, dbError: 'column user_profiles.secret exploded' });
+  assert.equal(status, 503);
+  assert.equal(body.error, 'Could not load team members.');
+  assert.equal(body.members, undefined);
+  assert.doesNotMatch(JSON.stringify(body), /exploded|user_profiles\.secret/i);
+});
+
 test('a founder with a non-lead membership cannot sync the team', async () => {
   const sync = readRoute('../app/api/team/sync/route.ts');
   assert.doesNotMatch(sync, /founderCounts/);
