@@ -19,6 +19,7 @@ import {
 import { isOwnerish, isSupplier } from '@/lib/roles';
 import { financialReportingNavLink } from '@/lib/financial-reporting-access';
 import { jobCostingNavLink } from '@/lib/job-costing-access';
+import { teamDashboardNavLink } from '@/lib/team-dashboard-access';
 import {
   adminPortalNavVisible,
   businessManagementNavVisible,
@@ -218,6 +219,12 @@ export function Header({
   const canAdminPortal = adminPortalNavVisible(orgNav);
   const financialNav = financialReportingNavLink({ role: orgPowerRole, god: isGod });
   const jobCostingNav = jobCostingNavLink({ role: orgPowerRole, god: isGod });
+  const teamDashboardNav = teamDashboardNavLink({
+    membershipRole: orgPowerRole,
+    isPlatformAdmin: orgNav.platformAdmin,
+    orgType,
+    lookupReady: orgNav.lookup === 'ready',
+  });
 
   /** Primary hub dropdown — role-aware */
   const hubGroup: NavGroup = ownerMode
@@ -227,6 +234,7 @@ export function Header({
         href: '/my-lasers',
         items: [
           { href: '/my-lasers', label: 'My Lasers' },
+          ...(teamDashboardNav ? [teamDashboardNav] : []),
           { href: '/company', label: ownerProfileLabel(orgType, facilityType, meta.organization_type) },
           { href: '/manuals', label: 'Operators Manuals' },
           { href: '/service-requests', label: 'Service Requests' },
@@ -255,6 +263,7 @@ export function Header({
           href: '/hub',
           items: [
             { href: '/hub', label: 'Hub Home' },
+            ...(teamDashboardNav ? [teamDashboardNav] : []),
             { href: '/service-schedule', label: 'Service Schedule' },
             { href: '/manuals', label: 'Service Manuals' },
             { href: '/reports', label: 'Service Reports' },
@@ -295,6 +304,7 @@ export function Header({
           { href: '/invoices', label: 'Invoices' },
           { href: '/purchase-orders', label: 'Purchase Orders' },
           { href: '/company', label: 'Company Profile' },
+          ...(teamDashboardNav ? [teamDashboardNav] : []),
           ...(financialNav ? [financialNav] : []),
           ...(jobCostingNav ? [jobCostingNav] : []),
         ],
@@ -360,6 +370,11 @@ export function Header({
               {jobCostingNav && !businessGroup && (
                 <Link href={jobCostingNav.href} className="hover:text-[var(--gold)] py-1 whitespace-nowrap shrink-0">
                   {t(jobCostingNav.label)}
+                </Link>
+              )}
+              {teamDashboardNav && !businessGroup && (
+                <Link href={teamDashboardNav.href} className="hover:text-[var(--gold)] py-1 whitespace-nowrap shrink-0">
+                  {t(teamDashboardNav.label)}
                 </Link>
               )}
               {isGod && (
@@ -628,6 +643,15 @@ export function Header({
                 onClick={closeMobileMenu}
               >
                 {t(jobCostingNav.label)}
+              </Link>
+            )}
+            {teamDashboardNav && !businessGroup && (
+              <Link
+                href={teamDashboardNav.href}
+                className="flex items-center min-h-11 py-3 border-b border-[var(--border)] hover:text-[var(--gold)]"
+                onClick={closeMobileMenu}
+              >
+                {t(teamDashboardNav.label)}
               </Link>
             )}
             {isGod && (

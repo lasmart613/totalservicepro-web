@@ -13,6 +13,7 @@ import {
 } from '@/lib/roles';
 import { canAccessFinancialReporting } from '@/lib/financial-reporting-access';
 import { canAccessJobCosting } from '@/lib/job-costing-access';
+import { canAccessTeamDashboard } from '@/lib/team-dashboard-access';
 import { getOrgRole, reportingOrganizationId } from '@/lib/org-role';
 import {
   adminPortalNavVisible,
@@ -825,6 +826,17 @@ export function HomeDashboard({ onNoUser }: { onNoUser?: () => void }) {
                       <div className="text-3xl mb-2">🧮</div>
                       <div className="font-bold">{t('Job Costing')}</div>
                       <div className="text-xs text-[var(--text3)] mt-1">{t('Labor, parts, and margin per repair order')}</div>
+                    </Link>
+                  )}
+                  {canAccessTeamDashboard({
+                    membershipRole: orgPowerRole,
+                    isPlatformAdmin: orgNav.platformAdmin,
+                    orgType,
+                  }) && orgNav.lookup === 'ready' && (
+                    <Link href="/team/dashboard" className="card p-6 text-center hover:border-[var(--gold)]">
+                      <div className="text-3xl mb-2">👀</div>
+                      <div className="font-bold">{t('Team Dashboard')}</div>
+                      <div className="text-xs text-[var(--text3)] mt-1">{t('Assignments, workload, and open work')}</div>
                     </Link>
                   )}
                 </div>
