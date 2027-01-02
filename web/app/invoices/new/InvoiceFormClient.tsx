@@ -889,6 +889,7 @@ export default function InvoiceFormClient() {
       }
       payloadSignatureRef.current = signature;
       formTouchedRef.current = false;
+      const previousReceived = loadedReceivedRef.current;
       loadedReceivedRef.current = received;
       savedCustomerRef.current = { ...customerRef.current };
 
@@ -914,7 +915,7 @@ export default function InvoiceFormClient() {
       const savedInvoiceId = result.id || existingId;
       const recordedPaid =
         nextStatus === 'paid' ? Math.round(Number(total) * 100) / 100 : Math.round(received * 100) / 100;
-      if (savedInvoiceId && recordedPaid > loadedReceivedRef.current + 0.004) {
+      if (savedInvoiceId && recordedPaid > previousReceived + 0.004) {
         try {
           const { data: sessionData } = await supabase.auth.getSession();
           const access = sessionData.session?.access_token;

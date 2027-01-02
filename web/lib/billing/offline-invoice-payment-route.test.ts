@@ -68,6 +68,9 @@ function client(opts: {
             eq() {
               return updateApi;
             },
+            is() {
+              return updateApi;
+            },
             select: async () => {
               if (opts.failWrite) {
                 return { data: null, error: { message: 'null value in column "status" violates not-null constraint' } };
@@ -128,6 +131,25 @@ test('an open invoice_data_invalid review refuses record-payment and settle-chec
     }
   );
   assert.equal(settled.status, 409);
+});
+
+test('record-payment review-unchecked says the invoice data must be reviewed', async () => {
+  const user = client({ membershipRole: 'company_admin' });
+  const admin = client({ membershipRole: 'company_admin' });
+  const recorded = await runRecordOfflinePayment(
+    request('/api/billing/invoices/record-payment', { invoice_id: 9, amount: 80, method: 'Cash' }),
+    {
+      userClient: user as never,
+      adminClient: admin as never,
+      expireCheckout: async () => 'expired',
+      checkReview: async () => 'unchecked',
+    }
+  );
+  assert.equal(recorded.status, 409);
+  assert.equal(
+    ((await recorded.json()) as { error?: string }).error,
+    'This payment cannot be recorded until the invoice data is reviewed.'
+  );
 });
 
 test('record-payment rejects Infinity and 1e309', async () => {

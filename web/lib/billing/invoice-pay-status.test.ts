@@ -301,6 +301,21 @@ test('a partial offline payment stays payable for the remainder', async () => {
   assert.equal(body.paymentUrl, undefined);
 });
 
+test('a legacy link with no payment_amount is not returned after a partial payment', () => {
+  const legacy = invoicePayStatusDecision(
+    {
+      status: 'partially_paid',
+      total: 80,
+      amount_paid: 30,
+      invoice_data: { stripe_checkout_session_id: SESSION, payment_url: CHECKOUT },
+    },
+    SESSION
+  );
+  assert.equal(legacy.httpStatus, 200);
+  assert.equal(legacy.body.payable, false);
+  assert.equal('paymentUrl' in legacy.body, false);
+});
+
 test('a legacy paid invoice is not payable from status or a stored deposit', () => {
   const byStatus = invoicePayStatusDecision(
     {

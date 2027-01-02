@@ -50,8 +50,12 @@ export function storedCheckoutAmount(invoiceData: unknown): number | null {
 
 export function checkoutAmountExceedsRemaining(row: InvoicePayStatusRow): boolean {
   const stored = storedCheckoutAmount(row.invoice_data);
-  if (stored == null) return false;
-  return stored > invoiceRemainingBalance(row) + 0.004;
+  const remaining = invoiceRemainingBalance(row);
+  if (stored == null) {
+    const total = money2(Number(row.total) || 0);
+    return invoicePaidAmount(row) > 0 && remaining + 0.004 < total;
+  }
+  return stored > remaining + 0.004;
 }
 
 export function replacedCheckoutSessionIds(invoiceData: unknown): string[] {

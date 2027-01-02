@@ -71,7 +71,9 @@ export function resolveInvoiceCollectable(input: {
       : paidFromInvoiceData(data, input.amountPaid)
   );
 
-  const fromEstimate = estimatePartsDeposit(input.estimateData ?? data, total);
+  // invoice_data.deposit is amount received, not a parts deposit. Only an
+  // explicit estimate payload, or the stored split keys, can open a split.
+  const fromEstimate = input.estimateData != null ? estimatePartsDeposit(input.estimateData, total) : 0;
   const hasExplicitSplit =
     data.dueNow != null ||
     data.deferred != null ||

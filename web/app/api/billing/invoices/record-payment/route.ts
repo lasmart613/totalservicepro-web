@@ -130,8 +130,15 @@ export async function runRecordOfflinePayment(req: NextRequest, deps: RecordPaym
     const review = deps.checkReview
       ? await deps.checkReview(String(invoiceId))
       : await invoicePaymentReviewState(admin, invoiceId as string | number);
-    const reviewMessage = invoicePaymentReviewMessage(review);
-    if (reviewMessage) return NextResponse.json({ error: reviewMessage }, { status: 409 });
+    if (review === 'needs_review') {
+      return NextResponse.json({ error: invoicePaymentReviewMessage(review) }, { status: 409 });
+    }
+    if (review !== 'clear') {
+      return NextResponse.json(
+        { error: 'This payment cannot be recorded until the invoice data is reviewed.' },
+        { status: 409 }
+      );
+    }
 
     const expire =
       deps.expireCheckout ??

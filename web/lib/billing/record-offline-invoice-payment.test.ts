@@ -5,6 +5,7 @@ import {
   OFFLINE_PAYMENT_ALREADY_PAID,
   OFFLINE_PAYMENT_CHECKOUT_COMPLETED,
   OFFLINE_PAYMENT_CONFLICT,
+  OFFLINE_PAYMENT_OVERPAY,
   OFFLINE_PAYMENT_UNREADABLE,
   OFFLINE_PAYMENT_WRITE_FAILED,
   parseOfflinePaymentAmount,
@@ -12,6 +13,7 @@ import {
   type OfflinePaymentInvoice,
   type OfflinePaymentWriter,
 } from './record-offline-invoice-payment.ts';
+import { VOIDED_INVOICE_MESSAGE } from './void-invoice.ts';
 
 const CHECKOUT = 'https://checkout.stripe.com/c/pay/cs_live_offline';
 const SESSION = 'cs_live_offline';
@@ -36,6 +38,10 @@ function memoryWriter(
               seen[column] = value;
               return api;
             },
+            is(column: string, value: null) {
+              seen[`${column}:is`] = value;
+              return api;
+            },
             select: async () => {
               filters.push({ ...seen });
               if (opts.failWrite) {
@@ -45,10 +51,11 @@ function memoryWriter(
               if (seen.updated_at != null && stored.updated_at != null && seen.updated_at !== stored.updated_at) {
                 return { data: [], error: null };
               }
-              if (
+              if (Object.prototype.hasOwnProperty.call(seen, 'amount_paid:is')) {
+                if (stored.amount_paid != null) return { data: [], error: null };
+              } else if (
                 seen.amount_paid !== undefined &&
-                stored.amount_paid !== undefined &&
-                Number(seen.amount_paid) !== Number(stored.amount_paid)
+                (stored.amount_paid == null || Number(seen.amount_paid) !== Number(stored.amount_paid))
               ) {
                 return { data: [], error: null };
               }
@@ -336,4 +343,120 @@ test('legacy paid status is treated as settled even when amount_paid is zero', a
   assert.equal(result.ok, false);
   if (result.ok) return;
   assert.equal(result.error, OFFLINE_PAYMENT_ALREADY_PAID);
+});
+
+test('a null amount_paid uses an IS NULL match and still records the payment', async () => {
+  const invoice = openInvoice({ amount_paid: null });
+  const db = memoryWriter(invoice);
+  const result = await recordOfflineInvoicePayment({
+    invoice,
+    addAmount: 80,
+    method: 'Cash',
+    writer: db.writer,
+    expireCheckout: async () => 'expired',
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.amount_paid, 80);
+  assert.ok(db.filters.some((filter) => Object.prototype.hasOwnProperty.call(filter, 'amount_paid:is')));
+  assert.equal(db.filters.some((filter) => filter.amount_paid === null), false);
+});
+
+test('a credited deposit session is not expired and does not refuse a later offline payment', async () => {
+  const invoice = openInvoice({
+    total: 1000,
+    amount_paid: 300,
+    status: 'partially_paid',
+    stripe_session_id: 'cs_live_deposit',
+    invoice_data: {
+      payment_url: CHECKOUT,
+      stripe_checkout_session_id: SESSION,
+      stripe_open_checkout_session_id: SESSION,
+      stripe_checkout_session_ids: ['cs_live_deposit', SESSION],
+      stripe_credited_session_id: 'cs_live_deposit',
+      stripe_credited_session_ids: ['cs_live_deposit'],
+      payment_amount: 1000,
+    },
+  });
+  const db = memoryWriter(invoice);
+  const expired: string[] = [];
+  const result = await recordOfflineInvoicePayment({
+    invoice,
+    addAmount: 700,
+    method: 'Check',
+    writer: db.writer,
+    expireCheckout: async (sessionId) => {
+      expired.push(sessionId);
+      if (sessionId === 'cs_live_deposit') return 'completed';
+      return 'already_expired';
+    },
+  });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.amount_paid, 1000);
+  assert.deepEqual(expired, [SESSION]);
+});
+
+test('acceptance checks run before any Checkout expire', async () => {
+  const invoice = openInvoice();
+  const db = memoryWriter(invoice);
+  const expired: string[] = [];
+  const overpay = await recordOfflineInvoicePayment({
+    invoice,
+    addAmount: 90,
+    method: 'Cash',
+    writer: db.writer,
+    expireCheckout: async (sessionId) => {
+      expired.push(sessionId);
+      return 'expired';
+    },
+  });
+  assert.equal(overpay.ok, false);
+  if (!overpay.ok) {
+    assert.equal(overpay.status, 400);
+    assert.equal(overpay.error, OFFLINE_PAYMENT_OVERPAY);
+  }
+  const voided = await recordOfflineInvoicePayment({
+    invoice: openInvoice({ status: 'void' }),
+    addAmount: 80,
+    method: 'Cash',
+    writer: db.writer,
+    expireCheckout: async (sessionId) => {
+      expired.push(sessionId);
+      return 'expired';
+    },
+  });
+  assert.equal(voided.ok, false);
+  if (!voided.ok) {
+    assert.equal(voided.status, 409);
+    assert.equal(voided.error, VOIDED_INVOICE_MESSAGE);
+  }
+  assert.deepEqual(expired, []);
+  assert.equal(db.writes.length, 0);
+});
+
+test('an expire failure log keeps only the error code and message', async () => {
+  const db = memoryWriter(openInvoice());
+  const details: unknown[] = [];
+  const result = await recordOfflineInvoicePayment({
+    invoice: openInvoice(),
+    addAmount: 80,
+    method: 'Check',
+    writer: db.writer,
+    expireCheckout: async () => {
+      const error = new Error('stripe unavailable') as Error & { code?: string; secret?: string };
+      error.code = 'stripe_down';
+      error.secret = 'do-not-log';
+      throw error;
+    },
+    log: (_message, detail) => {
+      details.push(detail);
+    },
+  });
+  assert.equal(result.ok, true);
+  const logged = details[0] as { code?: string; message?: string; error?: unknown };
+  assert.equal(logged.code, 'stripe_down');
+  assert.equal(logged.message, 'stripe unavailable');
+  assert.equal('error' in logged, false);
+  assert.equal(JSON.stringify(logged).includes('do-not-log'), false);
 });

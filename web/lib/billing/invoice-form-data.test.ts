@@ -229,3 +229,17 @@ test('invoice form saves through invoiceDataForSave before the post-send status 
   assert.match(emailFn, /id = await saveInvoice\('draft'/);
   assert.match(emailFn, /if \(!id\) return;/);
 });
+
+test('a form-saved partial payment compares the previous received amount before settle-checkout', () => {
+  const src = readFileSync(join(here, '../../app/invoices/new/InvoiceFormClient.tsx'), 'utf8');
+  const saveStart = src.indexOf('async function saveInvoice');
+  const saveEnd = src.indexOf('function buildInvoiceEmailHtml');
+  const saveFn = src.slice(saveStart, saveEnd);
+  const previousAt = saveFn.indexOf('const previousReceived = loadedReceivedRef.current');
+  const assignAt = saveFn.indexOf('loadedReceivedRef.current = received');
+  const settleAt = saveFn.indexOf('/api/billing/invoices/settle-checkout');
+  const compareAt = saveFn.indexOf('recordedPaid > previousReceived + 0.004');
+  assert.ok(previousAt > 0 && assignAt > previousAt);
+  assert.ok(compareAt > assignAt && settleAt > compareAt);
+  assert.match(saveFn, /recordedPaid > previousReceived \+ 0\.004/);
+});
