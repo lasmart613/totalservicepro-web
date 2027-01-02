@@ -4,15 +4,50 @@ import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import {
   deleteMembership,
   listMembershipsForUser,
-  setActiveOrganization,
 } from '@/lib/org-membership-server';
 import { nextActiveAfterLeave } from '@/lib/org-membership';
+import { profileAfterLeave } from '@/lib/org-leave';
+
+type LeaveAdmin = {
+  from: (table: string) => any;
+};
+
+type LeaveUserClient = {
+  auth: {
+    getUser: () => Promise<{ data: { user: { id: string } | null } }>;
+  };
+  rpc: (
+    name: string,
+    args: Record<string, unknown>
+  ) => Promise<{ data: unknown; error: { message?: string } | null }>;
+};
+
+const LEAVE_FAILED = 'Leave failed';
 
 /**
  * POST /api/org/leave  { organizationId }
  * Drops a membership. Auth user is kept. Active org falls back to home / remaining.
+ * No remaining membership clears the org pointers and sets the profile role to
+ * null, unless the profile is platform admin.
+ *
+ * Profile is read first and written before the membership delete so a failed
+ * profile read or write leaves the membership in place. A failed delete after
+ * the profile write restores the previous profile row.
  */
 export async function POST(req: NextRequest) {
+  return runOrgLeave(req);
+}
+
+export async function runOrgLeave(
+  req: NextRequest,
+  deps: {
+    createUserClient?: (url: string, anonKey: string, accessToken: string) => LeaveUserClient;
+    hasServiceRole?: () => boolean;
+    getAdmin?: () => LeaveAdmin;
+    listMemberships?: typeof listMembershipsForUser;
+    deleteMembership?: typeof deleteMembership;
+  } = {}
+) {
   try {
     const authHeader = req.headers.get('authorization') || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
@@ -26,10 +61,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Server misconfigured' }, { status: 500 });
     }
 
-    const userClient = createClient(url, anon, {
-      global: { headers: { Authorization: `Bearer ${token}` } },
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
+    const userClient = deps.createUserClient
+      ? deps.createUserClient(url, anon, token)
+      : createClient(url, anon, {
+          global: { headers: { Authorization: `Bearer ${token}` } },
+          auth: { autoRefreshToken: false, persistSession: false },
+        });
     const {
       data: { user },
     } = await userClient.auth.getUser();
@@ -42,25 +79,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'organizationId is required' }, { status: 400 });
     }
 
-    if (hasServiceRole()) {
-      const admin = getSupabaseAdmin();
-      const { data: profile } = await admin
+    if ((deps.hasServiceRole ?? hasServiceRole)()) {
+      const admin = (deps.getAdmin ?? getSupabaseAdmin)();
+      const { data: profile, error: profileError } = await admin
         .from('user_profiles')
-        .select('organization_id')
+        .select('organization_id, active_organization_id, role')
         .eq('id', user.id)
         .maybeSingle();
-      const memberships = await listMembershipsForUser(admin, user.id);
+      if (profileError || !profile) {
+        console.error('org leave profile lookup', profileError || 'missing profile');
+        return NextResponse.json({ error: LEAVE_FAILED }, { status: 500 });
+      }
+
+      let memberships;
+      try {
+        memberships = await (deps.listMemberships ?? listMembershipsForUser)(admin as never, user.id);
+      } catch (membershipError) {
+        console.error('org leave memberships', membershipError);
+        return NextResponse.json({ error: LEAVE_FAILED }, { status: 500 });
+      }
       const leaving = memberships.find((m) => String(m.organizationId) === String(body.organizationId));
       if (!leaving) {
         return NextResponse.json({ error: 'You are not a member of that organization' }, { status: 400 });
-      }
-
-      const removed = await deleteMembership(admin, {
-        userId: user.id,
-        organizationId: body.organizationId,
-      });
-      if (!removed.ok) {
-        return NextResponse.json({ error: removed.error || 'Leave failed' }, { status: 400 });
       }
 
       const remaining = memberships.filter(
@@ -68,31 +108,67 @@ export async function POST(req: NextRequest) {
       );
       const next = nextActiveAfterLeave({
         leftOrgId: body.organizationId,
-        wasActiveOrgId: profile?.organization_id,
+        wasActiveOrgId: profile.organization_id,
         remaining,
       });
-      if (next) {
-        await setActiveOrganization(admin, {
-          userId: user.id,
-          organizationId: next.organizationId,
-          role: next.role,
-        });
-      } else {
-        await admin
-          .from('user_profiles')
-          .update({
+      const patch = profileAfterLeave({
+        profileRole: profile.role,
+        next,
+      });
+      const previous = {
+        organization_id: profile.organization_id ?? null,
+        active_organization_id: profile.active_organization_id ?? null,
+        role: profile.role ?? null,
+      };
+
+      const profileWrite = next
+        ? {
+            organization_id: patch.organization_id,
+            active_organization_id: patch.active_organization_id,
+            role: patch.role,
+            updated_at: new Date().toISOString(),
+          }
+        : {
             organization_id: null,
             active_organization_id: null,
+            role: patch.role,
+            updated_at: new Date().toISOString(),
+          };
+      const { error: profileUpdateError } = await admin
+        .from('user_profiles')
+        .update(profileWrite)
+        .eq('id', user.id);
+      if (profileUpdateError) {
+        console.error('org leave profile update', profileUpdateError);
+        return NextResponse.json({ error: LEAVE_FAILED }, { status: 500 });
+      }
+
+      const removed = await (deps.deleteMembership ?? deleteMembership)(admin as never, {
+        userId: user.id,
+        organizationId: body.organizationId,
+      });
+      if (!removed.ok) {
+        const { error: restoreError } = await admin
+          .from('user_profiles')
+          .update({
+            organization_id: previous.organization_id,
+            active_organization_id: previous.active_organization_id,
+            role: previous.role,
             updated_at: new Date().toISOString(),
           })
           .eq('id', user.id);
+        if (restoreError) {
+          console.error('org leave profile restore', restoreError);
+        }
+        console.error('org leave membership delete', removed.error || 'Leave failed');
+        return NextResponse.json({ error: LEAVE_FAILED }, { status: 500 });
       }
 
       return NextResponse.json({
         ok: true,
         leftOrganizationId: body.organizationId,
-        organization_id: next?.organizationId ?? null,
-        role: next?.role ?? null,
+        organization_id: patch.organization_id,
+        role: patch.role,
         accountKept: true,
       });
     }
@@ -101,11 +177,12 @@ export async function POST(req: NextRequest) {
       p_organization_id: Number(body.organizationId),
     });
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 400 });
+      console.error('org leave rpc', error);
+      return NextResponse.json({ error: LEAVE_FAILED }, { status: 500 });
     }
     return NextResponse.json({ ok: true, accountKept: true, ...(data || {}) });
   } catch (e: any) {
     console.error('org leave error', e);
-    return NextResponse.json({ error: e?.message || 'Leave failed' }, { status: 500 });
+    return NextResponse.json({ error: LEAVE_FAILED }, { status: 500 });
   }
 }

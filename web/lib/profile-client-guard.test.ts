@@ -173,8 +173,8 @@ test('user_profiles pointer writes stay equal or on the service role', () => {
   assert.match(team, /organization_id: input\.organizationId,\s+active_organization_id: input\.organizationId,/);
 
   const leave = read('app/api/org/leave/route.ts');
-  const serviceLeave = leave.slice(leave.indexOf('if (hasServiceRole())'));
-  assert.match(serviceLeave, /organization_id: null,\s+active_organization_id: null,/);
+  assert.match(leave, /organization_id: null,\s+active_organization_id: null,/);
+  assert.match(leave, /role: patch\.role,/);
   assert.match(leave, /rpc\('leave_organization'/);
 
   // 000923: the claim writes no profile itself; claim_clinic_owner_invite does it.
