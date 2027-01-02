@@ -2,10 +2,11 @@
  * Profile pointers and role after POST /api/org/leave.
  *
  * Signup leaves user_profiles.role null until invite metadata or a shop
- * membership sets it. A blank membership role maps to fse
- * (profile_role_from_membership), the least-privileged shop role and the
- * value remove_organization_member writes when no membership remains.
- * Platform admin is user_profiles.role = 'admin' and is left unchanged.
+ * membership sets it. Null passes user_profiles_role_check. fse is a shop
+ * role (isPro), so it is not used when no membership remains.
+ * A blank remaining membership role still maps to fse
+ * (profile_role_from_membership). Platform admin is user_profiles.role =
+ * 'admin' and is left unchanged.
  */
 
 import {
@@ -17,7 +18,7 @@ import {
 export type ProfileAfterLeave = {
   organization_id: number | string | null;
   active_organization_id: number | string | null;
-  role: string;
+  role: string | null;
 };
 
 /** Same mapping as public.profile_role_from_membership. Never returns platform admin. */
@@ -35,8 +36,8 @@ export function isPlatformAdminProfileRole(role?: string | null): boolean {
 /**
  * Next profile row after a membership is dropped.
  * Remaining membership: active org and that membership's profile role.
- * None left: clear both org pointers and set fse, unless the profile is
- * platform admin.
+ * None left: clear both org pointers and set role null, unless the profile
+ * is platform admin.
  */
 export function profileAfterLeave(input: {
   profileRole?: string | null;
@@ -47,7 +48,7 @@ export function profileAfterLeave(input: {
     return {
       organization_id: null,
       active_organization_id: null,
-      role: platformAdmin ? 'admin' : DEFAULT_STAFF_ROLE,
+      role: platformAdmin ? 'admin' : null,
     };
   }
   return {

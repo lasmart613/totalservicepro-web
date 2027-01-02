@@ -3,6 +3,7 @@ import test from 'node:test';
 import { NextRequest } from 'next/server';
 import { runOrgLeave } from '../app/api/org/leave/route.ts';
 import { DEFAULT_STAFF_ROLE } from './org-membership.ts';
+import { isPro } from './roles.ts';
 import { profileAfterLeave, profileRoleFromMembership } from './org-leave.ts';
 
 type Membership = {
@@ -22,9 +23,12 @@ type Profile = {
 type Store = {
   memberships: Membership[];
   profiles: Profile[];
+  failProfileSelect?: boolean;
+  failProfileUpdate?: boolean;
 };
 
 const USER = 'user-1';
+const PROFILE_DB_ERROR = 'permission denied for table user_profiles';
 
 function request(organizationId: number) {
   return new NextRequest('http://127.0.0.1/api/org/leave', {
@@ -61,6 +65,9 @@ function fakeAdmin(store: Store) {
           return api;
         },
         maybeSingle: async () => {
+          if (table === 'user_profiles' && store.failProfileSelect) {
+            return { data: null, error: { message: PROFILE_DB_ERROR } };
+          }
           const hit = rows().find((row) => matches(row, filters)) || null;
           return { data: hit, error: null };
         },
@@ -82,6 +89,12 @@ function fakeAdmin(store: Store) {
             return Promise.resolve({ data: null, error: null }).then(onFulfilled, onRejected);
           }
           if (pendingUpdate) {
+            if (table === 'user_profiles' && store.failProfileUpdate) {
+              return Promise.resolve({ data: null, error: { message: PROFILE_DB_ERROR } }).then(
+                onFulfilled,
+                onRejected
+              );
+            }
             for (const row of rows()) {
               if (matches(row, filters)) Object.assign(row, pendingUpdate);
             }
@@ -129,47 +142,45 @@ async function leave(store: Store, organizationId: number) {
   }
 }
 
+function lastOrgStore(role: string | null, extra: Partial<Store> = {}): Store {
+  return {
+    memberships: [{ user_id: USER, organization_id: 4, role: 'company_admin', is_home: true }],
+    profiles: [
+      {
+        id: USER,
+        organization_id: 4,
+        active_organization_id: 4,
+        role,
+      },
+    ],
+    ...extra,
+  };
+}
+
 test('blank membership role maps to fse and never to platform admin', () => {
   assert.equal(profileRoleFromMembership(''), DEFAULT_STAFF_ROLE);
   assert.equal(profileRoleFromMembership('admin'), 'company_admin');
   assert.equal(profileRoleFromMembership('company_admin'), 'company_admin');
+  assert.equal(isPro('fse'), true);
+  assert.equal(isPro(null), false);
 });
 
-test('leaving the last org defaults the profile role and clears org pointers', async () => {
-  const store: Store = {
-    memberships: [{ user_id: USER, organization_id: 4, role: 'company_admin', is_home: true }],
-    profiles: [
-      {
-        id: USER,
-        organization_id: 4,
-        active_organization_id: 4,
-        role: 'company_admin',
-      },
-    ],
-  };
+test('leaving the last org clears the profile role and org pointers', async () => {
+  const store = lastOrgStore('company_admin');
   const { response, body, profile } = await leave(store, 4);
   assert.equal(response.status, 200);
   assert.equal(body.ok, true);
   assert.equal(body.organization_id, null);
-  assert.equal(body.role, DEFAULT_STAFF_ROLE);
+  assert.equal(body.role, null);
   assert.equal(store.memberships.length, 0);
   assert.equal(profile.organization_id, null);
   assert.equal(profile.active_organization_id, null);
-  assert.equal(profile.role, DEFAULT_STAFF_ROLE);
+  assert.equal(profile.role, null);
+  assert.equal(isPro(profile.role), false);
 });
 
 test('a platform admin keeps role admin after leaving the last org', async () => {
-  const store: Store = {
-    memberships: [{ user_id: USER, organization_id: 4, role: 'company_admin', is_home: true }],
-    profiles: [
-      {
-        id: USER,
-        organization_id: 4,
-        active_organization_id: 4,
-        role: 'admin',
-      },
-    ],
-  };
+  const store = lastOrgStore('admin');
   const { response, body, profile } = await leave(store, 4);
   assert.equal(response.status, 200);
   assert.equal(body.role, 'admin');
@@ -207,11 +218,11 @@ test('leaving one of several orgs switches to the remaining membership role', as
   assert.equal(profile.role, 'company_admin');
 });
 
-test('profileAfterLeave clears a shop role and keeps platform admin', () => {
+test('profileAfterLeave clears a shop role to null and keeps platform admin', () => {
   assert.deepEqual(profileAfterLeave({ profileRole: 'service_manager', next: null }), {
     organization_id: null,
     active_organization_id: null,
-    role: DEFAULT_STAFF_ROLE,
+    role: null,
   });
   assert.deepEqual(profileAfterLeave({ profileRole: 'admin', next: null }), {
     organization_id: null,
@@ -229,4 +240,28 @@ test('profileAfterLeave clears a shop role and keeps platform admin', () => {
       role: 'company_admin',
     }
   );
+});
+
+test('a profile lookup error returns 5xx and keeps the membership', async () => {
+  const store = lastOrgStore('admin', { failProfileSelect: true });
+  const { response, body, profile } = await leave(store, 4);
+  assert.equal(response.status, 500);
+  assert.equal(body.ok, undefined);
+  assert.equal(body.error, 'Leave failed');
+  assert.equal(JSON.stringify(body).includes(PROFILE_DB_ERROR), false);
+  assert.equal(store.memberships.length, 1);
+  assert.equal(profile.role, 'admin');
+  assert.equal(profile.organization_id, 4);
+});
+
+test('a profile update error returns 5xx and keeps the membership', async () => {
+  const store = lastOrgStore('company_admin', { failProfileUpdate: true });
+  const { response, body, profile } = await leave(store, 4);
+  assert.equal(response.status, 500);
+  assert.equal(body.ok, undefined);
+  assert.equal(body.error, 'Leave failed');
+  assert.equal(JSON.stringify(body).includes(PROFILE_DB_ERROR), false);
+  assert.equal(store.memberships.length, 1);
+  assert.equal(profile.role, 'company_admin');
+  assert.equal(profile.organization_id, 4);
 });
