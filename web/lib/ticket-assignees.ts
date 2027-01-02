@@ -112,12 +112,33 @@ export async function fetchShopMembers(
     console.warn('ticket assignees api', e);
   }
   if (!members.length && orgId != null) {
+    const { data: memberships, error: membershipError } = await supabase
+      .from('organization_memberships')
+      .select('user_id, role')
+      .eq('organization_id', orgId);
+    if (membershipError) {
+      console.warn('ticket assignees', membershipError.message);
+      return [];
+    }
+    const memberIds = (memberships || [])
+      .map((row: { user_id?: string | null }) => String(row.user_id || '').trim())
+      .filter(Boolean);
+    if (!memberIds.length) return [];
+    const roleByUser = new Map(
+      (memberships || []).map((row: { user_id?: string | null; role?: string | null }) => [
+        String(row.user_id || ''),
+        row.role,
+      ])
+    );
     const { data, error } = await supabase
       .from('user_profiles')
       .select('id, first_name, last_name, email, role')
-      .eq('organization_id', orgId);
+      .in('id', memberIds);
     if (error) console.warn('ticket assignees', error.message);
-    members = data || [];
+    members = (data || []).map((row: { id?: string; role?: string | null }) => {
+      const membershipRole = roleByUser.get(String(row.id || ''));
+      return membershipRole ? { ...row, role: membershipRole } : row;
+    });
   }
   return members;
 }

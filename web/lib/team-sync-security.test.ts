@@ -333,6 +333,77 @@ test('sync roster is memberships only and does not restore a former member', asy
   assert.deepEqual(writes, []);
 });
 
+function syncFixture(opts: { failRoster?: boolean; failProfiles?: boolean; dbError?: string } = {}) {
+  process.env.SUPABASE_AUTH_SCHEMA_EXPOSED = 'true';
+  const rows: Record<string, Array<Record<string, unknown>>> = {
+    user_profiles: [
+      { id: 'boss', first_name: 'Bo', last_name: 'Ss', email: 'boss@shop.test', role: 'company_admin', organization_id: 10 },
+      { id: 'tech', first_name: 'Te', last_name: 'Ch', email: 'tech@shop.test', role: 'fse', organization_id: 10 },
+    ],
+    organization_memberships: [
+      { user_id: 'boss', organization_id: 10, role: 'company_admin', is_home: true },
+      { user_id: 'tech', organization_id: 10, role: 'fse', is_home: true },
+    ],
+    organizations: [{ id: 10, created_by: 'boss' }],
+    engineer_invitations: [],
+  };
+  const authEmails = new Map(rows.user_profiles.map((p) => [String(p.id), String(p.email)]));
+  const dbError = opts.dbError || 'sync lookup exploded';
+  const admin = {
+    from: (t: string) => {
+      const q = fakeQuery(rows[t] || []);
+      if ((opts.failRoster && t === 'organization_memberships') || (opts.failProfiles && t === 'user_profiles')) {
+        const fail = { data: null, error: { message: dbError } };
+        q.then = (ok: (v: unknown) => void, bad: (e: unknown) => void) => Promise.resolve(fail).then(ok, bad);
+      }
+      return q;
+    },
+    schema: () => ({
+      from: () => ({
+        select: () => ({
+          in: async (_c: string, ids: string[]) => ({
+            data: ids.map((id) => ({ id, email: authEmails.get(id) })),
+            error: null,
+          }),
+        }),
+      }),
+    }),
+  };
+  const userClient = {
+    auth: { getUser: async () => ({ data: { user: { id: 'boss' } }, error: null }) },
+    from: (t: string) => fakeQuery(rows[t] || []),
+  };
+  return { admin, userClient };
+}
+
+async function syncWith(opts: { failRoster?: boolean; failProfiles?: boolean; dbError?: string } = {}) {
+  const f = syncFixture(opts);
+  const response = await runTeamSync(
+    new NextRequest('https://repairplanet.net/api/team/sync', {
+      method: 'POST',
+      headers: { authorization: 'Bearer session-token' },
+    }),
+    { hasServiceRole: () => true, userClient: f.userClient, admin: f.admin }
+  );
+  return { status: response.status, body: await response.json() };
+}
+
+test('sync returns 503 with a generic error when the membership query fails', async () => {
+  const { status, body } = await syncWith({ failRoster: true, dbError: 'relation organization_memberships exploded' });
+  assert.equal(status, 503);
+  assert.equal(body.error, 'Could not load team members.');
+  assert.equal(body.members, undefined);
+  assert.doesNotMatch(JSON.stringify(body), /exploded|relation organization_memberships/i);
+});
+
+test('sync returns 503 with a generic error when the profile load fails', async () => {
+  const { status, body } = await syncWith({ failProfiles: true, dbError: 'column user_profiles.secret exploded' });
+  assert.equal(status, 503);
+  assert.equal(body.error, 'Could not load team members.');
+  assert.equal(body.members, undefined);
+  assert.doesNotMatch(JSON.stringify(body), /exploded|user_profiles\.secret/i);
+});
+
 test('a founder with a non-lead membership cannot sync the team', async () => {
   const sync = readRoute('../app/api/team/sync/route.ts');
   assert.doesNotMatch(sync, /founderCounts/);

@@ -6,9 +6,14 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { NextRequest } from 'next/server';
 import { runTeamList } from '../app/api/team/list/route.ts';
 import { isTeamInviteManager, rosterForCaller } from './team-list-access.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 // These tests exercise the opt-in auth-schema REST path (see authSchemaRestEnabled).
 process.env.SUPABASE_AUTH_SCHEMA_EXPOSED = 'true';
@@ -30,7 +35,7 @@ function fakeQuery(rows: Array<Record<string, unknown>>, log: string[], table: s
   return q;
 }
 
-function fixture() {
+function fixture(opts: { failRoster?: boolean; rosterError?: string } = {}) {
   const rows: Rows = {
     user_profiles: [
       { id: 'boss', first_name: 'Bo', last_name: 'Ss', email: 'boss@shop.test', role: 'company_admin', organization_id: 10, created_at: 'x' },
@@ -55,7 +60,17 @@ function fixture() {
   const authEmails = new Map(rows.user_profiles.map((p) => [String(p.id), String(p.email)]));
   const reads: string[] = [];
   const admin = {
-    from: (t: string) => fakeQuery(rows[t] || [], reads, t),
+    from: (t: string) => {
+      const q = fakeQuery(rows[t] || [], reads, t);
+      if (opts.failRoster && t === 'organization_memberships') {
+        const fail = { data: null, error: { message: opts.rosterError || 'membership lookup failed' } };
+        q.then = (ok: (v: unknown) => void, bad: (e: unknown) => void) => {
+          reads.push(t);
+          return Promise.resolve(fail).then(ok, bad);
+        };
+      }
+      return q;
+    },
     schema: () => ({
       from: () => ({
         select: () => ({
@@ -144,6 +159,28 @@ test('a profile pointing at the org without a membership gets 403 and nothing el
 test('signed out is 401', async () => {
   const { status } = await list(null);
   assert.equal(status, 401);
+});
+
+test('a failed roster membership query is 503 with a generic error', async () => {
+  const f = fixture({ failRoster: true, rosterError: 'relation organization_memberships exploded' });
+  const req = new NextRequest('http://localhost/api/team/list', { headers: { authorization: 'Bearer t' } });
+  const res = await runTeamList(req, { hasServiceRole: () => true, userClient: f.userClientFor('boss'), admin: f.admin });
+  const body = await res.json();
+  assert.equal(res.status, 503);
+  assert.equal(body.error, 'Could not load team members.');
+  assert.deepEqual(body.members, []);
+  assert.doesNotMatch(JSON.stringify(body), /exploded|relation organization_memberships/i);
+});
+
+test('team pages apply list members only when the list response is ok', () => {
+  for (const rel of ['../app/admin/team/page.tsx', '../app/company/page.tsx']) {
+    const src = readFileSync(join(here, rel), 'utf8');
+    const okAt = src.indexOf('if (listRes.ok)');
+    assert.ok(okAt > 0, rel);
+    const membersAt = src.indexOf('json.members', okAt);
+    assert.ok(membersAt > okAt, `${rel} reads members only after listRes.ok`);
+    assert.match(src.slice(okAt, membersAt + 80), /if \(listRes\.ok\)/);
+  }
 });
 
 test('invite manager rule mirrors the engineer_invitations SELECT policy', () => {

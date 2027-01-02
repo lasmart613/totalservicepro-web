@@ -92,6 +92,9 @@ export async function runTeamSync(req: NextRequest, deps: TeamSyncDeps = {}) {
     }
 
     const rosterIds = await listMemberUserIdsForOrg(admin, orgId);
+    if (!rosterIds) {
+      return NextResponse.json({ error: 'Could not load team members.' }, { status: 503 });
+    }
     let members: any[] = [];
     if (rosterIds.length) {
       const first = await admin
@@ -106,7 +109,12 @@ export async function runTeamSync(req: NextRequest, deps: TeamSyncDeps = {}) {
           .select('id, first_name, last_name, email, role, job_title, created_at, onboarding_completed')
           .in('id', rosterIds)
           .order('role', { ascending: true });
+        if (second.error) {
+          return NextResponse.json({ error: 'Could not load team members.' }, { status: 503 });
+        }
         members = second.data || [];
+      } else if (first.error) {
+        return NextResponse.json({ error: 'Could not load team members.' }, { status: 503 });
       }
     }
 

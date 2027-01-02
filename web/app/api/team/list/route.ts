@@ -97,6 +97,12 @@ export async function runTeamList(req: NextRequest, deps: TeamListDeps = {}) {
       'id, first_name, last_name, email, role, job_title, created_at, onboarding_completed, organization_id';
 
     const memberIds = await listMemberUserIdsForOrg(admin, orgId);
+    if (!memberIds) {
+      return NextResponse.json(
+        { error: 'Could not load team members.', members: [] },
+        { status: 503 }
+      );
+    }
 
     let members: any[] = [];
     let error: { message?: string } | null = null;
@@ -122,7 +128,10 @@ export async function runTeamList(req: NextRequest, deps: TeamListDeps = {}) {
     }
 
     if (error) {
-      return NextResponse.json({ error: error.message, members: [] }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Could not load team members.', members: [] },
+        { status: 503 }
+      );
     }
 
     const { data: orgRoles } = await admin

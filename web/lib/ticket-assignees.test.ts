@@ -64,28 +64,72 @@ test('CHAR(3) retry keeps uuid assigned_to', () => {
   assert.equal(payload.customer_phone, undefined);
 });
 
+function fakeQuery(rows: Array<Record<string, unknown>>) {
+  const filters: Array<(r: Record<string, unknown>) => boolean> = [];
+  const result = () => ({ data: rows.filter((r) => filters.every((f) => f(r))), error: null });
+  const q: any = {
+    select() { return q; },
+    eq(c: string, v: unknown) { filters.push((r) => String(r[c]) === String(v)); return q; },
+    in(c: string, vs: unknown[]) { filters.push((r) => vs.map(String).includes(String(r[c]))); return q; },
+    then(ok: (v: unknown) => void, bad: (e: unknown) => void) { return Promise.resolve(result()).then(ok, bad); },
+  };
+  return q;
+}
+
 test('loadTicketAssignees keeps shop FSEs and drops customer accounts', async () => {
   const { loadTicketAssignees } = await import('./ticket-assignees.ts');
-  const members = [
-    { id: TONY, first_name: 'Tony', last_name: 'Martin', role: 'fse', email: 'tony@shop.test' },
-    { id: 'cust-1', first_name: 'Live', last_name: 'Customer', role: 'customer', email: 'owner@clinic.test' },
-    { id: LARRY, first_name: 'Larry', last_name: 'Smart', role: 'admin', email: 'larry@shop.test' },
-  ];
+  const rows = {
+    organization_memberships: [
+      { user_id: TONY, organization_id: 12, role: 'fse' },
+      { user_id: 'cust-1', organization_id: 12, role: 'customer' },
+      { user_id: LARRY, organization_id: 12, role: 'admin' },
+    ],
+    user_profiles: [
+      { id: TONY, first_name: 'Tony', last_name: 'Martin', role: 'fse', email: 'tony@shop.test', organization_id: 12 },
+      { id: 'cust-1', first_name: 'Live', last_name: 'Customer', role: 'customer', email: 'owner@clinic.test', organization_id: 12 },
+      { id: LARRY, first_name: 'Larry', last_name: 'Smart', role: 'admin', email: 'larry@shop.test', organization_id: 12 },
+    ],
+  };
   const supabase = {
     auth: { getSession: async () => ({ data: { session: null } }) },
-    from() {
-      return {
-        select() {
-          return {
-            eq: async () => ({ data: members, error: null }),
-          };
-        },
-      };
+    from(table: string) {
+      return fakeQuery(rows[table as keyof typeof rows] || []);
     },
   };
   const opts = await loadTicketAssignees(supabase, { orgId: 12, meId: LARRY, selfName: 'Larry Smart' });
   assert.deepEqual(opts.map((o) => o.id).sort(), [LARRY, TONY].sort());
   assert.ok(!opts.some((o) => o.role === 'customer'));
+});
+
+test('assignee fallback uses memberships and skips profile-only former members', async () => {
+  const { loadTicketAssignees } = await import('./ticket-assignees.ts');
+  const gone = '33333333-3333-4333-8333-333333333333';
+  const rows = {
+    organization_memberships: [
+      { user_id: TONY, organization_id: 12, role: 'fse' },
+      { user_id: LARRY, organization_id: 12, role: 'company_admin' },
+    ],
+    user_profiles: [
+      { id: TONY, first_name: 'Tony', last_name: 'Martin', role: 'fse', email: 'tony@shop.test', organization_id: 12 },
+      { id: LARRY, first_name: 'Larry', last_name: 'Smart', role: 'company_admin', email: 'larry@shop.test', organization_id: 12 },
+      { id: gone, first_name: 'Go', last_name: 'Ne', role: 'fse', email: 'gone@shop.test', organization_id: 12 },
+    ],
+  };
+  const supabase = {
+    auth: { getSession: async () => ({ data: { session: { access_token: 't' } } }) },
+    from(table: string) {
+      return fakeQuery(rows[table as keyof typeof rows] || []);
+    },
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ error: 'Could not load team members.', members: [] }), { status: 503 })) as typeof fetch;
+  try {
+    const opts = await loadTicketAssignees(supabase, { orgId: 12, meId: LARRY, selfName: 'Larry Smart' });
+    assert.deepEqual(opts.map((o) => o.id).sort(), [LARRY, TONY].sort());
+    assert.ok(!opts.some((o) => o.id === gone));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('shop FSEs and admins are assignable; customer accounts are not', () => {
@@ -138,4 +182,6 @@ test('assignee writer does not send assigned_fse or treat assigned_to as CHAR(3)
   assert.match(src, /delete payload\.assigned_fse/);
   assert.doesNotMatch(src, /CHAR\(3\)/);
   assert.doesNotMatch(src, /payload\.assigned_fse =/);
+  assert.match(src, /organization_memberships/);
+  assert.doesNotMatch(src, /from\('user_profiles'\)[\s\S]*eq\('organization_id'/);
 });
