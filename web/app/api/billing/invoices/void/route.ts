@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseAdmin, hasServiceRole } from '@/lib/supabase/admin';
 import { loadInvoiceRow } from '@/lib/billing/invoice-row-load';
-import { expireCheckoutSession } from '@/lib/billing/stripe-pay';
+import { expireCheckoutSession, type CheckoutExpireResult } from '@/lib/billing/stripe-pay';
 import {
   documentOwnedByOrganization,
   loadOwnedDocument,
@@ -11,6 +11,7 @@ import {
   buildVoidInvoicePatch,
   canVoidInvoice,
   checkoutSessionIds,
+  isVoidInvoiceStatus,
 } from '@/lib/billing/void-invoice';
 import { getOrgRole, ORG_ROLE_LOOKUP_ERROR, voidInvoiceRole } from '@/lib/org-role';
 import { lookupCurrentOrgMembership } from '@/lib/org-current-membership';
@@ -19,11 +20,38 @@ export const dynamic = 'force-dynamic';
 
 /** Same body for a missing invoice and an invoice owned by another shop. */
 const INVOICE_NOT_FOUND = 'Invoice not found.';
+const VOID_CONFLICT = 'This invoice can no longer be voided.';
+const VOIDABLE_STATUSES = ['draft', 'sent'] as const;
+/** Legacy rows may store unpaid as NULL. Treat that the same as 0. */
+const UNPAID_AMOUNT_FILTER = 'amount_paid.is.null,amount_paid.eq.0';
 
 type VoidInvoiceDeps = {
   userClient?: SupabaseClient;
   adminClient?: SupabaseClient | null;
+  expireCheckoutSession?: (sessionId: string) => Promise<CheckoutExpireResult>;
 };
+
+function unpaidAmountPaid(value: unknown): number | string | null {
+  return value == null ? 0 : (value as number | string);
+}
+
+function invoiceVoidDecision(
+  inv: Record<string, unknown>,
+  role: ReturnType<typeof voidInvoiceRole>
+) {
+  return canVoidInvoice({
+    status: inv.status == null ? null : String(inv.status),
+    amount_paid: unpaidAmountPaid(inv.amount_paid),
+    invoice_data: inv.invoice_data,
+    role,
+  });
+}
+
+function voidRefusalStatus(inv: Record<string, unknown>, reason: string): 403 | 409 {
+  if (reason === 'Only an organization admin can void an invoice.') return 403;
+  if (isVoidInvoiceStatus(inv.status)) return 409;
+  return 403;
+}
 
 /**
  * POST /api/billing/invoices/void
@@ -111,18 +139,19 @@ export async function runVoidInvoice(req: NextRequest, deps: VoidInvoiceDeps = {
     }
     const inv = loaded.row;
 
-    const decision = canVoidInvoice({
-      status: inv.status == null ? null : String(inv.status),
-      amount_paid: inv.amount_paid as number | string | null,
-      invoice_data: inv.invoice_data,
-      role: callerRole,
-    });
-    if (!decision.ok) return NextResponse.json({ error: decision.reason }, { status: 403 });
+    const decision = invoiceVoidDecision(inv, callerRole);
+    if (!decision.ok) {
+      return NextResponse.json(
+        { error: decision.reason },
+        { status: voidRefusalStatus(inv, decision.reason) }
+      );
+    }
 
+    const expireSession = deps.expireCheckoutSession ?? expireCheckoutSession;
     const sessions = checkoutSessionIds(inv.invoice_data);
     const expired: string[] = [];
     for (const sessionId of sessions) {
-      const expiredSession = await expireCheckoutSession(sessionId);
+      const expiredSession = await expireSession(sessionId);
       if (expiredSession.classification === 'completed') {
         return NextResponse.json(
           { error: 'This invoice has a completed checkout and cannot be voided.' },
@@ -138,8 +167,27 @@ export async function runVoidInvoice(req: NextRequest, deps: VoidInvoiceDeps = {
       expired.push(sessionId);
     }
 
+    const reloaded = await loadOwnedDocument({
+      userClient: supabase,
+      adminClient: admin,
+      table: 'service_invoices',
+      id: invoiceId as string | number,
+      callerOrgId,
+      readNarrow: async (client) => (await loadInvoiceRow(client, invoiceId as string | number)).row,
+      notFoundError: INVOICE_NOT_FOUND,
+      serviceRoleAllowed: true,
+    });
+    if (!reloaded.ok || !documentOwnedByOrganization(reloaded.row, callerOrgId)) {
+      return NextResponse.json({ error: INVOICE_NOT_FOUND }, { status: 404 });
+    }
+    const current = reloaded.row;
+    const currentDecision = invoiceVoidDecision(current, callerRole);
+    if (!currentDecision.ok) {
+      return NextResponse.json({ error: currentDecision.reason }, { status: 409 });
+    }
+
     const patch = buildVoidInvoicePatch({
-      invoice: { invoice_data: inv.invoice_data },
+      invoice: { invoice_data: current.invoice_data },
       reason: body.reason,
       expiredSessionIds: expired,
     });
@@ -147,10 +195,18 @@ export async function runVoidInvoice(req: NextRequest, deps: VoidInvoiceDeps = {
     const writer = admin ?? supabase;
     let payload: Record<string, unknown> = { ...patch };
     let lastError: { message?: string } | null = null;
+    let updatedRows: unknown[] = [];
     for (let attempt = 0; attempt < 6; attempt++) {
-      const { error } = await writer.from('service_invoices').update(payload).eq('id', invoiceId);
+      const { data, error } = await writer
+        .from('service_invoices')
+        .update(payload)
+        .eq('id', invoiceId)
+        .in('status', [...VOIDABLE_STATUSES])
+        .or(UNPAID_AMOUNT_FILTER)
+        .select('id');
       if (!error) {
         lastError = null;
+        updatedRows = Array.isArray(data) ? data : [];
         break;
       }
       lastError = error;
@@ -163,6 +219,9 @@ export async function runVoidInvoice(req: NextRequest, deps: VoidInvoiceDeps = {
     }
     if (lastError) {
       return NextResponse.json({ error: lastError.message || 'Could not void invoice.' }, { status: 500 });
+    }
+    if (updatedRows.length === 0) {
+      return NextResponse.json({ error: VOID_CONFLICT }, { status: 409 });
     }
 
     return NextResponse.json({

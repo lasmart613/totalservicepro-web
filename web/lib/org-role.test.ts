@@ -246,11 +246,19 @@ function voidClient(input: {
           return { data: null, error: null };
         },
         update() {
-          return {
+          const chain = {
             eq() {
-              return Promise.resolve({ error: null });
+              return chain;
             },
+            in() {
+              return chain;
+            },
+            or() {
+              return chain;
+            },
+            select: async () => ({ data: [{ id: 5 }], error: null }),
           };
+          return chain;
         },
       };
       return api;
