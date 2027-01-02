@@ -191,6 +191,7 @@ test('invite manager rule mirrors the engineer_invitations SELECT policy', () =>
     assert.equal(isTeamInviteManager({ member: true, membershipRole: r, profileRole: r }), false, String(r));
   }
   assert.equal(isTeamInviteManager({ member: true, membershipRole: 'fse', profileRole: 'admin' }), true);
+  assert.equal(isTeamInviteManager({ member: true, membershipRole: 'admin' }), true);
   assert.equal(isTeamInviteManager({ member: false, membershipRole: 'company_admin', profileRole: 'admin' }), false);
 });
 

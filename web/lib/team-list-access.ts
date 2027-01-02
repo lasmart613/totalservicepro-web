@@ -12,7 +12,7 @@
  * Everyone else (techs, dispatchers, ...) gets names and roles only.
  */
 
-const MEMBERSHIP_MANAGER_ROLES = ['company_admin', 'owner', 'service_manager'];
+const MEMBERSHIP_MANAGER_ROLES = ['admin', 'company_admin', 'owner', 'service_manager'];
 const PROFILE_MANAGER_ROLES = ['admin', 'company_admin', 'owner', 'service_manager'];
 
 function lower(v: unknown): string {
